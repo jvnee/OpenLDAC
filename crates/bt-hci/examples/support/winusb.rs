@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -5,6 +6,7 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+use bt_hci::inquiry::{Inquiry, InquiryEvent, parse_inquiry_event};
 use bt_hci::{Command, EventError, UsbEvent, UsbEvents, UsbIdentity, parse_command_complete};
 use windows_sys::Win32::Devices::Usb::{
     PIPE_TRANSFER_TIMEOUT, USB_DEVICE_DESCRIPTOR_TYPE, USB_INTERFACE_DESCRIPTOR,
@@ -12,6 +14,7 @@ use windows_sys::Win32::Devices::Usb::{
     WinUsb_ControlTransfer, WinUsb_Free, WinUsb_GetDescriptor, WinUsb_Initialize,
     WinUsb_QueryInterfaceSettings, WinUsb_QueryPipe, WinUsb_ReadPipe, WinUsb_SetPipePolicy,
 };
+use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
 const TIMEOUT_MS: u32 = 2000;
@@ -135,13 +138,7 @@ impl Interface {
         Err("Bluetooth HCI interrupt IN endpoint was not found.".into())
     }
 
-    fn command(
-        &self,
-        pipe: &EventPipe,
-        command: Command,
-        events: &mut UsbEvents,
-    ) -> Result<Vec<u8>, String> {
-        let mut packet = command.packet();
+    fn send_command(&self, packet: &mut [u8]) -> Result<(), String> {
         let length = packet.len() as u16;
         let setup = WINUSB_SETUP_PACKET {
             RequestType: 0x20,
@@ -170,42 +167,67 @@ impl Interface {
                 "Short USB HCI command transfer: {written} of {length} bytes"
             ));
         }
-        println!("Sent {command:?}: {packet:02x?}");
+        Ok(())
+    }
 
+    fn read_event(
+        &self,
+        pipe: &EventPipe,
+        events: &mut UsbEvents,
+        chunk: &mut [u8],
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut received = 0;
+        // The event buffer has capacity for the advertised read length.
+        let success = unsafe {
+            WinUsb_ReadPipe(
+                self.handle,
+                pipe.id,
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                &mut received,
+                null(),
+            )
+        };
+        if success == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT as i32) {
+                return Ok(None);
+            }
+            return Err(format!("Read HCI event: {error}"));
+        }
+        let bytes = chunk
+            .get(..received as usize)
+            .ok_or("WinUSB reported more event bytes than requested")?;
+        match events.receive(bytes) {
+            Ok(UsbEvent::Incomplete) => Ok(None),
+            Ok(UsbEvent::Padding) => {
+                println!("Ignored separate Barrot padding byte.");
+                Ok(None)
+            }
+            Ok(UsbEvent::Complete { bytes, padded }) => {
+                if padded {
+                    println!("Ignored inline Barrot padding byte.");
+                }
+                Ok(Some(bytes))
+            }
+            Err(error) => Err(format!("Invalid HCI event: {error:?}")),
+        }
+    }
+
+    fn command(
+        &self,
+        pipe: &EventPipe,
+        command: Command,
+        events: &mut UsbEvents,
+    ) -> Result<Vec<u8>, String> {
+        let mut packet = command.packet();
+        self.send_command(&mut packet)?;
+        println!("Sent {command:?}: {packet:02x?}");
         let deadline = Instant::now() + Duration::from_millis(u64::from(TIMEOUT_MS));
         let mut chunk = vec![0_u8; usize::from(pipe.packet_size)];
         while Instant::now() < deadline {
-            let mut received = 0;
-            // The event buffer has capacity for the advertised read length.
-            check(
-                unsafe {
-                    WinUsb_ReadPipe(
-                        self.handle,
-                        pipe.id,
-                        chunk.as_mut_ptr(),
-                        u32::from(pipe.packet_size),
-                        &mut received,
-                        null(),
-                    )
-                },
-                "Read HCI event",
-            )?;
-            let bytes = chunk
-                .get(..received as usize)
-                .ok_or("WinUSB reported more event bytes than requested")?;
-            let event = match events.receive(bytes) {
-                Ok(UsbEvent::Incomplete) => continue,
-                Ok(UsbEvent::Padding) => {
-                    println!("Ignored separate Barrot padding byte.");
-                    continue;
-                }
-                Ok(UsbEvent::Complete { bytes, padded }) => {
-                    if padded {
-                        println!("Ignored inline Barrot padding byte.");
-                    }
-                    bytes
-                }
-                Err(error) => return Err(format!("Invalid HCI event for {command:?}: {error:?}")),
+            let Some(event) = self.read_event(pipe, events, &mut chunk)? else {
+                continue;
             };
             println!("Received: {event:02x?}");
             match parse_command_complete(&event) {
@@ -216,6 +238,36 @@ impl Interface {
         }
         Err(format!("No HCI Command Complete for {command:?}"))
     }
+
+    fn inquire(&self, pipe: &EventPipe, events: &mut UsbEvents) -> Result<(), String> {
+        let inquiry = Inquiry::new(8).map_err(|error| format!("Prepare inquiry: {error:?}"))?;
+        self.send_command(&mut inquiry.packet())?;
+        let deadline = Instant::now() + Duration::from_millis(inquiry.duration_ms() + 3000);
+        let mut chunk = vec![0_u8; usize::from(pipe.packet_size)];
+        let mut devices = HashSet::new();
+        let mut started = false;
+        while Instant::now() < deadline {
+            let Some(event) = self.read_event(pipe, events, &mut chunk)? else {
+                continue;
+            };
+            match parse_inquiry_event(&event).map_err(|error| format!("Inquiry: {error:?}"))? {
+                InquiryEvent::Started => {
+                    started = true;
+                    println!("Classic Bluetooth inquiry accepted by controller.");
+                }
+                InquiryEvent::Results(addresses) => devices.extend(addresses),
+                InquiryEvent::Complete if started => {
+                    println!(
+                        "Classic Bluetooth inquiry completed. Distinct responses: {}.",
+                        devices.len()
+                    );
+                    return Ok(());
+                }
+                InquiryEvent::Other | InquiryEvent::Complete => (),
+            }
+        }
+        Err("Timed out waiting for HCI Inquiry Complete.".into())
+    }
 }
 
 struct EventPipe {
@@ -223,7 +275,7 @@ struct EventPipe {
     packet_size: u16,
 }
 
-pub fn probe(path: &OsStr) -> Result<(), String> {
+pub fn probe(path: &OsStr, inquiry: bool) -> Result<(), String> {
     let usb = Interface::open(path)?;
     let (identity, revision) = usb.identity()?;
     println!(
@@ -267,6 +319,9 @@ pub fn probe(path: &OsStr) -> Result<(), String> {
                 println!("ACL buffer: {:?}", reply.buffer_size().map_err(show_error)?)
             }
         }
+    }
+    if inquiry {
+        usb.inquire(&pipe, &mut events)?;
     }
     Ok(())
 }

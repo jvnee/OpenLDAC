@@ -29,6 +29,55 @@ fn barrot_padding_can_arrive_in_a_separate_interrupt_read() {
 }
 
 #[test]
+fn replays_the_ugreen_barrot_live_controller_responses() {
+    let identity = UsbIdentity {
+        vendor: 0x33fa,
+        product: 0x0010,
+    };
+    let mut events = UsbEvents::new(identity, 16);
+    let version = [0x0e, 0x0c, 1, 1, 0x10, 0, 0x0d, 4, 2, 0x0d, 0xe7, 8, 6, 0];
+    let info = parse_command_complete(&version)
+        .unwrap()
+        .local_version()
+        .unwrap();
+    assert_eq!(
+        (
+            info.hci_version,
+            info.hci_revision,
+            info.manufacturer,
+            info.lmp_subversion
+        ),
+        (13, 516, 2279, 6)
+    );
+
+    let extended = [
+        0x0e, 0x0e, 1, 4, 0x10, 0, 0, 2, 0xbf, 0xee, 0x49, 0xfa, 0xdb, 0xbf, 0x7b, 0x87,
+    ];
+    assert_eq!(
+        events.receive(&extended).unwrap(),
+        UsbEvent::Complete {
+            bytes: extended.to_vec(),
+            padded: false
+        }
+    );
+    // The live probe recorded the presence of one extra byte without logging its value.
+    assert_eq!(events.receive(&[0]).unwrap(), UsbEvent::Padding);
+    let buffer = [0x0e, 0x0b, 1, 5, 0x10, 0, 0xa7, 2, 0xff, 9, 0, 4, 0];
+    let UsbEvent::Complete {
+        bytes,
+        padded: false,
+    } = events.receive(&buffer).unwrap()
+    else {
+        panic!("Expected the next event to start at its header")
+    };
+    let size = parse_command_complete(&bytes)
+        .unwrap()
+        .buffer_size()
+        .unwrap();
+    assert_eq!((size.acl_data_len, size.acl_packets), (679, 9));
+}
+
+#[test]
 fn scopes_the_barrot_padding_workaround_to_the_extended_features_reply() {
     let hci = Command::ReadLocalExtendedFeatures(0);
     assert_eq!(hci.packet(), [4, 0x10, 1, 0]);

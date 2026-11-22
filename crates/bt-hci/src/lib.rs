@@ -3,6 +3,7 @@
 //! USB HCI command and Command Complete framing for the controller probe.
 
 pub mod acl;
+pub mod inquiry;
 
 const COMMAND_COMPLETE: u8 = 0x0e;
 

@@ -6,10 +6,18 @@ mod winusb;
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let Some(path) = args.next() else {
-        eprintln!("Usage: probe-winusb <dedicated Bluetooth WinUSB device interface path>");
+        eprintln!("Usage: probe-winusb <Bluetooth WinUSB device interface path> [--inquiry]");
         return std::process::ExitCode::FAILURE;
     };
     let prefix = path.to_string_lossy();
+    let inquiry = match args.next() {
+        None => false,
+        Some(flag) if flag == "--inquiry" => true,
+        Some(_) => {
+            eprintln!("The optional argument is --inquiry.");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     if args.next().is_some()
         || !prefix
             .get(..8)
@@ -18,7 +26,7 @@ fn main() -> std::process::ExitCode {
         eprintln!("Provide one USB device interface path from PnPUtil.");
         return std::process::ExitCode::FAILURE;
     }
-    match winusb::probe(&path) {
+    match winusb::probe(&path, inquiry) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

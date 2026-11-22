@@ -5,13 +5,13 @@
 | Experiment | Result |
 | --- | --- |
 | E1 Windows BR/EDR L2CAP | Winsock opened the socket but returned `WSA 10050` on local bind. The RFCOMM control opened and bound outside the command sandbox. No remote connection was attempted. |
-| E2 USB HCI | WinUSB probe identifies Barrot and supports the documented extended-feature padding quirk. The UGREEN `33FA:0010` is currently owned by the Windows Bluetooth stack. Physical WinUSB HCI exchange remains unverified. |
+| E2 USB HCI | Live HCI initialization passed on the owner's UGREEN `33FA:0010`, with the Barrot padding byte reproduced and handled. The original Windows Bluetooth driver was restored after the test. |
 | E3 Android golden trace | Awaiting a capture from an LDAC-capable Android phone and the headset. |
 | E4 WASAPI loopback | Real audio captured at 48 kHz stereo. Endpoint volume and mute comparison remains open. |
 
 ## Current implementation
 
-- UGREEN Barrot `33FA:0010` is the first hardware target. USB descriptor IDs enable the compatibility path for `0010` and sibling `0012`. The probe reads version, basic and optional extended features, and the Classic ACL buffer size. BlueCaster issue #518 reports a successful information probe on `0012`. Linux documented the extra extended-feature reply byte on `0012`. The workaround on `0010` is covered with synthetic data and still needs a cold-start hardware run. [BlueCaster issue #518](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/518) · [Linux btusb fix](https://github.com/torvalds/linux/commit/7722d6fb54e4)
+- UGREEN Barrot `33FA:0010` is the first hardware target. USB descriptor IDs enable the compatibility path for `0010` and sibling `0012`. An actual `0010` produced the extra extended-feature reply byte, and the probe accepted the next command response after discarding it. The regression test uses captured reply bytes and a placeholder for the discarded byte. BlueCaster issue #518 reports a successful information probe on `0012`, the device used for the Linux workaround. [BlueCaster issue #518](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/518) · [Linux btusb fix](https://github.com/torvalds/linux/commit/7722d6fb54e4)
 - An offline integration test brings up separate L2CAP signalling and media channels, selects an advertised LDAC stereo rate, and exercises AVDTP Configure, Open, Start, Suspend and Close. The A2DP packetizer writes whole frames into RTP with an LDAC payload header and observes the peer media MTU. The test uses a simulated sink and synthetic media bytes. The remaining live path needs ACL I/O and controller flow control, BR/EDR pairing and link management, and an encoder. [RFC 3550](https://www.rfc-editor.org/rfc/rfc3550#section-5.1) · [AOSP LDAC payload header](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/cdb1c6dca4/system/stack/include/a2dp_vendor_ldac_constants.h)
 
 ## Code verification
@@ -44,11 +44,23 @@ Hardware IDs: USB\VID_33FA&PID_0010&REV_8891
 Compatible IDs: USB\Class_E0&SubClass_01&Prot_01
 ```
 
-The radio properties supplied by the owner report manufacturer `2279` (`0x08E7`, Barrot), HCI version/revision `13.516`, LMP version/subversion `13.6` and Barrot Windows driver `17.55.6.566`. These are Windows-side readings. Compare them with the HCI response after a true cold start over WinUSB. [Bluetooth SIG assigned numbers](https://www.bluetooth.com/specifications/assigned-numbers/)
+The temporary WinUSB test on 22 November 2026 exported the existing signed Barrot package, selected the signed inbox `winusb.inf` with SetupAPI on the exact device instance, and probed the registered WinUSB interface. It restored `oem20.inf` and confirmed service `BTHUSB` was started. The controller answered without a firmware upload after the driver switch. A physical cold replug was outside this test.
+
+```text
+USB 33FA:0010, revision 8891
+Reset:                    0e 04 01 03 0c 00
+Read Local Version:       0e 0c 01 01 10 00 0d 04 02 0d e7 08 06 00
+Read Local Features:      0e 0c 01 03 10 00 bf ee 49 fa db bf 7b 87
+Read Local Ext Features:  0e 0e 01 04 10 00 00 02 bf ee 49 fa db bf 7b 87
+Extra interrupt read:     one byte discarded
+Read Buffer Size:         0e 0b 01 05 10 00 a7 02 ff 09 00 04 00
+```
+
+The controller reports HCI version `13`, revision `516`, manufacturer `0x08E7`, LMP version `13` and subversion `6`, matching the vendor driver information. Classic ACL buffer size is **679 bytes × 9 packets**. [Bluetooth SIG assigned numbers](https://www.bluetooth.com/specifications/assigned-numbers/)
 
 1. Identify the adapter with `pnputil /enum-devices /connected /deviceid 'USB\VID_33FA&PID_0010' /deviceids /services /interfaces`. If any mouse or keyboard depends on this radio, use a wired or independent input device during the test.
-2. Record the current driver binding. Temporarily bind the identified adapter to WinUSB once the temporary Windows Bluetooth interruption is approved. Check its service and WinUSB interface path with `pnputil /enum-devicetree '<device instance ID>' /services /interfaces`.
-3. Power-cycle the USB adapter and pass the exact enabled interface path to the example. It resets the controller and reports its USB identity, HCI version, features and Classic ACL buffer limits. Save the output, then restore the original driver binding for regular Windows Bluetooth.
+2. Record the current driver binding. Temporarily bind the identified adapter to WinUSB and register a WinUSB device interface. Check its service and interface path with `pnputil /enum-devicetree '<device instance ID>' /services /interfaces`.
+3. Pass the exact enabled interface path to the example. It resets the controller and reports its USB identity, HCI version, features and Classic ACL buffer limits. Add `--inquiry` to run a Classic Bluetooth discovery scan and report the count. Save the output, then restore the original driver binding for regular Windows Bluetooth.
 
 ```powershell
 New-Item -ItemType Directory -Force captures | Out-Null
