@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+ldac-core = { path = "../ldac-core" }
+
 [dev-dependencies]
 bt-hci = { path = "../bt-hci" }
 bt-l2cap = { path = "../bt-l2cap" }

@@ -2,6 +2,7 @@ use bt_avdtp::a2dp::{MediaError, RtpStream, ldac_stereo};
 use bt_avdtp::{Error, Source, Stage};
 use bt_hci::acl::{AclLink, fragment};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame, encode_frame};
+use ldac_core::{Channels, Header, Rate};
 
 fn receive(link: &mut AclLink, wire: &[u8]) -> Vec<u8> {
     let mut complete = None;
@@ -133,6 +134,30 @@ fn ldac_media_header_wraps_sequence_and_timestamp_and_respects_mtu() {
     );
     let next = rtp.ldac_packet(&[&[4]], 128, 16).unwrap();
     assert_eq!(next, [0x80, 0x60, 0, 0, 0, 0, 0, 192, 0, 0, 0, 8, 1, 4]);
+}
+
+#[test]
+fn packetizes_whole_ldac_frames_using_the_negotiated_sample_clock() {
+    let rate = Rate::Hz96000;
+    let mode = Channels::Stereo;
+    let mut encoded = Header::new(rate, mode, 22, 0).unwrap().bytes().to_vec();
+    encoded.extend_from_slice(&[0; 22]);
+    let mut rtp = RtpStream::new(7, 0, 5);
+    assert_eq!(
+        rtp.ldac_transport_packet(&encoded, Rate::Hz48000, mode, 100),
+        Err(MediaError::Format)
+    );
+    assert_eq!(
+        rtp.ldac_transport_packet(&encoded[..3], rate, mode, 100),
+        Err(MediaError::InvalidFrame(ldac_core::Error::Truncated))
+    );
+    let batch = [encoded.as_slice(), encoded.as_slice()].concat();
+    let first = rtp.ldac_transport_packet(&batch, rate, mode, 63).unwrap();
+    assert_eq!(first[2..4], [0, 7]);
+    assert_eq!(first[12], 2);
+    assert_eq!(first[13..], batch);
+    let second = rtp.ldac_transport_packet(&encoded, rate, mode, 38).unwrap();
+    assert_eq!(second[2..8], [0, 8, 0, 0, 2, 0]); // Two 96 kHz frames, 256 samples per frame.
 }
 
 #[test]

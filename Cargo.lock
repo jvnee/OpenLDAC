@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "bt-hci",
  "bt-l2cap",
+ "ldac-core",
 ]
 
 [[package]]

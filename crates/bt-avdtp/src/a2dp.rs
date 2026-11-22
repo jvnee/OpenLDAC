@@ -1,6 +1,9 @@
 //! A2DP codec configuration and RTP packetization for already encoded LDAC frames.
 
 use super::{Capability, Error, MEDIA_CODEC, MEDIA_TRANSPORT};
+use ldac_core::{Channels, Frame, Rate};
+
+const RTP_AND_LDAC_HEADER_LEN: usize = 13;
 
 /// Selects one advertised rate and stereo mode, returning the Media Codec capability bytes.
 pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10], Error> {
@@ -36,6 +39,8 @@ pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaError {
     Frames,
+    InvalidFrame(ldac_core::Error),
+    Format,
     Mtu,
 }
 
@@ -54,6 +59,32 @@ impl RtpStream {
         }
     }
 
+    /// Packetizes a batch of serialized LDAC frames using the negotiated format.
+    pub fn ldac_transport_packet(
+        &mut self,
+        mut stream: &[u8],
+        rate: Rate,
+        channels: Channels,
+        mtu: u16,
+    ) -> Result<Vec<u8>, MediaError> {
+        if stream.len() > usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN) {
+            return Err(MediaError::Mtu);
+        }
+        let mut frames = Vec::new();
+        while !stream.is_empty() {
+            if frames.len() == 15 {
+                return Err(MediaError::Frames);
+            }
+            let (frame, rest) = Frame::read(stream).map_err(MediaError::InvalidFrame)?;
+            if frame.header.rate() != rate || frame.header.channels() != channels {
+                return Err(MediaError::Format);
+            }
+            frames.push(&stream[..stream.len() - rest.len()]);
+            stream = rest;
+        }
+        self.ldac_packet(&frames, rate.samples_per_channel(), mtu)
+    }
+
     /// Packs complete frames with a shared sample count per channel. The MTU excludes the L2CAP header.
     pub fn ldac_packet(
         &mut self,
@@ -61,7 +92,6 @@ impl RtpStream {
         samples_per_frame: u16,
         mtu: u16,
     ) -> Result<Vec<u8>, MediaError> {
-        const RTP_AND_LDAC_HEADER_LEN: usize = 13;
         if !(1..=15).contains(&frames.len())
             || samples_per_frame == 0
             || frames.iter().any(|data| data.is_empty())
