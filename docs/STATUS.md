@@ -5,7 +5,7 @@
 | Experiment | Result |
 | --- | --- |
 | E1 Windows BR/EDR L2CAP | Winsock opened the socket but returned `WSA 10050` on local bind. The RFCOMM control opened and bound outside the command sandbox. No remote connection was attempted. |
-| E2 USB HCI | Live HCI initialization passed on the owner's UGREEN `33FA:0010`, with the Barrot padding byte reproduced and handled. The original Windows Bluetooth driver was restored after the test. |
+| E2 USB HCI | Live HCI initialization and Classic inquiry passed on UGREEN `33FA:0010`. The probe handled the Barrot padding byte. The inquiry returned zero devices, and the original Windows Bluetooth driver was restored. |
 | E3 Android golden trace | Awaiting a capture from an LDAC-capable Android phone and the headset. |
 | E4 WASAPI loopback | Real audio captured at 48 kHz stereo. Endpoint volume and mute comparison remains open. |
 
@@ -57,6 +57,8 @@ Read Buffer Size:         0e 0b 01 05 10 00 a7 02 ff 09 00 04 00
 ```
 
 The controller reports HCI version `13`, revision `516`, manufacturer `0x08E7`, LMP version `13` and subversion `6`, matching the vendor driver information. Classic ACL buffer size is **679 bytes × 9 packets**. [Bluetooth SIG assigned numbers](https://www.bluetooth.com/specifications/assigned-numbers/)
+
+A second temporary WinUSB run repeated these responses and then exercised `--inquiry`. The controller accepted General Inquiry and reported successful completion after a 10.24-second scan. It reported zero discoverable devices. No headset connection or pairing occurred. PnPUtil confirmed `oem20.inf` and `BTHUSB` were started after restoration. [Bluetooth SIG HCI Inquiry commands and events](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/host-controller-interface/host-controller-interface--hci--functional-specification.html)
 
 1. Identify the adapter with `pnputil /enum-devices /connected /deviceid 'USB\VID_33FA&PID_0010' /deviceids /services /interfaces`. If any mouse or keyboard depends on this radio, use a wired or independent input device during the test.
 2. Record the current driver binding. Temporarily bind the identified adapter to WinUSB and register a WinUSB device interface. Check its service and interface path with `pnputil /enum-devicetree '<device instance ID>' /services /interfaces`.
