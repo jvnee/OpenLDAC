@@ -5,6 +5,7 @@
 pub mod acl;
 pub mod inquiry;
 pub mod link;
+pub mod pairing;
 
 const COMMAND_COMPLETE: u8 = 0x0e;
 

@@ -104,6 +104,18 @@ fn status_result(status: u8, event: InquiryEvent) -> Result<InquiryEvent, EventE
 pub struct Address(pub(crate) [u8; 6]);
 
 impl Address {
+    pub const fn from_hci_bytes(address: [u8; 6]) -> Self {
+        Self(address)
+    }
+
+    pub fn to_hex(self) -> String {
+        self.0
+            .iter()
+            .rev()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     /// Reads a Windows-style, most-significant-byte-first Bluetooth address.
     pub fn from_hex(address: &str) -> Option<Self> {
         let mut hci_address = [0; 6];
