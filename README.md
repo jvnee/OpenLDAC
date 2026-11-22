@@ -1,6 +1,6 @@
 # OpenLDAC for Windows
 
-OpenLDAC is an early-stage project to send Windows system audio to a Sony WH-1000XM5 over Bluetooth Classic using an original LDAC encoder. The workspace contains Windows probes, HCI, L2CAP, and AVDTP code, LDAC framing and a PCM analysis transform. The first hardware target is the UGREEN Bluetooth 5.4 adapter with Barrot USB ID `33FA:0010`.
+OpenLDAC is an early-stage project to send Windows system audio to a Sony WH-1000XM5 over Bluetooth Classic. The workspace contains Windows probes, HCI, L2CAP, and AVDTP code, and an original 48 kHz stereo LDAC encoder. The first hardware target is the UGREEN Bluetooth 5.4 adapter with Barrot USB ID `33FA:0010`.
 
 ## Run the checks
 

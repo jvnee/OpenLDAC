@@ -2,6 +2,7 @@
 
 //! LDAC framing and spectral analysis primitives.
 
+pub mod encode;
 pub mod mdct;
 pub mod spectrum;
 
