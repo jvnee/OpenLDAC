@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Framing primitives for the LDAC decoder and encoder. Codec payloads remain opaque here.
+//! LDAC framing and spectral analysis primitives.
+
+pub mod mdct;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]

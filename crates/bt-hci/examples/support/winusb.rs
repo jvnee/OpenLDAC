@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use bt_hci::inquiry::{Address, Inquiry, InquiryEvent, RemoteNameRequest, parse_inquiry_event};
 use bt_hci::link::{CreateConnection, Disconnect};
-use bt_hci::pairing::{Action, LinkKey, Pairing, setup_commands};
+use bt_hci::pairing::{LinkKey, setup_commands};
 use bt_hci::{
     BufferSize, Command, EventError, UsbEvent, UsbEvents, UsbIdentity, parse_command_complete,
 };
@@ -353,25 +353,29 @@ impl Interface {
             }
         };
         println!("Classic Bluetooth ACL link opened.");
-        let protocol_result = (|| match operation {
-            LinkOperation::Check => Ok(()),
-            LinkOperation::Discover(limits, key) => {
-                if let Some(key) = key {
-                    self.authenticate(pipe, events, address, handle, Some(key))?;
+        let protocol_result = (|| {
+            let (limits, saved_key, new_bond) = match operation {
+                LinkOperation::Check => return Ok(()),
+                LinkOperation::Discover(limits, key) => (limits, key, None),
+                LinkOperation::Pair(store, limits) => (limits, None, Some(store)),
+            };
+            let mut session = acl_transport::Session::new(self, pipe, events, handle, limits)?;
+            let result = (|| {
+                if let Some(store) = new_bond {
+                    let key = session
+                        .authenticate(address, None)?
+                        .ok_or("No new Bluetooth link key was reported")?;
+                    store.save(&key)?;
+                    println!("Paired and saved the OpenLDAC bond using Windows DPAPI.");
+                } else if let Some(key) = saved_key {
+                    session.authenticate(address, Some(key))?;
                     println!(
                         "Authenticated and encrypted the Classic link using the OpenLDAC bond."
                     );
                 }
-                acl_transport::discover(self, pipe, events, handle, limits)
-            }
-            LinkOperation::Pair(store, limits) => {
-                let key = self
-                    .authenticate(pipe, events, address, handle, None)?
-                    .ok_or("No new Bluetooth link key was reported")?;
-                store.save(&key)?;
-                println!("Paired and saved the OpenLDAC bond using Windows DPAPI.");
-                acl_transport::discover(self, pipe, events, handle, limits)
-            }
+                session.discover()
+            })();
+            result.and(self.set_timeout(pipe.id, TIMEOUT_MS))
         })();
         let cleanup = (|| {
             let close = Disconnect(handle);
@@ -437,50 +441,6 @@ impl Interface {
             }
             Ok(None)
         })
-    }
-
-    fn authenticate(
-        &self,
-        pipe: &EventPipe,
-        events: &mut UsbEvents,
-        address: Address,
-        handle: u16,
-        key: Option<LinkKey>,
-    ) -> Result<Option<LinkKey>, String> {
-        let failure = |error| format!("Classic Bluetooth pairing: {error:?}");
-        let mut pairing = Pairing::new(address, handle, key).map_err(failure)?;
-        self.send_command(&mut pairing.start().map_err(failure)?)?;
-        println!("Sent HCI Authentication Requested.");
-        let deadline = Instant::now() + Duration::from_secs(55);
-        let mut chunk = vec![0_u8; usize::from(pipe.packet_size)];
-        while Instant::now() < deadline {
-            let Some(event) = self
-                .read_event(pipe, events, &mut chunk)
-                .map_err(|error| format!("Waiting for authentication events: {error}"))?
-            else {
-                continue;
-            };
-            println!(
-                "Authentication HCI event 0x{:02x} ({} parameter bytes).",
-                event[0],
-                event.len() - 2
-            );
-            match pairing.receive(&event).map_err(failure)? {
-                Action::Send(mut command) => {
-                    let opcode = u16::from_le_bytes([command[0], command[1]]);
-                    let sent = self.send_command(&mut command);
-                    command.fill(0);
-                    sent?;
-                    println!("Sent authentication HCI command 0x{opcode:04x}.");
-                }
-                Action::Confirm => {
-                    self.send_command(&mut pairing.confirm(true).map_err(failure)?)?
-                }
-                Action::Ready => return Ok(pairing.take_new_bond()),
-                Action::Ignore => (),
-            }
-        }
-        Err("Timed out waiting for Classic Bluetooth authentication and encryption.".into())
     }
 
     fn wait_for_event<T>(

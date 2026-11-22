@@ -3,7 +3,9 @@ use std::ptr::null;
 use std::time::{Duration, Instant};
 
 use bt_avdtp::{Source, a2dp::ldac_stereo};
-use bt_hci::acl::{AclCredits, AclLink, UsbAclPackets, fragment};
+use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
+use bt_hci::inquiry::Address;
+use bt_hci::pairing::{Action, LinkKey, Pairing};
 use bt_hci::{BufferSize, UsbEvents};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame};
 use windows_sys::Win32::Devices::Usb::{UsbdPipeTypeBulk, WinUsb_ReadPipe, WinUsb_WritePipe};
@@ -13,18 +15,11 @@ use super::{EventPipe, Interface, TIMEOUT_MS, check};
 
 const POLL_MS: u32 = 100;
 
-pub(super) fn discover(
-    usb: &Interface,
-    interrupt: &EventPipe,
-    events: &mut UsbEvents,
-    handle: u16,
-    limits: BufferSize,
-) -> Result<(), String> {
-    usb.set_timeout(interrupt.id, POLL_MS)?;
-    let result = Session::new(usb, interrupt, events, handle, limits).and_then(|mut session| {
+impl Session<'_> {
+    pub(super) fn discover(&mut self) -> Result<(), String> {
         let mut channel =
             Channel::new(AVDTP_PSM, 0x40, 672, 1).map_err(description("Create L2CAP channel"))?;
-        session.send(
+        self.send(
             &channel
                 .connect()
                 .map_err(description("Open L2CAP signal channel"))?,
@@ -32,11 +27,11 @@ pub(super) fn discover(
         println!("Sent L2CAP Connection Request for the AVDTP service.");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !channel.is_open() {
-            let packet = session.receive(deadline)?;
+            let packet = self.receive(deadline)?;
             let frame = Frame::parse(&packet).map_err(description("Parse L2CAP frame"))?;
             if frame.cid == 1 {
                 println!("Received L2CAP signalling ({} bytes).", frame.payload.len());
-                session.signalling(&mut channel, &packet)?;
+                self.signalling(&mut channel, &packet)?;
             }
         }
         println!(
@@ -48,7 +43,7 @@ pub(super) fn discover(
         let request = source
             .discover()
             .map_err(description("Build AVDTP Discover"))?;
-        let response = session.exchange(&mut channel, &request)?;
+        let response = self.exchange(&mut channel, &request)?;
         let sinks = source
             .discovered(&response)
             .map_err(description("Parse AVDTP Discover reply"))?;
@@ -60,7 +55,7 @@ pub(super) fn discover(
             let request = source
                 .get_capabilities(sink)
                 .map_err(description("Build AVDTP Get Capabilities"))?;
-            let response = session.exchange(&mut channel, &request)?;
+            let response = self.exchange(&mut channel, &request)?;
             let caps = source
                 .capabilities(&response)
                 .map_err(description("Parse AVDTP capabilities"))?;
@@ -74,16 +69,14 @@ pub(super) fn discover(
         }
         // Disconnecting the ACL link closes all its L2CAP channels.
         Ok(())
-    });
-    let restore_timeout = usb.set_timeout(interrupt.id, TIMEOUT_MS);
-    result.and(restore_timeout)
+    }
 }
 
 fn description<E: std::fmt::Debug>(operation: &str) -> impl Fn(E) -> String + '_ {
     move |error| format!("{operation}: {error:?}")
 }
 
-struct Session<'a> {
+pub(super) struct Session<'a> {
     usb: &'a Interface,
     interrupt: &'a EventPipe,
     events: &'a mut UsbEvents,
@@ -99,7 +92,7 @@ struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    fn new(
+    pub(super) fn new(
         usb: &'a Interface,
         interrupt: &'a EventPipe,
         events: &'a mut UsbEvents,
@@ -120,7 +113,7 @@ impl<'a> Session<'a> {
         }
         usb.set_timeout(bulk_in.PipeId, POLL_MS)?;
         usb.set_timeout(bulk_out.PipeId, TIMEOUT_MS)?;
-        Ok(Self {
+        let session = Self {
             usb,
             interrupt,
             events,
@@ -134,19 +127,24 @@ impl<'a> Session<'a> {
             acl: AclLink::new(handle).map_err(description("Initialize ACL link"))?,
             credits: AclCredits::new(handle, limits.acl_packets)
                 .map_err(description("Initialize ACL flow control"))?,
-        })
+        };
+        usb.set_timeout(interrupt.id, POLL_MS)?;
+        Ok(session)
     }
 
-    fn check_events(&mut self) -> Result<(), String> {
-        if let Some(event) =
-            self.usb
-                .read_event(self.interrupt, self.events, &mut self.interrupt_buffer)?
-        {
+    fn read_event(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let event = self
+            .usb
+            .read_event(self.interrupt, self.events, &mut self.interrupt_buffer)?;
+        if let Some(event) = &event {
             match event.first() {
-                Some(5) => {
-                    return Err(
-                        "The controller reported that the Classic link disconnected.".into(),
-                    );
+                Some(5) if event.len() == 6 && event[3..5] == self.handle.to_le_bytes() => {
+                    if event[2] == 0 {
+                        return Err(format!(
+                            "Classic link disconnected (reason 0x{:02x}).",
+                            event[5]
+                        ));
+                    }
                 }
                 Some(0x10) => {
                     return Err(format!(
@@ -154,17 +152,64 @@ impl<'a> Session<'a> {
                         event.get(2..).unwrap_or_default()
                     ));
                 }
-                Some(0x16 | 0x17 | 0x31 | 0x33) => {
-                    return Err(
-                        "The peer requested Bluetooth authentication before AVDTP discovery."
-                            .into(),
-                    );
-                }
                 _ => self
                     .credits
-                    .on_event(&event)
+                    .on_event(event)
                     .map_err(description("Update ACL flow control"))?,
             }
+        }
+        Ok(event)
+    }
+
+    pub(super) fn authenticate(
+        &mut self,
+        address: Address,
+        key: Option<LinkKey>,
+    ) -> Result<Option<LinkKey>, String> {
+        let failure = description("Classic Bluetooth pairing");
+        let mut pairing = Pairing::new(address, self.handle, key).map_err(&failure)?;
+        self.usb
+            .send_command(&mut pairing.start().map_err(&failure)?)?;
+        println!("Sent HCI Authentication Requested.");
+        let deadline = Instant::now() + Duration::from_secs(55);
+        while Instant::now() < deadline {
+            if let Some(event) = self.read_event()? {
+                println!(
+                    "Authentication HCI event 0x{:02x} ({} parameter bytes).",
+                    event[0],
+                    event.len() - 2
+                );
+                match pairing.receive(&event).map_err(&failure)? {
+                    Action::Send(mut command) => {
+                        let opcode = u16::from_le_bytes([command[0], command[1]]);
+                        let sent = self.usb.send_command(&mut command);
+                        command.fill(0);
+                        sent?;
+                        println!("Sent authentication HCI command 0x{opcode:04x}.");
+                    }
+                    Action::Confirm => {
+                        self.usb
+                            .send_command(&mut pairing.confirm(true).map_err(&failure)?)?;
+                    }
+                    Action::Ready => return Ok(pairing.take_new_bond()),
+                    Action::Ignore => (),
+                }
+            }
+            if self.read_acl_packet()?.is_some() {
+                println!("Discarded inbound ACL data before encryption was verified.");
+            }
+        }
+        Err("Timed out waiting for Classic Bluetooth authentication and encryption.".into())
+    }
+
+    fn check_events(&mut self) -> Result<(), String> {
+        if matches!(
+            self.read_event()?.as_deref(),
+            Some([0x16 | 0x17 | 0x31 | 0x33, ..])
+        ) {
+            return Err(
+                "The peer requested Bluetooth authentication before AVDTP discovery.".into(),
+            );
         }
         Ok(())
     }
@@ -208,45 +253,47 @@ impl<'a> Session<'a> {
     fn receive(&mut self, deadline: Instant) -> Result<Vec<u8>, String> {
         while Instant::now() < deadline {
             self.check_events()?;
-            let mut received = 0;
-            // Read at most one bulk USB packet to avoid waiting for a short transfer terminator.
-            let success = unsafe {
-                WinUsb_ReadPipe(
-                    self.usb.handle,
-                    self.bulk_in,
-                    self.bulk_buffer.as_mut_ptr(),
-                    self.bulk_buffer.len() as u32,
-                    &mut received,
-                    null(),
-                )
-            };
-            if success == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT as i32) {
-                    continue;
+            if let Some(packet) = self.read_acl_packet()? {
+                match self.acl.receive(&packet) {
+                    Ok(Some(frame)) => return Ok(frame),
+                    Ok(None) => (),
+                    Err(AclError::UnexpectedContinuation) => {
+                        println!("Discarded ACL continuation without an L2CAP start.");
+                    }
+                    Err(error) => return Err(description("Reassemble L2CAP frame")(error)),
                 }
-                return Err(format!("Read HCI ACL data: {error}"));
-            }
-            let chunk = self
-                .bulk_buffer
-                .get(..received as usize)
-                .ok_or("WinUSB returned too many ACL bytes")?;
-            let Some(packet) = self
-                .acl_usb
-                .receive(chunk)
-                .map_err(description("Assemble USB ACL packet"))?
-            else {
-                continue;
-            };
-            if let Some(frame) = self
-                .acl
-                .receive(&packet)
-                .map_err(description("Reassemble L2CAP frame"))?
-            {
-                return Ok(frame);
             }
         }
         Err("Timed out waiting for L2CAP data.".into())
+    }
+
+    fn read_acl_packet(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let mut received = 0;
+        // Read at most one bulk USB packet to avoid waiting for a short transfer terminator.
+        let success = unsafe {
+            WinUsb_ReadPipe(
+                self.usb.handle,
+                self.bulk_in,
+                self.bulk_buffer.as_mut_ptr(),
+                self.bulk_buffer.len() as u32,
+                &mut received,
+                null(),
+            )
+        };
+        if success == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT as i32) {
+                return Ok(None);
+            }
+            return Err(format!("Read HCI ACL data: {error}"));
+        }
+        let chunk = self
+            .bulk_buffer
+            .get(..received as usize)
+            .ok_or("WinUSB returned too many ACL bytes")?;
+        self.acl_usb
+            .receive(chunk)
+            .map_err(description("Assemble USB ACL packet"))
     }
 
     fn signalling(&mut self, channel: &mut Channel, packet: &[u8]) -> Result<(), String> {
