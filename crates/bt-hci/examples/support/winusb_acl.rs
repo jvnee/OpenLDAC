@@ -2,7 +2,10 @@ use std::io;
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
-use bt_avdtp::{Source, a2dp::ldac_stereo};
+use bt_avdtp::{
+    Source,
+    a2dp::{LdacClip, ldac_stereo},
+};
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::inquiry::Address;
 use bt_hci::pairing::{Action, LinkKey, Pairing};
@@ -16,34 +19,48 @@ use super::{EventPipe, Interface, TIMEOUT_MS, check};
 const POLL_MS: u32 = 100;
 
 impl Session<'_> {
-    pub(super) fn discover(&mut self) -> Result<(), String> {
-        let mut channel =
-            Channel::new(AVDTP_PSM, 0x40, 672, 1).map_err(description("Create L2CAP channel"))?;
+    fn open_channel(
+        &mut self,
+        cid: u16,
+        first_id: u8,
+        control: Option<&mut Channel>,
+    ) -> Result<Channel, String> {
+        let mut channel = Channel::new(AVDTP_PSM, cid, 672, first_id)
+            .map_err(description("Create L2CAP channel"))?;
         self.send(
             &channel
                 .connect()
-                .map_err(description("Open L2CAP signal channel"))?,
+                .map_err(description("Open L2CAP channel"))?,
         )?;
-        println!("Sent L2CAP Connection Request for the AVDTP service.");
+        println!("Sent L2CAP Connection Request for local CID 0x{cid:04x}.");
+        let mut control = control;
         let deadline = Instant::now() + Duration::from_secs(10);
         while !channel.is_open() {
             let packet = self.receive(deadline)?;
             let frame = Frame::parse(&packet).map_err(description("Parse L2CAP frame"))?;
             if frame.cid == 1 {
                 println!("Received L2CAP signalling ({} bytes).", frame.payload.len());
-                self.signalling(&mut channel, &packet)?;
+                if let Some(control) = control.as_deref_mut() {
+                    self.signalling(control, Some(&mut channel), &packet)?;
+                } else {
+                    self.signalling(&mut channel, None, &packet)?;
+                }
             }
         }
         println!(
-            "L2CAP AVDTP signalling channel opened (remote MTU {}).",
+            "L2CAP channel 0x{cid:04x} opened (remote MTU {}).",
             channel.remote_mtu().unwrap_or_default()
         );
+        Ok(channel)
+    }
 
+    pub(super) fn discover(&mut self, clip: Option<&LdacClip<'_>>) -> Result<(), String> {
+        let mut channel = self.open_channel(0x40, 1, None)?;
         let mut source = Source::new(1).map_err(description("Initialize AVDTP source"))?;
         let request = source
             .discover()
             .map_err(description("Build AVDTP Discover"))?;
-        let response = self.exchange(&mut channel, &request)?;
+        let response = self.exchange(&mut channel, None, &request)?;
         let sinks = source
             .discovered(&response)
             .map_err(description("Parse AVDTP Discover reply"))?;
@@ -55,7 +72,7 @@ impl Session<'_> {
             let request = source
                 .get_capabilities(sink)
                 .map_err(description("Build AVDTP Get Capabilities"))?;
-            let response = self.exchange(&mut channel, &request)?;
+            let response = self.exchange(&mut channel, None, &request)?;
             let caps = source
                 .capabilities(&response)
                 .map_err(description("Parse AVDTP capabilities"))?;
@@ -66,9 +83,86 @@ impl Session<'_> {
             if !ldac_rates.is_empty() {
                 println!("Audio sink {sink} advertises LDAC stereo at {ldac_rates:?} Hz.");
             }
+            if let Some(clip) = clip {
+                if let Ok(codec) = ldac_stereo(&caps, clip.rate().hertz()) {
+                    let configure = source
+                        .set_configuration(sink, &codec)
+                        .map_err(description("Build AVDTP Set Configuration"))?;
+                    return self.play(&mut source, &mut channel, &configure, clip);
+                }
+            }
+        }
+        if let Some(clip) = clip {
+            return Err(format!(
+                "No free sink advertised LDAC stereo at {} Hz.",
+                clip.rate().hertz()
+            ));
         }
         // Disconnecting the ACL link closes all its L2CAP channels.
         Ok(())
+    }
+
+    fn play(
+        &mut self,
+        source: &mut Source,
+        control: &mut Channel,
+        configure: &[u8],
+        clip: &LdacClip<'_>,
+    ) -> Result<(), String> {
+        let response = self.exchange(control, None, configure)?;
+        source
+            .acknowledge(&response)
+            .map_err(description("Set AVDTP configuration"))?;
+        let open = source.open().map_err(description("Build AVDTP Open"))?;
+        let response = self.exchange(control, None, &open)?;
+        source
+            .acknowledge(&response)
+            .map_err(description("Open AVDTP stream"))?;
+        let mut media = self.open_channel(0x41, 16, Some(control))?;
+        source
+            .media_connected()
+            .map_err(description("Register AVDTP media channel"))?;
+        let mtu = media
+            .remote_mtu()
+            .ok_or("Missing peer media MTU.")?
+            .min(672);
+        let packets = clip
+            .packets(mtu)
+            .map_err(description("Fit clip to media MTU"))?;
+
+        let start = source.start().map_err(description("Build AVDTP Start"))?;
+        let response = self.exchange(control, Some(&mut media), &start)?;
+        source
+            .acknowledge(&response)
+            .map_err(description("Start AVDTP stream"))?;
+        println!("Headset accepted AVDTP Start. Sending the reference LDAC clip.");
+        let started = Instant::now();
+        let mut sent = 0;
+        for scheduled in packets {
+            let (offset, payload) = scheduled.map_err(description("Packetize LDAC clip"))?;
+            let deadline = started + offset;
+            let now = Instant::now();
+            if now.saturating_duration_since(deadline) > Duration::from_millis(200) {
+                return Err(
+                    "LDAC clip playback fell more than 200 ms behind the sample clock.".into(),
+                );
+            }
+            std::thread::sleep(deadline.saturating_duration_since(now));
+            self.send(
+                &media
+                    .send(&payload)
+                    .map_err(description("Build AVDTP media frame"))?,
+            )?;
+            sent += 1;
+        }
+        let drain = started + clip.duration() + Duration::from_millis(200);
+        std::thread::sleep(drain.saturating_duration_since(Instant::now()));
+        println!("Sent {sent} LDAC media packets.");
+        let close = source.close().map_err(description("Build AVDTP Close"))?;
+        let response = self.exchange(control, Some(&mut media), &close)?;
+        source
+            .acknowledge(&response)
+            .map_err(description("Close AVDTP stream"))
     }
 }
 
@@ -171,20 +265,31 @@ impl<'a> Session<'a> {
         self.usb
             .send_command(&mut pairing.start().map_err(&failure)?)?;
         println!("Sent HCI Authentication Requested.");
-        let deadline = Instant::now() + Duration::from_secs(55);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(55);
         while Instant::now() < deadline {
             if let Some(event) = self.read_event()? {
                 println!(
-                    "Authentication HCI event 0x{:02x} ({} parameter bytes).",
+                    "Authentication +{} ms: HCI event 0x{:02x} ({} parameter bytes).",
+                    started.elapsed().as_millis(),
                     event[0],
                     event.len() - 2
                 );
+                if let [0x0f, 4, status, credits, low, high] = event.as_slice() {
+                    let opcode = u16::from_le_bytes([*low, *high]);
+                    println!(
+                        "HCI Command Status for 0x{opcode:04x}: status 0x{status:02x}, {credits} credit(s)."
+                    );
+                }
                 match pairing.receive(&event).map_err(&failure)? {
                     Action::Send(mut command) => {
                         let opcode = u16::from_le_bytes([command[0], command[1]]);
+                        println!("Sending authentication HCI command 0x{opcode:04x}.");
                         let sent = self.usb.send_command(&mut command);
                         command.fill(0);
-                        sent?;
+                        sent.map_err(|error| {
+                            format!("Authentication HCI command 0x{opcode:04x}: {error}")
+                        })?;
                         println!("Sent authentication HCI command 0x{opcode:04x}.");
                     }
                     Action::Confirm => {
@@ -296,17 +401,35 @@ impl<'a> Session<'a> {
             .map_err(description("Assemble USB ACL packet"))
     }
 
-    fn signalling(&mut self, channel: &mut Channel, packet: &[u8]) -> Result<(), String> {
+    fn signalling(
+        &mut self,
+        channel: &mut Channel,
+        additional: Option<&mut Channel>,
+        packet: &[u8],
+    ) -> Result<(), String> {
         for reply in channel
             .on_signalling(packet)
             .map_err(description("Process L2CAP signalling"))?
         {
             self.send(&reply)?;
         }
+        if let Some(additional) = additional {
+            for reply in additional
+                .on_additional_signalling(packet)
+                .map_err(description("Process media channel signalling"))?
+            {
+                self.send(&reply)?;
+            }
+        }
         Ok(())
     }
 
-    fn exchange(&mut self, channel: &mut Channel, request: &[u8]) -> Result<Vec<u8>, String> {
+    fn exchange(
+        &mut self,
+        channel: &mut Channel,
+        mut additional: Option<&mut Channel>,
+        request: &[u8],
+    ) -> Result<Vec<u8>, String> {
         self.send(
             &channel
                 .send(request)
@@ -317,11 +440,12 @@ impl<'a> Session<'a> {
             let packet = self.receive(deadline)?;
             let frame = Frame::parse(&packet).map_err(description("Parse L2CAP frame"))?;
             if frame.cid == 1 {
-                self.signalling(channel, &packet)?;
+                self.signalling(channel, additional.as_deref_mut(), &packet)?;
             } else {
-                let reply = channel
-                    .receive(&packet)
-                    .map_err(description("Read AVDTP signalling"))?;
+                let reply = match channel.receive(&packet) {
+                    Err(bt_l2cap::Error::Address) => continue,
+                    other => other.map_err(description("Read AVDTP signalling"))?,
+                };
                 let matching = matches!(reply, [header, signal, ..]
                     if header & 3 != 0 && header >> 4 == request[0] >> 4 && *signal == request[1]);
                 if matching {

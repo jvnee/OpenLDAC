@@ -1,5 +1,7 @@
 //! A2DP codec configuration and RTP packetization for already encoded LDAC frames.
 
+use std::time::Duration;
+
 use super::{Capability, Error, MEDIA_CODEC, MEDIA_TRANSPORT};
 use ldac_core::{Channels, Frame, Rate};
 
@@ -42,6 +44,83 @@ pub enum MediaError {
     InvalidFrame(ldac_core::Error),
     Format,
     Mtu,
+}
+
+/// A validated stream of raw stereo LDAC frames with a single sample rate.
+pub struct LdacClip<'a> {
+    rate: Rate,
+    frames: Vec<&'a [u8]>,
+}
+
+impl<'a> LdacClip<'a> {
+    pub fn new(mut data: &'a [u8]) -> Result<Self, MediaError> {
+        if data.is_empty() {
+            return Err(MediaError::Frames);
+        }
+        let rate = ldac_core::Header::parse(data)
+            .map_err(MediaError::InvalidFrame)?
+            .rate();
+        let mut frames = Vec::new();
+        while !data.is_empty() {
+            let (frame, rest) = Frame::read(data).map_err(MediaError::InvalidFrame)?;
+            if frame.header.rate() != rate || frame.header.channels() != Channels::Stereo {
+                return Err(MediaError::Format);
+            }
+            frames.push(&data[..data.len() - rest.len()]);
+            data = rest;
+        }
+        Ok(Self { rate, frames })
+    }
+
+    pub fn rate(&self) -> Rate {
+        self.rate
+    }
+
+    pub fn duration(&self) -> Duration {
+        self.offset(self.frames.len())
+    }
+
+    fn offset(&self, index: usize) -> Duration {
+        Duration::from_secs_f64(
+            index as f64 * f64::from(self.rate.samples_per_channel())
+                / f64::from(self.rate.hertz()),
+        )
+    }
+
+    /// Batches frames to fit the peer's media MTU and schedules them on the sample clock.
+    pub fn packets(
+        &self,
+        mtu: u16,
+    ) -> Result<impl Iterator<Item = Result<(Duration, Vec<u8>), MediaError>> + '_, MediaError>
+    {
+        let budget = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
+        if self.frames.iter().any(|frame| frame.len() > budget) {
+            return Err(MediaError::Mtu);
+        }
+        let mut rtp = RtpStream::new(0, 0, 1);
+        let mut index = 0;
+        Ok(std::iter::from_fn(move || {
+            let frames = &self.frames[index..];
+            if frames.is_empty() {
+                return None;
+            }
+            let mut bytes = 0;
+            let count = frames
+                .iter()
+                .take(15)
+                .take_while(|frame| {
+                    bytes += frame.len();
+                    bytes <= budget
+                })
+                .count();
+            let offset = self.offset(index);
+            index += count;
+            Some(
+                rtp.ldac_packet(&frames[..count], self.rate.samples_per_channel(), mtu)
+                    .map(|packet| (offset, packet)),
+            )
+        }))
+    }
 }
 
 pub struct RtpStream {

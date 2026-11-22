@@ -25,3 +25,11 @@ fn opens_and_closes_an_acl_link_to_one_headset() {
         Err(EventError::Status(0x0c))
     );
 }
+
+#[test]
+fn media_connection_allows_multi_slot_basic_rate_and_edr_packets() {
+    let connect = CreateConnection(Address::from_hex("112233445566").unwrap());
+    let mut expected = connect.packet();
+    expected[9..11].copy_from_slice(&0xcc18_u16.to_le_bytes());
+    assert_eq!(connect.media_packet(), expected);
+}

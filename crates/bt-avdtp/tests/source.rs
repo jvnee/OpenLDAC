@@ -1,4 +1,4 @@
-use bt_avdtp::a2dp::{MediaError, RtpStream, ldac_stereo};
+use bt_avdtp::a2dp::{LdacClip, MediaError, RtpStream, ldac_stereo};
 use bt_avdtp::{Error, Source, Stage};
 use bt_hci::acl::{AclLink, fragment};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame, encode_frame};
@@ -158,6 +158,53 @@ fn packetizes_whole_ldac_frames_using_the_negotiated_sample_clock() {
     assert_eq!(first[13..], batch);
     let second = rtp.ldac_transport_packet(&encoded, rate, mode, 38).unwrap();
     assert_eq!(second[2..8], [0, 8, 0, 0, 2, 0]); // Two 96 kHz frames, 256 samples per frame.
+}
+
+#[test]
+fn schedules_complete_stereo_frames_at_their_sample_offsets() {
+    use std::time::Duration;
+
+    let rate = Rate::Hz48000;
+    let frame = [
+        Header::new(rate, Channels::Stereo, 22, 0)
+            .unwrap()
+            .bytes()
+            .as_slice(),
+        &[0; 22],
+    ]
+    .concat();
+    let data = frame.repeat(5);
+    let clip = LdacClip::new(&data).unwrap();
+    assert_eq!(clip.rate(), rate);
+    assert_eq!(clip.duration(), Duration::from_secs_f64(640.0 / 48_000.0));
+    assert!(matches!(clip.packets(37), Err(MediaError::Mtu)));
+    let mut packets = clip.packets(63).unwrap();
+    for (index, frames) in [2, 2, 1].into_iter().enumerate() {
+        let (offset, packet) = packets.next().unwrap().unwrap();
+        let samples = index * 256;
+        assert_eq!(offset, Duration::from_secs_f64(samples as f64 / 48_000.0));
+        assert_eq!(
+            u32::from_be_bytes(packet[4..8].try_into().unwrap()),
+            samples as u32
+        );
+        assert_eq!(packet[12], frames);
+        assert_eq!(packet[13..], frame.repeat(usize::from(frames)));
+    }
+    assert!(packets.next().is_none());
+    drop(packets);
+
+    assert!(matches!(
+        LdacClip::new(&data[..data.len() - 1]),
+        Err(MediaError::InvalidFrame(_))
+    ));
+    let mut mixed = data;
+    mixed.extend_from_slice(
+        &Header::new(Rate::Hz44100, Channels::Stereo, 22, 0)
+            .unwrap()
+            .bytes(),
+    );
+    mixed.extend_from_slice(&[0; 22]);
+    assert!(matches!(LdacClip::new(&mixed), Err(MediaError::Format)));
 }
 
 #[test]

@@ -8,63 +8,89 @@ mod radio_status;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    outcome(run())
+}
+
+#[cfg(windows)]
+fn run() -> Result<(), String> {
+    use std::io::Read;
+
     let mut args = std::env::args_os().skip(1);
     let Some(path) = args.next() else {
-        return outcome(radio_status::print());
+        return radio_status::print();
     };
-    if path == "--status" && args.next().is_none() {
-        return outcome(radio_status::print());
+    if path == "--status" {
+        return if args.next().is_none() {
+            radio_status::print()
+        } else {
+            Err("Use --status without additional arguments.".into())
+        };
     }
-    let prefix = path.to_string_lossy();
-    let check = match args.next() {
-        None => winusb::HeadsetCheck::None,
-        Some(flag) if flag == "--inquiry" => winusb::HeadsetCheck::Inquiry,
-        Some(flag)
-            if flag == "--name" || flag == "--link" || flag == "--avdtp" || flag == "--pair" =>
-        {
-            let Some(address) = args
+    let flag = args.next();
+    let mut approved = false;
+    let mut fixture = None;
+    let check = match flag.as_deref().and_then(std::ffi::OsStr::to_str) {
+        None if flag.is_none() => winusb::HeadsetCheck::None,
+        Some("--inquiry") => winusb::HeadsetCheck::Inquiry,
+        Some(operation @ ("--name" | "--link" | "--avdtp" | "--pair")) => {
+            let address = args
                 .next()
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str)
                 .and_then(bt_hci::inquiry::Address::from_hex)
-            else {
-                eprintln!("Provide the headset's 12-digit hexadecimal Classic Bluetooth address.");
-                return std::process::ExitCode::FAILURE;
-            };
-            if flag == "--pair" {
-                let approved = match args.next() {
-                    None => false,
-                    Some(option) if option == "--yes" => true,
-                    Some(_) => {
-                        eprintln!("The optional --pair confirmation flag is --yes.");
-                        return std::process::ExitCode::FAILURE;
+                .ok_or("Provide the headset's 12-digit hexadecimal Classic Bluetooth address.")?;
+            if matches!(operation, "--avdtp" | "--pair") {
+                while let Some(option) = args.next() {
+                    if option == "--yes" && operation == "--pair" && !approved {
+                        approved = true;
+                    } else if option == "--clip" && fixture.is_none() {
+                        fixture = Some(args.next().ok_or("Provide an LDAC file after --clip.")?);
+                    } else {
+                        return Err("Use --clip <file> with --avdtp or --pair. Only --pair takes --yes.".into());
                     }
-                };
-                winusb::HeadsetCheck::Pair(address, approved)
-            } else if flag == "--avdtp" {
-                winusb::HeadsetCheck::Avdtp(address)
-            } else if flag == "--link" {
-                winusb::HeadsetCheck::Link(address)
-            } else {
-                winusb::HeadsetCheck::Name(bt_hci::inquiry::RemoteNameRequest::new(address))
+                }
+            }
+            match operation {
+                "--pair" => winusb::HeadsetCheck::Pair(address, approved),
+                "--avdtp" => winusb::HeadsetCheck::Avdtp(address),
+                "--link" => winusb::HeadsetCheck::Link(address),
+                _ => winusb::HeadsetCheck::Name(bt_hci::inquiry::RemoteNameRequest::new(address)),
             }
         }
-        Some(_) => {
-            eprintln!(
-                "Use --status, --inquiry, or --name, --link, --avdtp, or --pair with a 12-digit address."
-            );
-            return std::process::ExitCode::FAILURE;
-        }
+        _ => return Err("Use --status, --inquiry, or --name, --link, --avdtp, or --pair with a 12-digit address.".into()),
     };
     if args.next().is_some()
-        || !prefix
+        || !path
+            .to_string_lossy()
             .get(..8)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\USB#"))
     {
-        eprintln!("Provide one USB device interface path from PnPUtil.");
-        return std::process::ExitCode::FAILURE;
+        return Err("Provide one USB device interface path from PnPUtil.".into());
     }
-    outcome(winusb::probe(&path, check))
+    let mut bytes = Vec::new();
+    let clip = if let Some(path) = fixture {
+        const BYTE_LIMIT: u64 = 1_500_000;
+        std::fs::File::open(path)
+            .and_then(|file| file.take(BYTE_LIMIT + 1).read_to_end(&mut bytes))
+            .map_err(|error| format!("Read reference LDAC clip: {error}"))?;
+        if bytes.len() as u64 > BYTE_LIMIT {
+            return Err("Use an LDAC clip of at most 1.5 MB.".into());
+        }
+        let clip = bt_avdtp::a2dp::LdacClip::new(&bytes)
+            .map_err(|error| format!("Invalid reference LDAC clip: {error:?}"))?;
+        if clip.duration() > std::time::Duration::from_secs(10) {
+            return Err("Use an LDAC clip of at most 10 seconds.".into());
+        }
+        println!(
+            "Loaded {:.3} seconds of raw LDAC stereo at {} Hz.",
+            clip.duration().as_secs_f64(),
+            clip.rate().hertz()
+        );
+        Some(clip)
+    } else {
+        None
+    };
+    winusb::probe(&path, check, clip.as_ref())
 }
 
 #[cfg(windows)]

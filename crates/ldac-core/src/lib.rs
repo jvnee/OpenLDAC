@@ -3,6 +3,7 @@
 //! LDAC framing and spectral analysis primitives.
 
 pub mod mdct;
+pub mod spectrum;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]

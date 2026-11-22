@@ -48,3 +48,60 @@ fn connection_waits_for_pending_response_and_enforces_both_mtus() {
     assert!(!channel.is_open());
     assert!(channel.connect().is_ok());
 }
+
+#[test]
+fn control_and_media_channels_handle_shared_signalling_without_duplicate_replies() {
+    let mut control = Channel::new(AVDTP_PSM, 0x40, 672, 1).unwrap();
+    let mut media = Channel::new(AVDTP_PSM, 0x41, 672, 8).unwrap();
+    for (channel, local, remote, request) in
+        [(&mut control, 0x40, 0x61, 1), (&mut media, 0x41, 0x62, 8)]
+    {
+        channel.connect().unwrap();
+        channel
+            .on_signalling(&signal(&[
+                3,
+                request,
+                8,
+                0,
+                remote,
+                0,
+                local,
+                0,
+                0,
+                0,
+                0,
+                0,
+                4,
+                9,
+                4,
+                0,
+                local,
+                0,
+                0,
+                0,
+                5,
+                request + 1,
+                6,
+                0,
+                local,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]))
+            .unwrap();
+        assert!(channel.is_open());
+    }
+    let shared = signal(&[8, 5, 1, 0, 0xaa, 6, 6, 4, 0, 0x41, 0, 0x62, 0]);
+    assert_eq!(
+        control.on_signalling(&shared),
+        Ok(vec![signal(&[9, 5, 1, 0, 0xaa])])
+    );
+    assert_eq!(
+        media.on_additional_signalling(&shared),
+        Ok(vec![signal(&[7, 6, 4, 0, 0x41, 0, 0x62, 0])])
+    );
+    assert!(control.is_open());
+    assert!(!media.is_open());
+}

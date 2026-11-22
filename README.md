@@ -26,6 +26,8 @@ The status command reads the radios Windows currently owns. It requires no drive
 
 Run `--pair <12-digit Bluetooth address>` from an interactive terminal to create an OpenLDAC bond and read audio capabilities. The probe asks for confirmation because the headset can replace the existing Windows bond for the same radio. An explicitly approved scripted test can pass `--yes`. New link keys are encrypted using Windows DPAPI and saved separately from Windows Bluetooth pairings. Audio playback is still in development.
 
+Append `--clip <file.ldac>` to `--pair` or `--avdtp` to try a short reference tone over a secured link. The probe accepts up to 10 seconds of raw stereo LDAC frames at one sample rate. See the [reference clip instructions](docs/LDAC_BITSTREAM.md#reference-playback-clips) for generating a quiet test file.
+
 The loopback probe plays a quiet 440 Hz tone with `-TestTone` and reports audio levels. For the Barrot controller probe and remaining physical tests, see the [build status](docs/STATUS.md). See [decisions](docs/DECISIONS.md), [specification notes](docs/SPEC_NOTES.md), and the [LDAC bitstream notebook](docs/LDAC_BITSTREAM.md) for engineering context.
 
 To use the workspace-local Rust toolchain on this machine, set these variables in your PowerShell session before running the Cargo commands:

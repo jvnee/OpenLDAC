@@ -154,6 +154,16 @@ impl Channel {
     }
 
     pub fn on_signalling(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+        self.handle_signalling(bytes, true)
+    }
+
+    /// Process the same signalling frame for a second channel without replying
+    /// twice to commands addressed to the link as a whole.
+    pub fn on_additional_signalling(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+        self.handle_signalling(bytes, false)
+    }
+
+    fn handle_signalling(&mut self, bytes: &[u8], primary: bool) -> Result<Vec<Vec<u8>>, Error> {
         let Frame {
             cid: SIGNALLING,
             mut payload,
@@ -173,7 +183,7 @@ impl Channel {
             let (params, next) = rest
                 .split_at_checked(usize::from(word(*len_lo, *len_hi)))
                 .ok_or(Error::Length)?;
-            match updated.handle(*code, *id, params) {
+            match updated.handle(*code, *id, params, primary) {
                 Ok(reply) => outgoing.extend(reply),
                 Err(error @ Error::Rejected(_)) => {
                     self.state = State::Idle;
@@ -187,10 +197,35 @@ impl Channel {
         Ok(outgoing)
     }
 
-    fn handle(&mut self, code: u8, id: u8, params: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    fn handle(
+        &mut self,
+        code: u8,
+        id: u8,
+        params: &[u8],
+        primary: bool,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if matches!(code, CONFIGURE | DISCONNECT) {
+            let [low, high, ..] = params else {
+                return Err(Error::Length);
+            };
+            if word(*low, *high) != self.local {
+                return Ok(None);
+            }
+        }
         let response = match (code, self.state) {
-            (0x08, _) => command(0x09, id, params, &[])?, // Echo Request/Response
-            (0x0a, _) => {
+            (CONNECT, _) if primary => {
+                let [_, _, low, high] = params else {
+                    return Err(Error::Length);
+                };
+                command(
+                    CONNECT_RESPONSE,
+                    id,
+                    &words(&[0, word(*low, *high), 2, 0]),
+                    &[],
+                )?
+            }
+            (0x08, _) if primary => command(0x09, id, params, &[])?, // Echo Request/Response
+            (0x0a, _) if primary => {
                 let [low, high] = params else {
                     return Err(Error::Length);
                 };

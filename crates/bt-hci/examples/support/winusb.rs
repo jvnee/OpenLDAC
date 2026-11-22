@@ -6,6 +6,7 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+use bt_avdtp::a2dp::LdacClip;
 use bt_hci::inquiry::{Address, Inquiry, InquiryEvent, RemoteNameRequest, parse_inquiry_event};
 use bt_hci::link::{CreateConnection, Disconnect};
 use bt_hci::pairing::{LinkKey, setup_commands};
@@ -326,6 +327,7 @@ impl Interface {
         events: &mut UsbEvents,
         address: Address,
         operation: LinkOperation,
+        clip: Option<&LdacClip<'_>>,
     ) -> Result<(), String> {
         if matches!(
             &operation,
@@ -342,7 +344,12 @@ impl Interface {
             println!("Controller accepted the Classic pairing event mask and SSP mode.");
         }
         let open = CreateConnection(address);
-        self.send_command(&mut open.packet())?;
+        let mut command = if clip.is_some() {
+            open.media_packet()
+        } else {
+            open.packet()
+        };
+        self.send_command(&mut command)?;
         let handle = match self.wait_for_event(pipe, events, "Create BR/EDR ACL link", |event| {
             open.response(event)
         }) {
@@ -373,7 +380,7 @@ impl Interface {
                         "Authenticated and encrypted the Classic link using the OpenLDAC bond."
                     );
                 }
-                session.discover()
+                session.discover(clip)
             })();
             result.and(self.set_timeout(pipe.id, TIMEOUT_MS))
         })();
@@ -508,7 +515,7 @@ fn confirm_new_pairing() -> Result<(), String> {
     Ok(())
 }
 
-pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
+pub fn probe(path: &OsStr, check: HeadsetCheck, clip: Option<&LdacClip<'_>>) -> Result<(), String> {
     let usb = Interface::open(path)?;
     let (identity, revision) = usb.identity()?;
     println!(
@@ -563,16 +570,22 @@ pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
         HeadsetCheck::Inquiry => usb.inquire(&pipe, &mut events),
         HeadsetCheck::Name(request) => usb.read_remote_name(&pipe, &mut events, request),
         HeadsetCheck::Link(address) => {
-            usb.probe_acl(&pipe, &mut events, address, LinkOperation::Check)
+            usb.probe_acl(&pipe, &mut events, address, LinkOperation::Check, None)
         }
         HeadsetCheck::Avdtp(address) => {
             let limits = acl_limits.ok_or("Controller ACL buffer limits unavailable.")?;
             let key = usb.bond_store(&pipe, &mut events, address)?.load()?;
+            if key.is_none() && clip.is_some() {
+                return Err(
+                    "A playback test needs an OpenLDAC bond. Use --pair with --clip first.".into(),
+                );
+            }
             usb.probe_acl(
                 &pipe,
                 &mut events,
                 address,
                 LinkOperation::Discover(limits, key),
+                clip,
             )
         }
         HeadsetCheck::Pair(address, approved) => {
@@ -590,6 +603,7 @@ pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
                 &mut events,
                 address,
                 LinkOperation::Pair(store, limits),
+                clip,
             )
         }
         HeadsetCheck::None => Ok(()),

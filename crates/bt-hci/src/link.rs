@@ -6,9 +6,20 @@ pub struct CreateConnection(pub Address);
 
 impl CreateConnection {
     pub fn packet(&self) -> [u8; 16] {
+        // DM1-only for a diagnostic link.
+        self.with_packet_types(0x3306)
+    }
+
+    pub fn media_packet(&self) -> [u8; 16] {
+        // Enable every BR ACL type and leave the inverted EDR exclusion bits clear.
+        self.with_packet_types(0xcc18)
+    }
+
+    fn with_packet_types(&self, packet_types: u16) -> [u8; 16] {
         let Address([a, b, c, d, e, f]) = self.0;
-        // DM1-only for a diagnostic link. Use R1 and no known clock offset.
-        [5, 4, 13, a, b, c, d, e, f, 0x06, 0x33, 1, 0, 0, 0, 1]
+        let [low, high] = packet_types.to_le_bytes();
+        // Use R1 and no known clock offset.
+        [5, 4, 13, a, b, c, d, e, f, low, high, 1, 0, 0, 0, 1]
     }
 
     pub fn response(&self, event: &[u8]) -> Result<Option<u16>, EventError> {
