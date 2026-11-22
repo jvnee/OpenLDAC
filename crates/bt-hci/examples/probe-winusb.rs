@@ -26,9 +26,17 @@ fn run() -> Result<(), String> {
             Err("Use --status without additional arguments.".into())
         };
     }
+    if path == "--audio-format" {
+        if args.next().is_some() {
+            return Err("Use --audio-format without additional arguments.".into());
+        }
+        println!("{}", audio_io::loopback::default_format()?);
+        return Ok(());
+    }
     let flag = args.next();
     let mut approved = false;
     let mut fixture = None;
+    let mut quality = None;
     let check = match flag.as_deref().and_then(std::ffi::OsStr::to_str) {
         None if flag.is_none() => winusb::HeadsetCheck::None,
         Some("--inquiry") => winusb::HeadsetCheck::Inquiry,
@@ -43,10 +51,16 @@ fn run() -> Result<(), String> {
                 while let Some(option) = args.next() {
                     if option == "--yes" && operation == "--pair" && !approved {
                         approved = true;
-                    } else if option == "--clip" && fixture.is_none() {
+                    } else if option == "--clip" && fixture.is_none() && quality.is_none() {
                         fixture = Some(args.next().ok_or("Provide an LDAC file after --clip.")?);
+                    } else if option == "--loopback" && fixture.is_none() && quality.is_none() {
+                        quality = Some(match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+                            Some("660") => ldac_core::encode::Quality::Kbps660,
+                            Some("990") => ldac_core::encode::Quality::Kbps990,
+                            _ => return Err("Use --loopback 660 or --loopback 990.".into()),
+                        });
                     } else {
-                        return Err("Use --clip <file> with --avdtp or --pair. Only --pair takes --yes.".into());
+                        return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <660|990>. Only --pair takes --yes.".into());
                     }
                 }
             }
@@ -90,7 +104,11 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
-    winusb::probe(&path, check, clip.as_ref())
+    let playback = clip
+        .as_ref()
+        .map(winusb::Playback::Clip)
+        .or_else(|| quality.map(winusb::Playback::Loopback));
+    winusb::probe(&path, check, playback)
 }
 
 #[cfg(windows)]

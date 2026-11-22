@@ -1,0 +1,237 @@
+//! WASAPI loopback capture from the default Windows multimedia output.
+
+use std::collections::VecDeque;
+use std::ptr::null_mut;
+
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+    MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia, eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
+use windows::core::GUID;
+
+use crate::PcmFormat;
+
+const PCM_SUBTYPE: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+const FLOAT_SUBTYPE: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+
+pub struct Loopback {
+    capture: IAudioCaptureClient,
+    endpoint: Endpoint,
+    format: PcmFormat,
+}
+
+impl Loopback {
+    pub fn start() -> Result<Self, String> {
+        let endpoint = default_client()?;
+        let format = mix_format(&endpoint.audio)?;
+        let pcm = format.stereo48()?;
+        // The format remains allocated through shared-mode initialization.
+        unsafe {
+            endpoint
+                .audio
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    0,
+                    0,
+                    format.0,
+                    None,
+                )
+                .map_err(operation("Initialize WASAPI loopback"))?;
+            let capture = endpoint
+                .audio
+                .GetService()
+                .map_err(operation("Get WASAPI capture client"))?;
+            endpoint
+                .audio
+                .Start()
+                .map_err(operation("Start WASAPI loopback"))?;
+            Ok(Self {
+                capture,
+                endpoint,
+                format: pcm,
+            })
+        }
+    }
+
+    /// Drain packets that are currently available without blocking for new audio.
+    pub fn drain(&self, output: &mut VecDeque<[f64; 2]>) -> Result<(), String> {
+        // The capture client and its apartment are owned by this thread.
+        unsafe {
+            let pending = operation("Check for captured audio");
+            while self.capture.GetNextPacketSize().map_err(&pending)? != 0 {
+                let mut data = null_mut();
+                let mut frames = 0;
+                let mut flags = 0;
+                self.capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                    .map_err(operation("Read WASAPI packet"))?;
+                let copied = self.copy_packet(output, data, frames as usize, flags);
+                let released = self
+                    .capture
+                    .ReleaseBuffer(frames)
+                    .map_err(operation("Release WASAPI packet"));
+                copied.and(released)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Call after GetBuffer and before ReleaseBuffer, while the device owns the packet.
+    unsafe fn copy_packet(
+        &self,
+        output: &mut VecDeque<[f64; 2]>,
+        data: *const u8,
+        frames: usize,
+        flags: u32,
+    ) -> Result<(), String> {
+        if frames == 0 {
+            return Ok(());
+        }
+        if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+            output.clear();
+        }
+        if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+            output.extend(std::iter::repeat_n([0.0; 2], frames));
+        } else {
+            if data.is_null() {
+                return Err("WASAPI supplied a null audio buffer.".into());
+            }
+            let bytes = frames
+                .checked_mul(self.format.frame_bytes())
+                .ok_or("WASAPI packet is too large.")?;
+            // GetBuffer supplies frame-aligned data valid until ReleaseBuffer.
+            let pcm = unsafe { std::slice::from_raw_parts(data, bytes) };
+            output.extend(
+                self.format
+                    .frames(pcm)
+                    .map_err(|_| "WASAPI supplied a partial frame.")?,
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        // Stop before releasing either COM interface or its apartment.
+        let _ = unsafe { self.endpoint.audio.Stop() };
+    }
+}
+
+/// Query the mix format without opening a capture stream or changing the endpoint.
+pub fn default_format() -> Result<String, String> {
+    let endpoint = default_client()?;
+    let format = mix_format(&endpoint.audio)?;
+    let wave = format.base();
+    let (rate, channels, bits) = (wave.nSamplesPerSec, wave.nChannels, wave.wBitsPerSample);
+    let support = match format.stereo48() {
+        Ok(pcm) => format!("supported ({pcm:?})"),
+        Err(_) => "requires conversion for this build".into(),
+    };
+    Ok(format!(
+        "Windows loopback: {rate} Hz, {channels} channels, {bits}-bit mix, {support}."
+    ))
+}
+
+struct Endpoint {
+    audio: IAudioClient,
+    _apartment: ComApartment,
+}
+
+fn default_client() -> Result<Endpoint, String> {
+    // Initialize COM for this thread before activating either audio interface.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(operation("Initialize COM for WASAPI"))?;
+        let apartment = ComApartment;
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
+                .map_err(operation("Create WASAPI endpoint enumerator"))?;
+        let endpoint = enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .map_err(operation("Find Windows multimedia output"))?;
+        let audio = endpoint
+            .Activate(CLSCTX_INPROC_SERVER, None)
+            .map_err(operation("Activate Windows audio output"))?;
+        Ok(Endpoint {
+            audio,
+            _apartment: apartment,
+        })
+    }
+}
+
+struct ComApartment;
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // Balance the matching CoInitializeEx on this thread.
+        unsafe { CoUninitialize() }
+    }
+}
+
+struct MixFormat(*mut WAVEFORMATEX);
+
+fn mix_format(audio: &IAudioClient) -> Result<MixFormat, String> {
+    // GetMixFormat allocates a caller-owned format descriptor.
+    let format =
+        unsafe { audio.GetMixFormat() }.map_err(operation("Read Windows audio mix format"))?;
+    if format.is_null() {
+        return Err("Windows returned an empty audio mix format.".into());
+    }
+    Ok(MixFormat(format))
+}
+
+impl MixFormat {
+    fn base(&self) -> WAVEFORMATEX {
+        // GetMixFormat guarantees the base descriptor; it may be packed.
+        unsafe { self.0.read_unaligned() }
+    }
+
+    fn stereo48(&self) -> Result<PcmFormat, String> {
+        let format = self.base();
+        if format.nSamplesPerSec != 48_000 || format.nChannels != 2 {
+            return Err("Live LDAC requires a 48 kHz stereo Windows mix.".into());
+        }
+        let subtype = match format.wFormatTag {
+            1 => PCM_SUBTYPE,
+            3 => FLOAT_SUBTYPE,
+            0xfffe if format.cbSize >= 22 => {
+                // The extensible tag and size guarantee the subtype field is present.
+                unsafe {
+                    self.0
+                        .cast::<WAVEFORMATEXTENSIBLE>()
+                        .read_unaligned()
+                        .SubFormat
+                }
+            }
+            _ => return Err("Unsupported Windows audio mix format.".into()),
+        };
+        let pcm = match format.wBitsPerSample {
+            16 if subtype == PCM_SUBTYPE => PcmFormat::Signed16,
+            32 if subtype == FLOAT_SUBTYPE => PcmFormat::Float32,
+            _ => return Err("Live LDAC supports signed 16-bit and float32 Windows mixes.".into()),
+        };
+        if usize::from(format.nBlockAlign) != pcm.frame_bytes() {
+            return Err("Invalid Windows stereo mix alignment.".into());
+        }
+        Ok(pcm)
+    }
+}
+
+impl Drop for MixFormat {
+    fn drop(&mut self) {
+        // GetMixFormat transfers ownership of a COM task allocator allocation.
+        unsafe { CoTaskMemFree(Some(self.0.cast())) }
+    }
+}
+
+fn operation(name: &str) -> impl Fn(windows::core::Error) -> String + '_ {
+    move |error| format!("{name}: {error}")
+}

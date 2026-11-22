@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::{Capability, Error, MEDIA_CODEC, MEDIA_TRANSPORT};
 use ldac_core::{Channels, Frame, Rate};
 
-const RTP_AND_LDAC_HEADER_LEN: usize = 13;
+pub const RTP_AND_LDAC_HEADER_LEN: usize = 13;
 
 /// Selects one advertised rate and stereo mode, returning the Media Codec capability bytes.
 pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10], Error> {

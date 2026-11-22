@@ -1,22 +1,46 @@
+use std::collections::VecDeque;
 use std::io;
 use std::ptr::null;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use audio_io::loopback::Loopback;
 use bt_avdtp::{
     Source,
-    a2dp::{LdacClip, ldac_stereo},
+    a2dp::{LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, ldac_stereo},
 };
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::inquiry::Address;
 use bt_hci::pairing::{Action, LinkKey, Pairing};
 use bt_hci::{BufferSize, UsbEvents};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame};
+use ldac_core::{
+    Channels, Rate,
+    encode::{Quality, Stereo48},
+};
 use windows_sys::Win32::Devices::Usb::{UsbdPipeTypeBulk, WinUsb_ReadPipe, WinUsb_WritePipe};
 use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
 use super::{EventPipe, Interface, TIMEOUT_MS, check};
 
 const POLL_MS: u32 = 100;
+const AUTH_ACL_POLL_MS: u32 = 5;
+
+#[derive(Clone, Copy)]
+pub enum Playback<'a> {
+    Clip(&'a LdacClip<'a>),
+    Loopback(Quality),
+}
+
+impl Playback<'_> {
+    fn rate(self) -> u32 {
+        match self {
+            Self::Clip(clip) => clip.rate().hertz(),
+            Self::Loopback(_) => 48_000,
+        }
+    }
+}
 
 impl Session<'_> {
     fn open_channel(
@@ -54,7 +78,7 @@ impl Session<'_> {
         Ok(channel)
     }
 
-    pub(super) fn discover(&mut self, clip: Option<&LdacClip<'_>>) -> Result<(), String> {
+    pub(super) fn discover(&mut self, playback: Option<Playback<'_>>) -> Result<(), String> {
         let mut channel = self.open_channel(0x40, 1, None)?;
         let mut source = Source::new(1).map_err(description("Initialize AVDTP source"))?;
         let request = source
@@ -83,19 +107,19 @@ impl Session<'_> {
             if !ldac_rates.is_empty() {
                 println!("Audio sink {sink} advertises LDAC stereo at {ldac_rates:?} Hz.");
             }
-            if let Some(clip) = clip {
-                if let Ok(codec) = ldac_stereo(&caps, clip.rate().hertz()) {
+            if let Some(playback) = playback {
+                if let Ok(codec) = ldac_stereo(&caps, playback.rate()) {
                     let configure = source
                         .set_configuration(sink, &codec)
                         .map_err(description("Build AVDTP Set Configuration"))?;
-                    return self.play(&mut source, &mut channel, &configure, clip);
+                    return self.play(&mut source, &mut channel, &configure, playback);
                 }
             }
         }
-        if let Some(clip) = clip {
+        if let Some(playback) = playback {
             return Err(format!(
                 "No free sink advertised LDAC stereo at {} Hz.",
-                clip.rate().hertz()
+                playback.rate()
             ));
         }
         // Disconnecting the ACL link closes all its L2CAP channels.
@@ -107,8 +131,13 @@ impl Session<'_> {
         source: &mut Source,
         control: &mut Channel,
         configure: &[u8],
-        clip: &LdacClip<'_>,
+        playback: Playback<'_>,
     ) -> Result<(), String> {
+        let _stop = if matches!(playback, Playback::Loopback(_)) {
+            Some(ConsoleStop::install()?)
+        } else {
+            None
+        };
         let response = self.exchange(control, None, configure)?;
         source
             .acknowledge(&response)
@@ -125,44 +154,163 @@ impl Session<'_> {
         let mtu = media
             .remote_mtu()
             .ok_or("Missing peer media MTU.")?
-            .min(672);
-        let packets = clip
-            .packets(mtu)
-            .map_err(description("Fit clip to media MTU"))?;
-
-        let start = source.start().map_err(description("Build AVDTP Start"))?;
-        let response = self.exchange(control, Some(&mut media), &start)?;
-        source
-            .acknowledge(&response)
-            .map_err(description("Start AVDTP stream"))?;
-        println!("Headset accepted AVDTP Start. Sending the reference LDAC clip.");
-        let started = Instant::now();
-        let mut sent = 0;
-        for scheduled in packets {
-            let (offset, payload) = scheduled.map_err(description("Packetize LDAC clip"))?;
-            let deadline = started + offset;
-            let now = Instant::now();
-            if now.saturating_duration_since(deadline) > Duration::from_millis(200) {
-                return Err(
-                    "LDAC clip playback fell more than 200 ms behind the sample clock.".into(),
-                );
+            .min(675);
+        match playback {
+            Playback::Clip(clip) => self.play_clip(source, control, &mut media, mtu, clip)?,
+            Playback::Loopback(quality) => {
+                self.play_loopback(source, control, &mut media, mtu, quality)?
             }
-            std::thread::sleep(deadline.saturating_duration_since(now));
-            self.send(
-                &media
-                    .send(&payload)
-                    .map_err(description("Build AVDTP media frame"))?,
-            )?;
-            sent += 1;
         }
-        let drain = started + clip.duration() + Duration::from_millis(200);
-        std::thread::sleep(drain.saturating_duration_since(Instant::now()));
-        println!("Sent {sent} LDAC media packets.");
         let close = source.close().map_err(description("Build AVDTP Close"))?;
         let response = self.exchange(control, Some(&mut media), &close)?;
         source
             .acknowledge(&response)
             .map_err(description("Close AVDTP stream"))
+    }
+
+    fn start_stream(
+        &mut self,
+        source: &mut Source,
+        control: &mut Channel,
+        media: &mut Channel,
+    ) -> Result<(), String> {
+        let start = source.start().map_err(description("Build AVDTP Start"))?;
+        let response = self.exchange(control, Some(media), &start)?;
+        source
+            .acknowledge(&response)
+            .map_err(description("Start AVDTP stream"))
+    }
+
+    fn play_clip(
+        &mut self,
+        source: &mut Source,
+        control: &mut Channel,
+        media: &mut Channel,
+        mtu: u16,
+        clip: &LdacClip<'_>,
+    ) -> Result<(), String> {
+        let packets = clip
+            .packets(mtu)
+            .map_err(description("Fit clip to media MTU"))?;
+        self.start_stream(source, control, media)?;
+        println!("Headset accepted AVDTP Start. Sending the LDAC clip.");
+        let started = Instant::now();
+        let mut sent = 0;
+        for scheduled in packets {
+            let (offset, payload) = scheduled.map_err(description("Packetize LDAC clip"))?;
+            wait_for_sample_time(started + offset)?;
+            self.send_media(media, &payload)?;
+            sent += 1;
+        }
+        let drain = started + clip.duration() + Duration::from_millis(200);
+        std::thread::sleep(drain.saturating_duration_since(Instant::now()));
+        println!("Sent {sent} LDAC media packets.");
+        Ok(())
+    }
+
+    fn play_loopback(
+        &mut self,
+        source: &mut Source,
+        control: &mut Channel,
+        media: &mut Channel,
+        mtu: u16,
+        quality: Quality,
+    ) -> Result<(), String> {
+        const HOP: usize = Rate::Hz48000.samples_per_channel() as usize;
+        const PCM_LIMIT: usize = 48_000 / 8;
+        let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
+        let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
+        if frames_per_packet == 0 {
+            return Err("The peer media MTU is too small for the selected LDAC bitrate.".into());
+        }
+        let capture = Loopback::start()?;
+        let mut encoder = Stereo48::new(quality);
+        let mut rtp = RtpStream::new(0, 0, 1);
+        let mut samples = VecDeque::new();
+        let mut encoded = Vec::with_capacity(payload_limit);
+        let mut sent = 0;
+        self.start_stream(source, control, media)?;
+        let kbps = quality.frame_bytes() * 3;
+        println!("Streaming 48 kHz Windows audio at {kbps} kbps. Press Ctrl+C to stop.");
+        // Allow one capture period to fill before sending the first packet.
+        let started = Instant::now() + Duration::from_millis(30);
+        while !STOP_PLAYBACK.load(Ordering::Relaxed) {
+            let seconds = (sent * frames_per_packet * HOP) as f64 / 48_000.0;
+            wait_for_sample_time(started + Duration::from_secs_f64(seconds))?;
+            capture.drain(&mut samples)?;
+            let excess = samples.len().saturating_sub(PCM_LIMIT);
+            samples.drain(..excess);
+
+            encoded.clear();
+            for _ in 0..frames_per_packet {
+                let mut left = [0.0; HOP];
+                let mut right = [0.0; HOP];
+                for (l, r) in left.iter_mut().zip(&mut right) {
+                    [*l, *r] = samples.pop_front().unwrap_or([0.0; 2]);
+                }
+                encoded.extend(
+                    encoder
+                        .encode(&left, &right)
+                        .map_err(description("Encode Windows audio"))?,
+                );
+            }
+            let payload = rtp
+                .ldac_transport_packet(&encoded, Rate::Hz48000, Channels::Stereo, mtu)
+                .map_err(description("Packetize Windows audio"))?;
+            self.send_media(media, &payload)?;
+            sent += 1;
+        }
+        println!("Sent {sent} LDAC media packets.");
+        Ok(())
+    }
+
+    fn send_media(&mut self, media: &Channel, payload: &[u8]) -> Result<(), String> {
+        self.send(
+            &media
+                .send(payload)
+                .map_err(description("Build AVDTP media frame"))?,
+        )
+    }
+}
+
+fn wait_for_sample_time(deadline: Instant) -> Result<(), String> {
+    let now = Instant::now();
+    if now.saturating_duration_since(deadline) > Duration::from_millis(200) {
+        return Err("LDAC playback fell more than 200 ms behind the sample clock.".into());
+    }
+    std::thread::sleep(deadline.saturating_duration_since(now));
+    Ok(())
+}
+
+static STOP_PLAYBACK: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn stop_playback(event: u32) -> i32 {
+    if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+        STOP_PLAYBACK.store(true, Ordering::Relaxed);
+        1
+    } else {
+        0
+    }
+}
+
+struct ConsoleStop;
+
+impl ConsoleStop {
+    fn install() -> Result<Self, String> {
+        STOP_PLAYBACK.store(false, Ordering::Relaxed);
+        // The handler is static and only writes to an atomic flag.
+        check(
+            unsafe { SetConsoleCtrlHandler(Some(stop_playback), 1) },
+            "Register playback stop handler",
+        )?;
+        Ok(Self)
+    }
+}
+
+impl Drop for ConsoleStop {
+    fn drop(&mut self) {
+        // Remove the same static handler registered for this playback session.
+        unsafe { SetConsoleCtrlHandler(Some(stop_playback), 0) };
     }
 }
 
@@ -260,6 +408,19 @@ impl<'a> Session<'a> {
         address: Address,
         key: Option<LinkKey>,
     ) -> Result<Option<LinkKey>, String> {
+        self.usb.set_timeout(self.bulk_in, AUTH_ACL_POLL_MS)?;
+        let result = self.authenticate_link(address, key);
+        let restore = self.usb.set_timeout(self.bulk_in, POLL_MS);
+        let bond = result?;
+        restore?;
+        Ok(bond)
+    }
+
+    fn authenticate_link(
+        &mut self,
+        address: Address,
+        key: Option<LinkKey>,
+    ) -> Result<Option<LinkKey>, String> {
         let failure = description("Classic Bluetooth pairing");
         let mut pairing = Pairing::new(address, self.handle, key).map_err(&failure)?;
         self.usb
@@ -299,6 +460,8 @@ impl<'a> Session<'a> {
                     Action::Ready => return Ok(pairing.take_new_bond()),
                     Action::Ignore => (),
                 }
+                // Pending authentication events take priority over a bulk read.
+                continue;
             }
             if self.read_acl_packet()?.is_some() {
                 println!("Discarded inbound ACL data before encryption was verified.");

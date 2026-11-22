@@ -2,6 +2,7 @@ use bt_avdtp::a2dp::{LdacClip, MediaError, RtpStream, ldac_stereo};
 use bt_avdtp::{Error, Source, Stage};
 use bt_hci::acl::{AclLink, fragment};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame, encode_frame};
+use ldac_core::encode::{Quality, Stereo48};
 use ldac_core::{Channels, Header, Rate};
 
 fn receive(link: &mut AclLink, wire: &[u8]) -> Vec<u8> {
@@ -205,6 +206,34 @@ fn schedules_complete_stereo_frames_at_their_sample_offsets() {
     );
     mixed.extend_from_slice(&[0; 22]);
     assert!(matches!(LdacClip::new(&mixed), Err(MediaError::Format)));
+}
+
+#[test]
+fn original_encoder_frames_survive_the_negotiated_media_path() {
+    let media = configure_channel(0x41, 0x62);
+    let mtu = media.remote_mtu().unwrap();
+    for (quality, expected_frames) in [(Quality::Kbps660, 2), (Quality::Kbps990, 1)] {
+        let mut encoder = Stereo48::new(quality);
+        let pcm = [0.1; 128];
+        let first = encoder.encode(&pcm, &pcm).unwrap();
+        let second = encoder.encode(&pcm, &pcm).unwrap();
+        let mut rtp = RtpStream::new(0, 0, 1);
+        let encoded = if expected_frames == 2 {
+            [first, second].concat()
+        } else {
+            first
+        };
+        let packet = rtp
+            .ldac_transport_packet(&encoded, Rate::Hz48000, Channels::Stereo, mtu)
+            .unwrap();
+        let wire = media.send(&packet).unwrap();
+        let mut link = AclLink::new(0x000b).unwrap();
+        let rebuilt = receive(&mut link, &wire);
+        let frame = Frame::parse(&rebuilt).unwrap();
+        assert_eq!(frame.cid, 0x62);
+        assert_eq!(frame.payload[12], expected_frames);
+        assert_eq!(&frame.payload[13..], encoded);
+    }
 }
 
 #[test]

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/bt-hci", "crates/bt-l2cap", "crates/bt-avdtp", "crates/ldac-core"]
+members = ["crates/audio-io", "crates/bt-hci", "crates/bt-l2cap", "crates/bt-avdtp", "crates/ldac-core"]
 resolver = "3"
 
 [workspace.package]
