@@ -6,7 +6,8 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use bt_hci::inquiry::{Inquiry, InquiryEvent, parse_inquiry_event};
+use bt_hci::inquiry::{Address, Inquiry, InquiryEvent, RemoteNameRequest, parse_inquiry_event};
+use bt_hci::link::{CreateConnection, Disconnect};
 use bt_hci::{Command, EventError, UsbEvent, UsbEvents, UsbIdentity, parse_command_complete};
 use windows_sys::Win32::Devices::Usb::{
     PIPE_TRANSFER_TIMEOUT, USB_DEVICE_DESCRIPTOR_TYPE, USB_INTERFACE_DESCRIPTOR,
@@ -240,12 +241,21 @@ impl Interface {
     }
 
     fn inquire(&self, pipe: &EventPipe, events: &mut UsbEvents) -> Result<(), String> {
+        let mode = self.command(pipe, Command::WriteExtendedInquiryMode, events)?;
+        match parse_command_complete(&mode).and_then(|reply| reply.inquiry_mode_written()) {
+            Ok(()) => (),
+            Err(EventError::Status(1 | 0x11 | 0x12)) => {
+                println!("Controller declined extended inquiry mode; scanning without names.")
+            }
+            Err(error) => return Err(format!("Set extended inquiry mode: {error:?}")),
+        }
         let inquiry = Inquiry::new(8).map_err(|error| format!("Prepare inquiry: {error:?}"))?;
         self.send_command(&mut inquiry.packet())?;
         let deadline = Instant::now() + Duration::from_millis(inquiry.duration_ms() + 3000);
         let mut chunk = vec![0_u8; usize::from(pipe.packet_size)];
         let mut devices = HashSet::new();
         let mut started = false;
+        let mut xm5_seen = false;
         while Instant::now() < deadline {
             let Some(event) = self.read_event(pipe, events, &mut chunk)? else {
                 continue;
@@ -256,17 +266,96 @@ impl Interface {
                     println!("Classic Bluetooth inquiry accepted by controller.");
                 }
                 InquiryEvent::Results(addresses) => devices.extend(addresses),
+                InquiryEvent::Extended { address, name } => {
+                    devices.insert(address);
+                    xm5_seen |= name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("WH-1000XM5"));
+                }
                 InquiryEvent::Complete if started => {
                     println!(
                         "Classic Bluetooth inquiry completed. Distinct responses: {}.",
                         devices.len()
                     );
+                    if xm5_seen {
+                        println!("Sony WH-1000XM5 identified in Classic Bluetooth discovery.");
+                    }
                     return Ok(());
                 }
                 InquiryEvent::Other | InquiryEvent::Complete => (),
             }
         }
         Err("Timed out waiting for HCI Inquiry Complete.".into())
+    }
+
+    fn read_remote_name(
+        &self,
+        pipe: &EventPipe,
+        events: &mut UsbEvents,
+        request: RemoteNameRequest,
+    ) -> Result<(), String> {
+        self.send_command(&mut request.packet())?;
+        let name = self.wait_for_event(pipe, events, "Remote name request", |event| {
+            request.response(event)
+        })?;
+        println!("Classic Bluetooth device: {name:?}");
+        Ok(())
+    }
+
+    fn probe_acl(
+        &self,
+        pipe: &EventPipe,
+        events: &mut UsbEvents,
+        address: Address,
+    ) -> Result<(), String> {
+        let open = CreateConnection(address);
+        self.send_command(&mut open.packet())?;
+        let result = (|| {
+            let handle = self.wait_for_event(pipe, events, "Create BR/EDR ACL link", |event| {
+                open.response(event)
+            })?;
+            println!("Classic Bluetooth ACL link opened.");
+            let close = Disconnect(handle);
+            self.send_command(&mut close.packet())?;
+            self.wait_for_event(pipe, events, "Disconnect BR/EDR ACL link", |event| {
+                close.response(event).map(|closed| closed.then_some(()))
+            })?;
+            println!("Classic Bluetooth ACL link closed.");
+            Ok(())
+        })();
+        if result.is_err() {
+            match self.command(pipe, Command::Reset, events) {
+                Ok(_) => (),
+                Err(error) => {
+                    eprintln!("Could not reset the controller after the link probe: {error}")
+                }
+            }
+        }
+        result
+    }
+
+    fn wait_for_event<T>(
+        &self,
+        pipe: &EventPipe,
+        events: &mut UsbEvents,
+        operation: &str,
+        decode: impl Fn(&[u8]) -> Result<Option<T>, EventError>,
+    ) -> Result<T, String> {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut chunk = vec![0_u8; usize::from(pipe.packet_size)];
+        while Instant::now() < deadline {
+            let Some(event) = self.read_event(pipe, events, &mut chunk)? else {
+                continue;
+            };
+            if let Some(value) =
+                decode(&event).map_err(|error| format!("{operation}: {error:?}"))?
+            {
+                return Ok(value);
+            }
+        }
+        Err(format!(
+            "{operation}: timed out waiting for controller response"
+        ))
     }
 }
 
@@ -275,7 +364,14 @@ struct EventPipe {
     packet_size: u16,
 }
 
-pub fn probe(path: &OsStr, inquiry: bool) -> Result<(), String> {
+pub enum HeadsetCheck {
+    None,
+    Inquiry,
+    Name(RemoteNameRequest),
+    Link(Address),
+}
+
+pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
     let usb = Interface::open(path)?;
     let (identity, revision) = usb.identity()?;
     println!(
@@ -318,10 +414,15 @@ pub fn probe(path: &OsStr, inquiry: bool) -> Result<(), String> {
             Command::ReadBufferSize => {
                 println!("ACL buffer: {:?}", reply.buffer_size().map_err(show_error)?)
             }
+            Command::WriteExtendedInquiryMode => {
+                unreachable!("Inquiry mode is set only for a scan")
+            }
         }
     }
-    if inquiry {
-        usb.inquire(&pipe, &mut events)?;
+    match check {
+        HeadsetCheck::Inquiry => usb.inquire(&pipe, &mut events),
+        HeadsetCheck::Name(request) => usb.read_remote_name(&pipe, &mut events, request),
+        HeadsetCheck::Link(address) => usb.probe_acl(&pipe, &mut events, address),
+        HeadsetCheck::None => Ok(()),
     }
-    Ok(())
 }

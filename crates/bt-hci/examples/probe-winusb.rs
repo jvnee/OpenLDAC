@@ -3,18 +3,42 @@
 mod winusb;
 
 #[cfg(windows)]
+#[path = "support/radio_status.rs"]
+mod radio_status;
+
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let Some(path) = args.next() else {
-        eprintln!("Usage: probe-winusb <Bluetooth WinUSB device interface path> [--inquiry]");
-        return std::process::ExitCode::FAILURE;
+        return outcome(radio_status::print());
     };
+    if path == "--status" && args.next().is_none() {
+        return outcome(radio_status::print());
+    }
     let prefix = path.to_string_lossy();
-    let inquiry = match args.next() {
-        None => false,
-        Some(flag) if flag == "--inquiry" => true,
+    let check = match args.next() {
+        None => winusb::HeadsetCheck::None,
+        Some(flag) if flag == "--inquiry" => winusb::HeadsetCheck::Inquiry,
+        Some(flag) if flag == "--name" || flag == "--link" => {
+            let Some(address) = args
+                .next()
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .and_then(bt_hci::inquiry::Address::from_hex)
+            else {
+                eprintln!("Provide the headset's 12-digit hexadecimal Classic Bluetooth address.");
+                return std::process::ExitCode::FAILURE;
+            };
+            if flag == "--link" {
+                winusb::HeadsetCheck::Link(address)
+            } else {
+                winusb::HeadsetCheck::Name(bt_hci::inquiry::RemoteNameRequest::new(address))
+            }
+        }
         Some(_) => {
-            eprintln!("The optional argument is --inquiry.");
+            eprintln!(
+                "Use --status, --inquiry, --name <12-digit address>, or --link <12-digit address>."
+            );
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -26,7 +50,12 @@ fn main() -> std::process::ExitCode {
         eprintln!("Provide one USB device interface path from PnPUtil.");
         return std::process::ExitCode::FAILURE;
     }
-    match winusb::probe(&path, inquiry) {
+    outcome(winusb::probe(&path, check))
+}
+
+#[cfg(windows)]
+fn outcome(result: Result<(), String>) -> std::process::ExitCode {
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

@@ -6,4 +6,4 @@ rust-version.workspace = true
 publish = false
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Devices_Usb", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "0.59", features = ["Win32_Devices_Bluetooth", "Win32_Devices_Usb", "Win32_Storage_FileSystem", "Win32_System_IO"] }

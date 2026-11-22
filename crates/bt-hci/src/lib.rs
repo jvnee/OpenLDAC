@@ -4,6 +4,7 @@
 
 pub mod acl;
 pub mod inquiry;
+pub mod link;
 
 const COMMAND_COMPLETE: u8 = 0x0e;
 
@@ -14,6 +15,7 @@ pub enum Command {
     ReadLocalSupportedFeatures,
     ReadLocalExtendedFeatures(u8),
     ReadBufferSize,
+    WriteExtendedInquiryMode,
 }
 
 impl Command {
@@ -24,6 +26,7 @@ impl Command {
             Self::ReadLocalSupportedFeatures => 0x1003,
             Self::ReadLocalExtendedFeatures(_) => 0x1004,
             Self::ReadBufferSize => 0x1005,
+            Self::WriteExtendedInquiryMode => 0x0c45,
         }
     }
 
@@ -31,6 +34,7 @@ impl Command {
         let [low, high] = self.opcode().to_le_bytes();
         match self {
             Self::ReadLocalExtendedFeatures(page) => vec![low, high, 1, page],
+            Self::WriteExtendedInquiryMode => vec![low, high, 1, 2],
             _ => vec![low, high, 0],
         }
     }
@@ -196,6 +200,11 @@ impl CommandComplete<'_> {
 
     pub fn reset(&self) -> Result<(), EventError> {
         self.success_payload::<0>(Command::Reset).map(|_| ())
+    }
+
+    pub fn inquiry_mode_written(&self) -> Result<(), EventError> {
+        self.success_payload::<0>(Command::WriteExtendedInquiryMode)
+            .map(|_| ())
     }
 
     pub fn local_version(&self) -> Result<LocalVersion, EventError> {
