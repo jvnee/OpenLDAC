@@ -1,4 +1,5 @@
-use bt_avdtp::{Error, Source, Stage, ldac_stereo};
+use bt_avdtp::a2dp::{MediaError, RtpStream, ldac_stereo};
+use bt_avdtp::{Error, Source, Stage};
 use bt_hci::acl::{AclLink, fragment};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame, encode_frame};
 
@@ -97,15 +98,41 @@ fn negotiates_a_single_ldac_stream_over_distinct_l2cap_channels() {
     assert_eq!(source.start().unwrap(), [0x40, 7, 0x10]);
     source.acknowledge(&[0x42, 7]).unwrap();
     assert_eq!(source.stage(), Stage::Streaming);
+    let mut rtp = RtpStream::new(7, 0, 42);
+    let media_packet = rtp
+        .ldac_packet(&[&[1, 2, 3]], 128, media.remote_mtu().unwrap())
+        .unwrap();
+    let sent = media.send(&media_packet).unwrap();
+    let frame = Frame::parse(&sent).unwrap();
+    assert_eq!(frame.cid, 0x62);
     assert_eq!(
-        Frame::parse(&media.send(&[1, 2, 3]).unwrap()).unwrap().cid,
-        0x62
+        frame.payload,
+        &[0x80, 0x60, 0, 7, 0, 0, 0, 0, 0, 0, 0, 42, 1, 1, 2, 3]
     );
     assert_eq!(source.suspend().unwrap(), [0x50, 9, 0x10]);
     source.acknowledge(&[0x52, 9]).unwrap();
     assert_eq!(source.close().unwrap(), [0x60, 8, 0x10]);
     source.acknowledge(&[0x62, 8]).unwrap();
     assert_eq!(source.stage(), Stage::Idle);
+}
+
+#[test]
+fn ldac_media_header_wraps_sequence_and_timestamp_and_respects_mtu() {
+    let mut rtp = RtpStream::new(u16::MAX, u32::MAX - 63, 8);
+    assert_eq!(
+        rtp.ldac_packet(&[&[1, 2, 3]], 128, 15),
+        Err(MediaError::Mtu)
+    );
+    assert_eq!(rtp.ldac_packet(&[&[]], 128, 128), Err(MediaError::Frames));
+    let first = rtp.ldac_packet(&[&[1], &[2, 3]], 128, 16).unwrap();
+    assert_eq!(
+        first,
+        [
+            0x80, 0x60, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc0, 0, 0, 0, 8, 2, 1, 2, 3
+        ]
+    );
+    let next = rtp.ldac_packet(&[&[4]], 128, 16).unwrap();
+    assert_eq!(next, [0x80, 0x60, 0, 0, 0, 0, 0, 192, 0, 0, 0, 8, 1, 4]);
 }
 
 #[test]

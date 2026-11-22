@@ -2,6 +2,8 @@
 
 //! Source-side AVDTP signalling for one audio stream, independent of L2CAP I/O.
 
+pub mod a2dp;
+
 const DISCOVER: u8 = 1;
 const GET_CAPABILITIES: u8 = 2;
 const SET_CONFIGURATION: u8 = 3;
@@ -252,35 +254,4 @@ impl Source {
 
 fn valid_seid(seid: u8) -> bool {
     (1..=0x3e).contains(&seid)
-}
-
-/// Selects one advertised rate and stereo mode, returning the Media Codec capability bytes.
-pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10], Error> {
-    const SONY_LDAC: [u8; 8] = [0, 0xff, 0x2d, 0x01, 0, 0, 0xaa, 0];
-    let rate_bit = match rate {
-        44_100 => 0x20,
-        48_000 => 0x10,
-        88_200 => 0x08,
-        96_000 => 0x04,
-        _ => return Err(Error::UnsupportedCodec),
-    };
-    let transport = capabilities
-        .iter()
-        .any(|cap| cap.category == MEDIA_TRANSPORT && cap.bytes.is_empty());
-    let ldac = capabilities.iter().any(|cap| {
-        cap.category == MEDIA_CODEC
-            && cap.bytes.len() == 10
-            && cap.bytes.starts_with(&SONY_LDAC)
-            && cap.bytes[8] & rate_bit != 0
-            && cap.bytes[9] & 1 != 0
-    });
-    if !transport || !ldac {
-        return Err(Error::UnsupportedCodec);
-    }
-
-    let mut chosen = [0; 10];
-    chosen[..8].copy_from_slice(&SONY_LDAC);
-    chosen[8] = rate_bit;
-    chosen[9] = 1;
-    Ok(chosen)
 }

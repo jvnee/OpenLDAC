@@ -1,0 +1,93 @@
+//! A2DP codec configuration and RTP packetization for already encoded LDAC frames.
+
+use super::{Capability, Error, MEDIA_CODEC, MEDIA_TRANSPORT};
+
+/// Selects one advertised rate and stereo mode, returning the Media Codec capability bytes.
+pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10], Error> {
+    const SONY_LDAC: [u8; 8] = [0, 0xff, 0x2d, 0x01, 0, 0, 0xaa, 0];
+    let rate_bit = match rate {
+        44_100 => 0x20,
+        48_000 => 0x10,
+        88_200 => 0x08,
+        96_000 => 0x04,
+        _ => return Err(Error::UnsupportedCodec),
+    };
+    let transport = capabilities
+        .iter()
+        .any(|cap| cap.category == MEDIA_TRANSPORT && cap.bytes.is_empty());
+    let ldac = capabilities.iter().any(|cap| {
+        cap.category == MEDIA_CODEC
+            && cap.bytes.len() == 10
+            && cap.bytes.starts_with(&SONY_LDAC)
+            && cap.bytes[8] & rate_bit != 0
+            && cap.bytes[9] & 1 != 0
+    });
+    if !transport || !ldac {
+        return Err(Error::UnsupportedCodec);
+    }
+
+    let mut chosen = [0; 10];
+    chosen[..8].copy_from_slice(&SONY_LDAC);
+    chosen[8] = rate_bit;
+    chosen[9] = 1;
+    Ok(chosen)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaError {
+    Frames,
+    Mtu,
+}
+
+pub struct RtpStream {
+    sequence: u16,
+    timestamp: u32,
+    ssrc: u32,
+}
+
+impl RtpStream {
+    pub fn new(sequence: u16, timestamp: u32, ssrc: u32) -> Self {
+        Self {
+            sequence,
+            timestamp,
+            ssrc,
+        }
+    }
+
+    /// Packs complete frames with a shared sample count per channel. The MTU excludes the L2CAP header.
+    pub fn ldac_packet(
+        &mut self,
+        frames: &[&[u8]],
+        samples_per_frame: u16,
+        mtu: u16,
+    ) -> Result<Vec<u8>, MediaError> {
+        const RTP_AND_LDAC_HEADER_LEN: usize = 13;
+        if !(1..=15).contains(&frames.len())
+            || samples_per_frame == 0
+            || frames.iter().any(|data| data.is_empty())
+        {
+            return Err(MediaError::Frames);
+        }
+        let size = frames
+            .iter()
+            .try_fold(RTP_AND_LDAC_HEADER_LEN, |sum, data| {
+                sum.checked_add(data.len())
+            })
+            .filter(|size| *size <= usize::from(mtu))
+            .ok_or(MediaError::Mtu)?;
+        let mut packet = Vec::with_capacity(size);
+        packet.extend_from_slice(&[0x80, 96]); // RTP version 2, dynamic payload type.
+        packet.extend_from_slice(&self.sequence.to_be_bytes());
+        packet.extend_from_slice(&self.timestamp.to_be_bytes());
+        packet.extend_from_slice(&self.ssrc.to_be_bytes());
+        packet.push(frames.len() as u8); // Whole frames, no fragmentation flags.
+        for frame in frames {
+            packet.extend_from_slice(frame);
+        }
+        self.sequence = self.sequence.wrapping_add(1);
+        self.timestamp = self
+            .timestamp
+            .wrapping_add(frames.len() as u32 * u32::from(samples_per_frame));
+        Ok(packet)
+    }
+}

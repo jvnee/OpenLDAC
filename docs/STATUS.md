@@ -12,7 +12,7 @@
 ## Current implementation
 
 - UGREEN Barrot `33FA:0010` is the first hardware target. USB descriptor IDs enable the compatibility path for `0010` and sibling `0012`. The probe reads version, basic and optional extended features, and the Classic ACL buffer size. BlueCaster issue #518 reports a successful information probe on `0012`. Linux documented the extra extended-feature reply byte on `0012`. The workaround on `0010` is covered with synthetic data and still needs a cold-start hardware run. [BlueCaster issue #518](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/518) · [Linux btusb fix](https://github.com/torvalds/linux/commit/7722d6fb54e4)
-- An offline integration test brings up separate L2CAP signalling and media channels, selects an advertised LDAC stereo rate, and exercises AVDTP Configure, Open, Start, Suspend and Close. It uses a simulated sink and synthetic media bytes. The remaining live path needs ACL I/O and controller flow control, BR/EDR pairing and link management, and an encoder.
+- An offline integration test brings up separate L2CAP signalling and media channels, selects an advertised LDAC stereo rate, and exercises AVDTP Configure, Open, Start, Suspend and Close. The A2DP packetizer writes whole frames into RTP with an LDAC payload header and observes the peer media MTU. The test uses a simulated sink and synthetic media bytes. The remaining live path needs ACL I/O and controller flow control, BR/EDR pairing and link management, and an encoder. [RFC 3550](https://www.rfc-editor.org/rfc/rfc3550#section-5.1) · [AOSP LDAC payload header](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/cdb1c6dca4/system/stack/include/a2dp_vendor_ldac_constants.h)
 
 ## Code verification
 
