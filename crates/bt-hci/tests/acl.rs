@@ -1,4 +1,4 @@
-use bt_hci::acl::{AclLink, Error, fragment};
+use bt_hci::acl::{AclCredits, AclLink, Error, UsbAclPackets, fragment};
 
 #[test]
 fn acl_fragments_use_the_correct_handle_boundary_and_length_fields() {
@@ -28,4 +28,35 @@ fn acl_reassembly_can_recover_after_a_lost_fragment() {
     assert_eq!(acl.receive(&packets[0]), Ok(None));
     let whole = fragment(0x0123, &frame, 7).unwrap();
     assert_eq!(acl.receive(&whole[0]), Ok(Some(frame.to_vec())));
+}
+
+#[test]
+fn reads_a_bulk_packet_larger_than_one_usb_read() {
+    let wire = [0x42, 0x20, 7, 0, 3, 0, 0x40, 0, 1, 2, 3];
+    let mut usb = UsbAclPackets::new();
+    assert_eq!(usb.receive(&wire[..2]).unwrap(), None);
+    assert_eq!(usb.receive(&wire[2..8]).unwrap(), None);
+    assert_eq!(usb.receive(&wire[8..]).unwrap(), Some(wire.to_vec()));
+    assert_eq!(usb.receive(&wire).unwrap(), Some(wire.to_vec()));
+}
+
+#[test]
+fn host_acl_credits_replenish_only_for_the_active_link() {
+    let mut credits = AclCredits::new(0x42, 2).unwrap();
+    credits.sent().unwrap();
+    credits.sent().unwrap();
+    assert_eq!(credits.sent(), Err(Error::Credits));
+    assert_eq!(
+        credits.on_event(&[0x13, 9, 2, 0x43, 0, 8, 0, 0x42, 0, 1, 0]),
+        Ok(())
+    );
+    assert_eq!(credits.available(), 1);
+    assert_eq!(
+        credits.on_event(&[0x13, 5, 1, 0x42, 0, 2, 0]),
+        Err(Error::Credits)
+    );
+    assert_eq!(credits.available(), 1);
+    credits.sent().unwrap();
+    credits.on_event(&[0x13, 5, 1, 0x42, 0, 2, 0]).unwrap();
+    assert_eq!(credits.available(), 2);
 }

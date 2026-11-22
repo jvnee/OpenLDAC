@@ -14,11 +14,17 @@ dependencies = [
 name = "bt-hci"
 version = "0.1.0"
 dependencies = [
+ "bt-avdtp",
+ "bt-l2cap",
  "windows-sys",
 ]
 
 [[package]]
 name = "bt-l2cap"
+version = "0.1.0"
+
+[[package]]
+name = "ldac-core"
 version = "0.1.0"
 
 [[package]]

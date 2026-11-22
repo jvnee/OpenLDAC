@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use bt_hci::inquiry::{Address, Inquiry, InquiryEvent, RemoteNameRequest, parse_inquiry_event};
 use bt_hci::link::{CreateConnection, Disconnect};
-use bt_hci::{Command, EventError, UsbEvent, UsbEvents, UsbIdentity, parse_command_complete};
+use bt_hci::{
+    BufferSize, Command, EventError, UsbEvent, UsbEvents, UsbIdentity, parse_command_complete,
+};
 use windows_sys::Win32::Devices::Usb::{
     PIPE_TRANSFER_TIMEOUT, USB_DEVICE_DESCRIPTOR_TYPE, USB_INTERFACE_DESCRIPTOR,
     UsbdPipeTypeInterrupt, WINUSB_INTERFACE_HANDLE, WINUSB_PIPE_INFORMATION, WINUSB_SETUP_PACKET,
@@ -19,6 +21,9 @@ use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
 const TIMEOUT_MS: u32 = 2000;
+
+#[path = "winusb_acl.rs"]
+mod acl_transport;
 
 struct Interface {
     handle: WINUSB_INTERFACE_HANDLE,
@@ -90,7 +95,7 @@ impl Interface {
         Ok((id, u16::from_le_bytes([descriptor[12], descriptor[13]])))
     }
 
-    fn event_pipe(&self) -> Result<EventPipe, String> {
+    fn pipes(&self) -> Result<Vec<WINUSB_PIPE_INFORMATION>, String> {
         // The descriptor and pipe structures contain only integer fields.
         let mut descriptor: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
         check(
@@ -107,36 +112,41 @@ impl Interface {
                 "The first interface does not identify as Bluetooth HCI (E0/01/01).".into(),
             );
         }
+        let mut pipes = Vec::new();
         for index in 0..descriptor.bNumEndpoints {
             let mut pipe: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
             check(
                 unsafe { WinUsb_QueryPipe(self.handle, 0, index, &mut pipe) },
                 "WinUsb_QueryPipe",
             )?;
-            if pipe.PipeType == UsbdPipeTypeInterrupt && pipe.PipeId & 0x80 != 0 {
-                let timeout = std::ptr::from_ref(&TIMEOUT_MS).cast();
-                check(
-                    unsafe {
-                        WinUsb_SetPipePolicy(
-                            self.handle,
-                            pipe.PipeId,
-                            PIPE_TRANSFER_TIMEOUT,
-                            4,
-                            timeout,
-                        )
-                    },
-                    "Set HCI event read timeout",
-                )?;
-                if pipe.MaximumPacketSize < 2 {
-                    return Err("Bluetooth HCI event pipe packet size is too small.".into());
-                }
-                return Ok(EventPipe {
-                    id: pipe.PipeId,
-                    packet_size: pipe.MaximumPacketSize,
-                });
-            }
+            pipes.push(pipe);
         }
-        Err("Bluetooth HCI interrupt IN endpoint was not found.".into())
+        Ok(pipes)
+    }
+
+    fn event_pipe(&self) -> Result<EventPipe, String> {
+        let pipe = self
+            .pipes()?
+            .into_iter()
+            .find(|pipe| pipe.PipeType == UsbdPipeTypeInterrupt && pipe.PipeId & 0x80 != 0)
+            .ok_or("Bluetooth HCI interrupt IN endpoint was not found.")?;
+        if pipe.MaximumPacketSize < 2 {
+            return Err("Bluetooth HCI event pipe packet size is too small.".into());
+        }
+        self.set_timeout(pipe.PipeId, TIMEOUT_MS)?;
+        Ok(EventPipe {
+            id: pipe.PipeId,
+            packet_size: pipe.MaximumPacketSize,
+        })
+    }
+
+    fn set_timeout(&self, id: u8, milliseconds: u32) -> Result<(), String> {
+        let timeout = std::ptr::from_ref(&milliseconds).cast();
+        // PIPE_TRANSFER_TIMEOUT takes a pointer to a four-byte number of milliseconds.
+        check(
+            unsafe { WinUsb_SetPipePolicy(self.handle, id, PIPE_TRANSFER_TIMEOUT, 4, timeout) },
+            "Set WinUSB pipe timeout",
+        )
     }
 
     fn send_command(&self, packet: &mut [u8]) -> Result<(), String> {
@@ -307,31 +317,43 @@ impl Interface {
         pipe: &EventPipe,
         events: &mut UsbEvents,
         address: Address,
+        avdtp: Option<BufferSize>,
     ) -> Result<(), String> {
         let open = CreateConnection(address);
         self.send_command(&mut open.packet())?;
-        let result = (|| {
-            let handle = self.wait_for_event(pipe, events, "Create BR/EDR ACL link", |event| {
-                open.response(event)
-            })?;
-            println!("Classic Bluetooth ACL link opened.");
+        let handle = match self.wait_for_event(pipe, events, "Create BR/EDR ACL link", |event| {
+            open.response(event)
+        }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.reset_after_link_failure(pipe, events);
+                return Err(error);
+            }
+        };
+        println!("Classic Bluetooth ACL link opened.");
+        let protocol_result = avdtp.map_or(Ok(()), |limits| {
+            acl_transport::discover(self, pipe, events, handle, limits)
+        });
+        let cleanup = (|| {
             let close = Disconnect(handle);
             self.send_command(&mut close.packet())?;
             self.wait_for_event(pipe, events, "Disconnect BR/EDR ACL link", |event| {
                 close.response(event).map(|closed| closed.then_some(()))
             })?;
             println!("Classic Bluetooth ACL link closed.");
-            Ok(())
+            Ok::<_, String>(())
         })();
-        if result.is_err() {
-            match self.command(pipe, Command::Reset, events) {
-                Ok(_) => (),
-                Err(error) => {
-                    eprintln!("Could not reset the controller after the link probe: {error}")
-                }
-            }
+        if let Err(error) = &cleanup {
+            eprintln!("Could not close the Classic link: {error}");
+            self.reset_after_link_failure(pipe, events);
         }
-        result
+        protocol_result.and(cleanup)
+    }
+
+    fn reset_after_link_failure(&self, pipe: &EventPipe, events: &mut UsbEvents) {
+        if let Err(error) = self.command(pipe, Command::Reset, events) {
+            eprintln!("Could not reset the controller after the link probe: {error}");
+        }
     }
 
     fn wait_for_event<T>(
@@ -369,6 +391,7 @@ pub enum HeadsetCheck {
     Inquiry,
     Name(RemoteNameRequest),
     Link(Address),
+    Avdtp(Address),
 }
 
 pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
@@ -384,6 +407,7 @@ pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
     let pipe = usb.event_pipe()?;
     let mut events = UsbEvents::new(identity, pipe.packet_size);
     let mut extended_supported = false;
+    let mut acl_limits = None;
     for command in [
         Command::Reset,
         Command::ReadLocalVersion,
@@ -412,7 +436,9 @@ pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
                 reply.local_extended_features().map_err(show_error)?
             ),
             Command::ReadBufferSize => {
-                println!("ACL buffer: {:?}", reply.buffer_size().map_err(show_error)?)
+                let limits = reply.buffer_size().map_err(show_error)?;
+                println!("ACL buffer: {limits:?}");
+                acl_limits = Some(limits);
             }
             Command::WriteExtendedInquiryMode => {
                 unreachable!("Inquiry mode is set only for a scan")
@@ -422,7 +448,13 @@ pub fn probe(path: &OsStr, check: HeadsetCheck) -> Result<(), String> {
     match check {
         HeadsetCheck::Inquiry => usb.inquire(&pipe, &mut events),
         HeadsetCheck::Name(request) => usb.read_remote_name(&pipe, &mut events, request),
-        HeadsetCheck::Link(address) => usb.probe_acl(&pipe, &mut events, address),
+        HeadsetCheck::Link(address) => usb.probe_acl(&pipe, &mut events, address, None),
+        HeadsetCheck::Avdtp(address) => usb.probe_acl(
+            &pipe,
+            &mut events,
+            address,
+            Some(acl_limits.ok_or("Controller ACL buffer limits unavailable.")?),
+        ),
         HeadsetCheck::None => Ok(()),
     }
 }

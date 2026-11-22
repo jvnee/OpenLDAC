@@ -1,6 +1,6 @@
 # OpenLDAC for Windows
 
-OpenLDAC is an early-stage project to send Windows system audio to a Sony WH-1000XM5 over Bluetooth Classic using an original LDAC encoder. The workspace contains Windows probes and an offline HCI, L2CAP, and AVDTP stack. The first hardware target is the UGREEN Bluetooth 5.4 adapter with Barrot USB ID `33FA:0010`.
+OpenLDAC is an early-stage project to send Windows system audio to a Sony WH-1000XM5 over Bluetooth Classic using an original LDAC encoder. The workspace contains Windows probes, HCI, L2CAP, and AVDTP code, and LDAC frame parsing. The first hardware target is the UGREEN Bluetooth 5.4 adapter with Barrot USB ID `33FA:0010`.
 
 ## Run the checks
 
@@ -22,7 +22,7 @@ cargo build --locked --release -p bt-hci --example probe-winusb
 & .\target\release\examples\probe-winusb.exe --status
 ```
 
-The status command reads the radios Windows currently owns. It requires no driver switch. To probe a WinUSB-bound controller, pass its USB interface path. Add `--inquiry` for a Classic scan, `--name <12-digit Bluetooth address>` for a directed name check, or `--link <12-digit Bluetooth address>` to open and close a temporary Classic ACL data link. The diagnostic does not pair or play audio.
+The status command reads the radios Windows currently owns. It requires no driver switch. To probe a WinUSB-bound controller, pass its USB interface path. Add `--inquiry` for a Classic scan, `--name <12-digit Bluetooth address>` for a directed name check, or `--link <12-digit Bluetooth address>` to open and close a temporary Classic ACL data link. `--avdtp <12-digit Bluetooth address>` attempts to read the headset’s audio capabilities over that link. The diagnostic does not pair or play audio.
 
 The loopback probe plays a quiet 440 Hz tone with `-TestTone` and reports audio levels. For the Barrot controller probe and remaining physical tests, see the [build status](docs/STATUS.md). See [decisions](docs/DECISIONS.md), [specification notes](docs/SPEC_NOTES.md), and the [LDAC bitstream notebook](docs/LDAC_BITSTREAM.md) for engineering context.
 

@@ -189,6 +189,17 @@ impl Channel {
 
     fn handle(&mut self, code: u8, id: u8, params: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let response = match (code, self.state) {
+            (0x08, _) => command(0x09, id, params, &[])?, // Echo Request/Response
+            (0x0a, _) => {
+                let [low, high] = params else {
+                    return Err(Error::Length);
+                };
+                let kind = word(*low, *high);
+                match kind {
+                    2 => command(0x0b, id, &words(&[kind, 0]), &[0; 4])?, // Basic Mode, no extended features.
+                    _ => command(0x0b, id, &words(&[kind, 1]), &[])?,
+                }
+            }
             (CONNECT_RESPONSE, State::Connecting(expected)) if expected == id => {
                 let [
                     remote_lo,

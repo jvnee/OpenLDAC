@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
     let check = match args.next() {
         None => winusb::HeadsetCheck::None,
         Some(flag) if flag == "--inquiry" => winusb::HeadsetCheck::Inquiry,
-        Some(flag) if flag == "--name" || flag == "--link" => {
+        Some(flag) if flag == "--name" || flag == "--link" || flag == "--avdtp" => {
             let Some(address) = args
                 .next()
                 .as_deref()
@@ -29,7 +29,9 @@ fn main() -> std::process::ExitCode {
                 eprintln!("Provide the headset's 12-digit hexadecimal Classic Bluetooth address.");
                 return std::process::ExitCode::FAILURE;
             };
-            if flag == "--link" {
+            if flag == "--avdtp" {
+                winusb::HeadsetCheck::Avdtp(address)
+            } else if flag == "--link" {
                 winusb::HeadsetCheck::Link(address)
             } else {
                 winusb::HeadsetCheck::Name(bt_hci::inquiry::RemoteNameRequest::new(address))
@@ -37,7 +39,7 @@ fn main() -> std::process::ExitCode {
         }
         Some(_) => {
             eprintln!(
-                "Use --status, --inquiry, --name <12-digit address>, or --link <12-digit address>."
+                "Use --status, --inquiry, or --name, --link, or --avdtp with a 12-digit address."
             );
             return std::process::ExitCode::FAILURE;
         }

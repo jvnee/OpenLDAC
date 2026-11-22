@@ -11,6 +11,7 @@ pub enum Error {
     Length,
     Boundary,
     UnexpectedContinuation,
+    Credits,
 }
 
 pub fn fragment(handle: u16, l2cap: &[u8], acl_mtu: u16) -> Result<Vec<Vec<u8>>, Error> {
@@ -107,4 +108,95 @@ fn frame_size(start: &[u8]) -> Result<usize, Error> {
         return Err(Error::Length);
     };
     Ok(HEADER_SIZE + usize::from(u16::from_le_bytes([*low, *high])))
+}
+
+#[derive(Default)]
+pub struct UsbAclPackets {
+    packet: Vec<u8>,
+}
+
+impl UsbAclPackets {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Builds one legacy HCI bulk transfer from one or more USB reads.
+    pub fn receive(&mut self, chunk: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        if chunk.len() > usize::from(u16::MAX) + HEADER_SIZE - self.packet.len() {
+            self.packet.clear();
+            return Err(Error::Length);
+        }
+        self.packet.extend_from_slice(chunk);
+        let [_, _, low, high, ..] = self.packet.as_slice() else {
+            return Ok(None);
+        };
+        let expected = HEADER_SIZE + usize::from(u16::from_le_bytes([*low, *high]));
+        match self.packet.len().cmp(&expected) {
+            std::cmp::Ordering::Less => Ok(None),
+            std::cmp::Ordering::Equal => Ok(Some(std::mem::take(&mut self.packet))),
+            std::cmp::Ordering::Greater => {
+                self.packet.clear();
+                Err(Error::Length)
+            }
+        }
+    }
+}
+
+/// Packet-based controller flow control for one Classic ACL link.
+pub struct AclCredits {
+    handle: u16,
+    window: u16,
+    pending: u16,
+}
+
+impl AclCredits {
+    pub fn new(handle: u16, window: u16) -> Result<Self, Error> {
+        if handle > MAX_HANDLE {
+            return Err(Error::Handle);
+        }
+        if window == 0 {
+            return Err(Error::Credits);
+        }
+        Ok(Self {
+            handle,
+            window,
+            pending: 0,
+        })
+    }
+
+    pub fn available(&self) -> u16 {
+        self.window - self.pending
+    }
+
+    pub fn sent(&mut self) -> Result<(), Error> {
+        if self.available() == 0 {
+            return Err(Error::Credits);
+        }
+        self.pending += 1;
+        Ok(())
+    }
+
+    pub fn on_event(&mut self, event: &[u8]) -> Result<(), Error> {
+        if event.first() != Some(&0x13) {
+            return Ok(());
+        }
+        let [_, size, count, entries @ ..] = event else {
+            return Err(Error::Length);
+        };
+        if usize::from(*size) != entries.len() + 1 || entries.len() != usize::from(*count) * 4 {
+            return Err(Error::Length);
+        }
+        let completed = entries
+            .chunks_exact(4)
+            .filter_map(|entry| {
+                (u16::from_le_bytes([entry[0], entry[1]]) == self.handle)
+                    .then_some(u32::from(u16::from_le_bytes([entry[2], entry[3]])))
+            })
+            .sum::<u32>();
+        if completed > u32::from(self.pending) {
+            return Err(Error::Credits);
+        }
+        self.pending -= completed as u16;
+        Ok(())
+    }
 }
