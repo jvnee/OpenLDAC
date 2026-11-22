@@ -1,0 +1,272 @@
+use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+
+use bt_hci::{Command, EventError, UsbEvent, UsbEvents, UsbIdentity, parse_command_complete};
+use windows_sys::Win32::Devices::Usb::{
+    PIPE_TRANSFER_TIMEOUT, USB_DEVICE_DESCRIPTOR_TYPE, USB_INTERFACE_DESCRIPTOR,
+    UsbdPipeTypeInterrupt, WINUSB_INTERFACE_HANDLE, WINUSB_PIPE_INFORMATION, WINUSB_SETUP_PACKET,
+    WinUsb_ControlTransfer, WinUsb_Free, WinUsb_GetDescriptor, WinUsb_Initialize,
+    WinUsb_QueryInterfaceSettings, WinUsb_QueryPipe, WinUsb_ReadPipe, WinUsb_SetPipePolicy,
+};
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+
+const TIMEOUT_MS: u32 = 2000;
+
+struct Interface {
+    handle: WINUSB_INTERFACE_HANDLE,
+    _device: File,
+}
+
+impl Drop for Interface {
+    fn drop(&mut self) {
+        // The owned device file remains live through WinUsb_Free.
+        unsafe { WinUsb_Free(self.handle) };
+    }
+}
+
+fn check(success: i32, operation: &str) -> Result<(), String> {
+    if success == 0 {
+        return Err(format!("{operation}: {}", io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+impl Interface {
+    fn open(path: &OsStr) -> Result<Self, String> {
+        let device = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(path)
+            .map_err(|error| format!("Open device interface: {error}"))?;
+        let mut handle = null_mut();
+        // The file was opened for WinUSB overlapped I/O. `handle` is writable.
+        check(
+            unsafe { WinUsb_Initialize(device.as_raw_handle(), &mut handle) },
+            "WinUsb_Initialize",
+        )?;
+        Ok(Self {
+            handle,
+            _device: device,
+        })
+    }
+
+    fn identity(&self) -> Result<(UsbIdentity, u16), String> {
+        let mut descriptor = [0_u8; 18];
+        let mut received = 0;
+        // The buffer is sized for a USB device descriptor.
+        check(
+            unsafe {
+                WinUsb_GetDescriptor(
+                    self.handle,
+                    USB_DEVICE_DESCRIPTOR_TYPE as u8,
+                    0,
+                    0,
+                    descriptor.as_mut_ptr(),
+                    18,
+                    &mut received,
+                )
+            },
+            "Read USB device descriptor",
+        )?;
+        if received != 18
+            || descriptor[0] != 18
+            || descriptor[1] != USB_DEVICE_DESCRIPTOR_TYPE as u8
+        {
+            return Err("Invalid USB device descriptor.".into());
+        }
+        let id = UsbIdentity {
+            vendor: u16::from_le_bytes([descriptor[8], descriptor[9]]),
+            product: u16::from_le_bytes([descriptor[10], descriptor[11]]),
+        };
+        Ok((id, u16::from_le_bytes([descriptor[12], descriptor[13]])))
+    }
+
+    fn event_pipe(&self) -> Result<EventPipe, String> {
+        // The descriptor and pipe structures contain only integer fields.
+        let mut descriptor: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        check(
+            unsafe { WinUsb_QueryInterfaceSettings(self.handle, 0, &mut descriptor) },
+            "WinUsb_QueryInterfaceSettings",
+        )?;
+        if [
+            descriptor.bInterfaceClass,
+            descriptor.bInterfaceSubClass,
+            descriptor.bInterfaceProtocol,
+        ] != [0xe0, 0x01, 0x01]
+        {
+            return Err(
+                "The first interface does not identify as Bluetooth HCI (E0/01/01).".into(),
+            );
+        }
+        for index in 0..descriptor.bNumEndpoints {
+            let mut pipe: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
+            check(
+                unsafe { WinUsb_QueryPipe(self.handle, 0, index, &mut pipe) },
+                "WinUsb_QueryPipe",
+            )?;
+            if pipe.PipeType == UsbdPipeTypeInterrupt && pipe.PipeId & 0x80 != 0 {
+                let timeout = std::ptr::from_ref(&TIMEOUT_MS).cast();
+                check(
+                    unsafe {
+                        WinUsb_SetPipePolicy(
+                            self.handle,
+                            pipe.PipeId,
+                            PIPE_TRANSFER_TIMEOUT,
+                            4,
+                            timeout,
+                        )
+                    },
+                    "Set HCI event read timeout",
+                )?;
+                if pipe.MaximumPacketSize < 2 {
+                    return Err("Bluetooth HCI event pipe packet size is too small.".into());
+                }
+                return Ok(EventPipe {
+                    id: pipe.PipeId,
+                    packet_size: pipe.MaximumPacketSize,
+                });
+            }
+        }
+        Err("Bluetooth HCI interrupt IN endpoint was not found.".into())
+    }
+
+    fn command(
+        &self,
+        pipe: &EventPipe,
+        command: Command,
+        events: &mut UsbEvents,
+    ) -> Result<Vec<u8>, String> {
+        let mut packet = command.packet();
+        let length = packet.len() as u16;
+        let setup = WINUSB_SETUP_PACKET {
+            RequestType: 0x20,
+            Request: 0,
+            Value: 0,
+            Index: 0,
+            Length: length,
+        };
+        let mut written = 0;
+        // The transfer is synchronous and the packet is live for the call.
+        check(
+            unsafe {
+                WinUsb_ControlTransfer(
+                    self.handle,
+                    setup,
+                    packet.as_mut_ptr(),
+                    u32::from(length),
+                    &mut written,
+                    null(),
+                )
+            },
+            "Send HCI command",
+        )?;
+        if written != u32::from(length) {
+            return Err(format!(
+                "Short USB HCI command transfer: {written} of {length} bytes"
+            ));
+        }
+        println!("Sent {command:?}: {packet:02x?}");
+
+        let deadline = Instant::now() + Duration::from_millis(u64::from(TIMEOUT_MS));
+        let mut chunk = vec![0_u8; usize::from(pipe.packet_size)];
+        while Instant::now() < deadline {
+            let mut received = 0;
+            // The event buffer has capacity for the advertised read length.
+            check(
+                unsafe {
+                    WinUsb_ReadPipe(
+                        self.handle,
+                        pipe.id,
+                        chunk.as_mut_ptr(),
+                        u32::from(pipe.packet_size),
+                        &mut received,
+                        null(),
+                    )
+                },
+                "Read HCI event",
+            )?;
+            let bytes = chunk
+                .get(..received as usize)
+                .ok_or("WinUSB reported more event bytes than requested")?;
+            let event = match events.receive(bytes) {
+                Ok(UsbEvent::Incomplete) => continue,
+                Ok(UsbEvent::Padding) => {
+                    println!("Ignored separate Barrot padding byte.");
+                    continue;
+                }
+                Ok(UsbEvent::Complete { bytes, padded }) => {
+                    if padded {
+                        println!("Ignored inline Barrot padding byte.");
+                    }
+                    bytes
+                }
+                Err(error) => return Err(format!("Invalid HCI event for {command:?}: {error:?}")),
+            };
+            println!("Received: {event:02x?}");
+            match parse_command_complete(&event) {
+                Ok(reply) if reply.opcode() == command.opcode() => return Ok(event),
+                Ok(_) | Err(EventError::EventCode(_)) => (),
+                Err(error) => return Err(format!("Invalid HCI event for {command:?}: {error:?}")),
+            }
+        }
+        Err(format!("No HCI Command Complete for {command:?}"))
+    }
+}
+
+struct EventPipe {
+    id: u8,
+    packet_size: u16,
+}
+
+pub fn probe(path: &OsStr) -> Result<(), String> {
+    let usb = Interface::open(path)?;
+    let (identity, revision) = usb.identity()?;
+    println!(
+        "USB {:04X}:{:04X}, revision {revision:04X}",
+        identity.vendor, identity.product
+    );
+    if identity.is_barrot() {
+        println!("Barrot controller detected. Using ROM initialization and Barrot event framing.");
+    }
+    let pipe = usb.event_pipe()?;
+    let mut events = UsbEvents::new(identity, pipe.packet_size);
+    let mut extended_supported = false;
+    for command in [
+        Command::Reset,
+        Command::ReadLocalVersion,
+        Command::ReadLocalSupportedFeatures,
+        Command::ReadLocalExtendedFeatures(0),
+        Command::ReadBufferSize,
+    ] {
+        if matches!(command, Command::ReadLocalExtendedFeatures(_)) && !extended_supported {
+            continue;
+        }
+        let bytes = usb.command(&pipe, command, &mut events)?;
+        let show_error = |error| format!("{command:?}: {error:?}");
+        let reply = parse_command_complete(&bytes).map_err(show_error)?;
+        match command {
+            Command::Reset => reply.reset().map_err(show_error)?,
+            Command::ReadLocalVersion => {
+                println!("Version: {:x?}", reply.local_version().map_err(show_error)?)
+            }
+            Command::ReadLocalSupportedFeatures => {
+                let features = reply.local_features().map_err(show_error)?;
+                extended_supported = features[7] & 0x80 != 0;
+                println!("Features: {features:02x?}");
+            }
+            Command::ReadLocalExtendedFeatures(_) => println!(
+                "Extended features: {:02x?}",
+                reply.local_extended_features().map_err(show_error)?
+            ),
+            Command::ReadBufferSize => {
+                println!("ACL buffer: {:?}", reply.buffer_size().map_err(show_error)?)
+            }
+        }
+    }
+    Ok(())
+}

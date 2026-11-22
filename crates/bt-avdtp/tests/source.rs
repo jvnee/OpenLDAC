@@ -1,0 +1,121 @@
+use bt_avdtp::{Error, Source, Stage, ldac_stereo};
+use bt_hci::acl::{AclLink, fragment};
+use bt_l2cap::{AVDTP_PSM, Channel, Frame, encode_frame};
+
+fn receive(link: &mut AclLink, wire: &[u8]) -> Vec<u8> {
+    let mut complete = None;
+    for packet in fragment(0x000b, wire, 8).unwrap() {
+        assert!(complete.is_none());
+        complete = link.receive(&packet).unwrap();
+    }
+    complete.unwrap()
+}
+
+fn configure_channel(local: u16, remote: u16) -> Channel {
+    let mut channel = Channel::new(AVDTP_PSM, local, 1000, 1).unwrap();
+    let mut link = AclLink::new(0x000b).unwrap();
+    let [local_lo, local_hi] = local.to_le_bytes();
+    let [remote_lo, remote_hi] = remote.to_le_bytes();
+    let request = channel.connect().unwrap();
+    assert_eq!(
+        Frame::parse(&request).unwrap().payload,
+        &[2, 1, 4, 0, 0x19, 0, local_lo, local_hi]
+    );
+
+    let both = encode_frame(
+        1,
+        &[
+            3, 1, 8, 0, remote_lo, remote_hi, local_lo, local_hi, 0, 0, 0, 0, 4, 15, 8, 0,
+            local_lo, local_hi, 0, 0, 1, 2, 0xa0, 2,
+        ],
+    )
+    .unwrap();
+    let outgoing = channel.on_signalling(&receive(&mut link, &both)).unwrap();
+    assert_eq!(outgoing.len(), 2);
+    assert_eq!(
+        Frame::parse(&outgoing[0]).unwrap().payload,
+        &[4, 2, 8, 0, remote_lo, remote_hi, 0, 0, 1, 2, 0xe8, 3]
+    );
+    assert_eq!(
+        Frame::parse(&outgoing[1]).unwrap().payload,
+        &[
+            5, 15, 10, 0, remote_lo, remote_hi, 0, 0, 0, 0, 1, 2, 0xa0, 2
+        ]
+    );
+    assert!(!channel.is_open());
+
+    let response = encode_frame(1, &[5, 2, 6, 0, local_lo, local_hi, 0, 0, 0, 0]).unwrap();
+    assert!(channel.on_signalling(&response).unwrap().is_empty());
+    assert!(channel.is_open());
+    assert_eq!(channel.remote_mtu(), Some(672));
+    channel
+}
+
+#[test]
+fn negotiates_a_single_ldac_stream_over_distinct_l2cap_channels() {
+    let control = configure_channel(0x40, 0x61);
+    let mut source = Source::new(1).unwrap();
+    assert_eq!(source.discover().unwrap(), [0x00, 0x01]);
+    let endpoints = source
+        .discovered(&[0x02, 0x01, 0x08, 0, 0x0e, 8, 0x10, 8])
+        .unwrap();
+    assert_eq!(endpoints, [4]);
+
+    let request = source.get_capabilities(4).unwrap();
+    let request = control.send(&request).unwrap();
+    assert_eq!(Frame::parse(&request).unwrap().cid, 0x61);
+    assert_eq!(Frame::parse(&request).unwrap().payload, &[0x10, 0x02, 0x10]);
+    let caps = [
+        0x12, 2, 1, 0, 7, 10, 0, 0xff, 0x2d, 1, 0, 0, 0xaa, 0, 0x34, 1,
+    ];
+    let frame = encode_frame(0x40, &caps).unwrap();
+    let mut acl = AclLink::new(0x000b).unwrap();
+    let received = receive(&mut acl, &frame);
+    let capabilities = source
+        .capabilities(control.receive(&received).unwrap())
+        .unwrap();
+    assert!(ldac_stereo(&capabilities, 88_200).is_err());
+    let selected = ldac_stereo(&capabilities, 96_000).unwrap();
+
+    assert_eq!(
+        source.set_configuration(4, &selected).unwrap(),
+        [
+            0x20, 3, 0x10, 4, 1, 0, 7, 10, 0, 0xff, 0x2d, 1, 0, 0, 0xaa, 0, 4, 1,
+        ]
+    );
+    assert_eq!(
+        source.acknowledge(&[0x32, 3]),
+        Err(Error::UnexpectedResponse)
+    );
+    source.acknowledge(&[0x22, 3]).unwrap();
+    assert_eq!(source.open().unwrap(), [0x30, 6, 0x10]);
+    source.acknowledge(&[0x32, 6]).unwrap();
+    assert_eq!(source.start(), Err(Error::UnexpectedState));
+
+    let media = configure_channel(0x41, 0x62);
+    source.media_connected().unwrap();
+    assert_eq!(source.start().unwrap(), [0x40, 7, 0x10]);
+    source.acknowledge(&[0x42, 7]).unwrap();
+    assert_eq!(source.stage(), Stage::Streaming);
+    assert_eq!(
+        Frame::parse(&media.send(&[1, 2, 3]).unwrap()).unwrap().cid,
+        0x62
+    );
+    assert_eq!(source.suspend().unwrap(), [0x50, 9, 0x10]);
+    source.acknowledge(&[0x52, 9]).unwrap();
+    assert_eq!(source.close().unwrap(), [0x60, 8, 0x10]);
+    source.acknowledge(&[0x62, 8]).unwrap();
+    assert_eq!(source.stage(), Stage::Idle);
+}
+
+#[test]
+fn negotiation_can_retry_after_peer_rejection_or_malformed_data() {
+    let mut source = Source::new(2).unwrap();
+    source.discover().unwrap();
+    assert_eq!(source.discovered(&[2, 1, 0x04]), Err(Error::Malformed));
+    assert_eq!(
+        source.discovered(&[3, 1, 0x31]),
+        Err(Error::Rejected(vec![0x31]))
+    );
+    assert_eq!(source.discover().unwrap(), [0x10, 1]);
+}
