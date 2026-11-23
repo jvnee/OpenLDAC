@@ -18,7 +18,9 @@ use windows_sys::Win32::Devices::Usb::{
     WinUsb_ControlTransfer, WinUsb_Free, WinUsb_GetDescriptor, WinUsb_Initialize,
     WinUsb_QueryInterfaceSettings, WinUsb_QueryPipe, WinUsb_ReadPipe, WinUsb_SetPipePolicy,
 };
-use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
+use windows_sys::Win32::Foundation::{
+    ERROR_DEVICE_NOT_CONNECTED, ERROR_NO_SUCH_DEVICE, ERROR_SEM_TIMEOUT,
+};
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
 const TIMEOUT_MS: u32 = 2000;
@@ -45,9 +47,19 @@ impl Drop for Interface {
 
 fn check(success: i32, operation: &str) -> Result<(), String> {
     if success == 0 {
-        return Err(format!("{operation}: {}", io::Error::last_os_error()));
+        return Err(usb_error(operation, io::Error::last_os_error()));
     }
     Ok(())
+}
+
+fn usb_error(operation: &str, error: io::Error) -> String {
+    if matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(ERROR_NO_SUCH_DEVICE | ERROR_DEVICE_NOT_CONNECTED)
+    ) {
+        println!("OPENLDAC_ADAPTER_UNAVAILABLE");
+    }
+    format!("{operation}: {error}")
 }
 
 impl Interface {
@@ -58,7 +70,12 @@ impl Interface {
             .share_mode(0)
             .custom_flags(FILE_FLAG_OVERLAPPED)
             .open(path)
-            .map_err(|error| format!("Open device interface: {error}"))?;
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    println!("OPENLDAC_ADAPTER_UNAVAILABLE");
+                }
+                usb_error("Open device interface", error)
+            })?;
         let mut handle = null_mut();
         // The file was opened for WinUSB overlapped I/O. `handle` is writable.
         check(
@@ -218,7 +235,7 @@ impl Interface {
             if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT as i32) {
                 return Ok(None);
             }
-            return Err(format!("Read HCI event: {error}"));
+            return Err(usb_error("Read HCI event", error));
         }
         let bytes = chunk
             .get(..received as usize)

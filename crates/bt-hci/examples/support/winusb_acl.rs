@@ -21,7 +21,7 @@ use windows_sys::Win32::Devices::Usb::{UsbdPipeTypeBulk, WinUsb_ReadPipe, WinUsb
 use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
-use super::{EventPipe, Interface, TIMEOUT_MS, check};
+use super::{EventPipe, Interface, TIMEOUT_MS, check, usb_error};
 
 #[path = "loopback_stream.rs"]
 mod live_audio;
@@ -926,7 +926,7 @@ impl<'a> Session<'a> {
             if error.raw_os_error() == Some(ERROR_SEM_TIMEOUT as i32) {
                 return Ok(None);
             }
-            return Err(format!("Read HCI ACL data: {error}"));
+            return Err(usb_error("Read HCI ACL data", error));
         }
         let chunk = self
             .bulk_buffer

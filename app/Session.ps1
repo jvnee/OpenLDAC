@@ -61,6 +61,13 @@ function Wait-Driver([string]$inf, [string]$service) {
     throw "Windows did not start the adapter with $inf."
 }
 
+function Find-WinUsbInterface {
+    $lines = & $pnp /enum-devices /instanceid $Instance /interfaces
+    foreach ($line in $lines) {
+        if ($line -match '(\\\\\?\\USB#[^\r\n]+#\{f6a2782c-9474-47ff-9798-df1d9e95a6b7\})') { return $Matches[1] }
+    }
+}
+
 function Install-Model($inf, $description, $class) {
     $result = [BarrotBinding]::Select($Instance, (Join-Path $infRoot $inf), $description, $class, $true)
     if (-not $result) { throw "Windows could not select the driver model in $inf." }
@@ -221,21 +228,19 @@ try {
             $restore = $true
             Wait-Driver 'winusb.inf' 'WINUSB'
         }
-        $lines = & $pnp /enum-devices /instanceid $Instance /interfaces
-        $path = foreach ($line in $lines) {
-            if ($line -match '(\\\\\?\\USB#[^\r\n]+#\{f6a2782c-9474-47ff-9798-df1d9e95a6b7\})') { $Matches[1]; break }
-        }
+        $path = Find-WinUsbInterface
         if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
         $quote = { param($s) '"' + $s + '"' }
         $options = @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
-        $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes','--replace-bond') } else { @((&$quote $path),'--avdtp',$Address) }
+        $arguments = if ($Action -eq 'pair') { @('--pair',$Address,'--yes','--replace-bond') } else { @('--avdtp',$Address) }
         $audioLog = Join-Path $run 'audio.log'
         $errorLog = Join-Path $run 'error.log'
         $keepWaiting = $Action -eq 'play'
         $pairRetryUntil = $null
+        $usbRetries = 0
         Write-State 'connecting' 'Connecting to the selected headphones…'
         while (Session-Open) {
-            $player = Start-Process -FilePath $engine -WorkingDirectory $PSScriptRoot -ArgumentList ($arguments + $options) -WindowStyle Hidden -PassThru -RedirectStandardOutput $audioLog -RedirectStandardError $errorLog
+            $player = Start-Process -FilePath $engine -WorkingDirectory $PSScriptRoot -ArgumentList (@((&$quote $path)) + $arguments + $options) -WindowStyle Hidden -PassThru -RedirectStandardOutput $audioLog -RedirectStandardError $errorLog
             # Windows PowerShell can lose the exit code unless the handle is opened before waiting.
             [void]$player.Handle
             $stopAt = $null
@@ -256,22 +261,34 @@ try {
             if (-not $keepWaiting -and
                 (Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_BOND_SAVED$' -Quiet)) {
                 $keepWaiting = $true
-                $arguments = @((&$quote $path),'--avdtp',$Address)
+                $arguments = @('--avdtp',$Address)
             }
             $headsetUnavailable = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_HEADSET_UNAVAILABLE$' -Quiet
+            $adapterUnavailable = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_ADAPTER_UNAVAILABLE$' -Quiet
+            if (Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_(HEADSET_UNAVAILABLE$|STREAM )' -Quiet) { $usbRetries = 0 }
             $linkLost = $message -match 'Classic link disconnected \(reason 0x(?:08|13|14|15|16|22)\)|controller ACL transmit credit'
             $pairRejected = -not $keepWaiting -and $message -match '^Classic Bluetooth pairing: Controller\([56]\)$'
             if ($pairRejected -and -not $pairRetryUntil) { $pairRetryUntil = [DateTime]::UtcNow.AddSeconds(90) }
             $retryPair = $pairRejected -and [DateTime]::UtcNow -lt $pairRetryUntil
-            if (-not ($headsetUnavailable -or ($keepWaiting -and $linkLost) -or $retryPair)) {
+            $retryAdapter = $adapterUnavailable -and $usbRetries -lt 3
+            if (-not ($headsetUnavailable -or ($keepWaiting -and $linkLost) -or $retryPair -or $retryAdapter)) {
                 if ($message) { throw $message }
                 throw "The audio engine stopped with error $engineExit."
             }
             Clear-Content -LiteralPath $audioLog
-            $detail = if ($keepWaiting) { 'OpenLDAC will connect when your headphones are on and in range.' }
+            $detail = if ($retryAdapter) { 'Reopening the Bluetooth adapter…' }
+                elseif ($keepWaiting) { 'OpenLDAC will connect when your headphones are on and in range.' }
                 else { 'Put your headphones in pairing mode. OpenLDAC will connect when they are ready.' }
             Write-State 'waiting' $detail
             for ($pause = 0; $pause -lt 8 -and (Session-Open); $pause++) { Start-Sleep -Milliseconds 250 }
+            if ($retryAdapter -and (Session-Open)) {
+                $usbRetries += 1
+                if ($usbRetries -eq 2 -and (Test-Driver 'winusb.inf' 'WinUSB')) {
+                    & $pnp /restart-device $Instance | Out-Null
+                }
+                $currentPath = Find-WinUsbInterface
+                if ($currentPath) { $path = $currentPath }
+            }
         }
     }
 } catch {
