@@ -16,13 +16,17 @@ The test profile now opens separate authenticated signalling and media channels 
 
 The service now also responds to headset-initiated AVDTP Start and Suspend on the existing signalling channel. Native test builds can include the driver and both Rust clients in one directory by passing `-Cargo <path-to-cargo.exe>` to `driver/windows/build-probe.ps1`.
 
+The lab package also builds `OpenLdacRender.sys`, a separate WaveRT headphones output called OpenLDAC Audio. Its stereo PCM formats are 16- and 24-bit at 44.1, 48, 88.2 and 96 kHz. The lab boot service reads the mix for the selected endpoint ID and uses that sample rate for LDAC. If that endpoint is missing, it retries the same ID. It leaves other output devices alone. The two drivers still need a signed VM install to check whether Windows creates the endpoint and whether audio arrives in the headset after reboot.
+
+In a disposable Windows 11 VM with a snapshot and Bluetooth USB passthrough, sign both lab packages, install the Bluetooth profile on the XM5 Audio Sink child, and install the render package on `ROOT\OPENLDACRENDER`. Use `Get-PnpDevice -PresentOnly -Class AudioEndpoint` to find OpenLDAC Audio and pass the part of its instance ID after `SWD\MMDEVAPI\` to `install-lab-service.ps1 -EndpointId`. The script checks that the endpoint opens and registers the service to boot automatically after Windows Audio. Select OpenLDAC Audio once in Windows Sound. Test a reboot with the headset off, then turn it on and play audio without starting the desktop app. Repeat with a headset power cycle and with a Windows mix format change. Take an LDAC trace and check that the controller is still on its original Windows driver. Restore the VM snapshot after the test.
+
 | Addendum A milestone | Ready for testing or still open |
 | --- | --- |
 | B0 · Windows stack feasibility | The test INF and discovery client build and pass static checks. Binding and Discover against a signed VM installation are still unverified. |
 | B1 · Bluetooth bridge | The bridge and Rust client build and have simulated AVDTP coverage. Project-owned SBC and inbound L2CAP handling remain open. |
-| B2 · Windows render endpoint | The WaveRT endpoint and its PCM handoff to the service remain open. The lab service uses loopback. |
+| B2 · Windows render endpoint | The standalone WaveRT endpoint and endpoint-specific service capture build. PnP grouping, direct PCM handoff and the VM audio test remain open. |
 | B3 · LDAC playback | An independent decoder accepts all 12 sample-rate and quality combinations. Native playback and format changes still need hardware verification. |
-| B4 · Automatic operation | The test service waits, retries, and handles local and peer-controlled suspension. Boot, sleep, multipoint and update behavior remain unverified on hardware. |
+| B4 · Automatic operation | The test service can be registered for automatic boot with a dedicated endpoint. Boot, sleep, multipoint and update behavior remain unverified on hardware. |
 | B5 · Install and restore | The test INF targets the XM5 Audio Sink. Release signing and the per-device product installer and rollback remain open. |
 | B6 · Release testing | Rust checks, the worker safety regression test and INF validation run offline. Driver Verifier, golden air captures, latency and long-running soak tests remain open. |
 

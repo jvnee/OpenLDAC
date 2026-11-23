@@ -1,4 +1,4 @@
-//! WASAPI loopback capture from the default Windows multimedia output.
+//! WASAPI loopback capture from a Windows render endpoint.
 
 use std::collections::VecDeque;
 use std::ptr::null_mut;
@@ -15,7 +15,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
 };
-use windows::core::GUID;
+use windows::core::{GUID, PCWSTR};
 
 use crate::PcmFormat;
 
@@ -44,7 +44,18 @@ impl Loopback {
     }
 
     pub fn start_for_rates(rates: &[u32]) -> Result<Self, String> {
-        let endpoint = default_client()?;
+        Self::open(rates, None)
+    }
+
+    pub fn start_from_endpoint(id: &str, rates: &[u32]) -> Result<Self, String> {
+        if id.is_empty() || id.contains('\0') {
+            return Err("Invalid Windows render endpoint ID".into());
+        }
+        Self::open(rates, Some(id))
+    }
+
+    fn open(rates: &[u32], endpoint_id: Option<&str>) -> Result<Self, String> {
+        let endpoint = audio_client(endpoint_id)?;
         let format = mix_format(&endpoint.audio)?;
         let sample_rate = format.base().nSamplesPerSec;
         let pcm = format.stereo(rates)?;
@@ -154,7 +165,7 @@ impl Drop for Loopback {
 
 /// Query the mix format without opening a capture stream or changing the endpoint.
 pub fn default_format() -> Result<String, String> {
-    let endpoint = default_client()?;
+    let endpoint = audio_client(None)?;
     let format = mix_format(&endpoint.audio)?;
     let wave = format.base();
     let (rate, channels, bits) = (wave.nSamplesPerSec, wave.nChannels, wave.wBitsPerSample);
@@ -173,7 +184,7 @@ struct Endpoint {
     _apartment: ComApartment,
 }
 
-fn default_client() -> Result<Endpoint, String> {
+fn audio_client(id: Option<&str>) -> Result<Endpoint, String> {
     // Initialize COM for this thread before activating either audio interface.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
@@ -183,9 +194,16 @@ fn default_client() -> Result<Endpoint, String> {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
                 .map_err(operation("Create WASAPI endpoint enumerator"))?;
-        let endpoint = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)
-            .map_err(operation("Find Windows multimedia output"))?;
+        let endpoint = if let Some(id) = id {
+            let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+            enumerator
+                .GetDevice(PCWSTR(wide.as_ptr()))
+                .map_err(operation("Find the configured Windows render endpoint"))?
+        } else {
+            enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .map_err(operation("Find Windows multimedia output"))?
+        };
         let audio = endpoint
             .Activate(CLSCTX_INPROC_SERVER, None)
             .map_err(operation("Activate Windows audio output"))?;

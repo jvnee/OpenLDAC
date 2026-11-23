@@ -38,12 +38,22 @@ $output = Join-Path $OutputDirectory 'OpenLdacProfileProbe.sys'
 $linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamicbase', '/nxcompat', "/out:$output")
 & $Zig lld-link @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
-Copy-Item -LiteralPath "$PSScriptRoot/OpenLdacProfileProbe.inf", "$PSScriptRoot/read-probe.ps1" -Destination $OutputDirectory
+
+$renderObject = Join-Path $OutputDirectory 'render_endpoint.obj'
+$renderDriver = Join-Path $OutputDirectory 'OpenLdacRender.sys'
+$renderFlags = $flags.Where({ $_ -notlike '-DNTDDI_VERSION=*' })
+& $Zig cc @renderFlags -DNTDDI_VERSION=0x0A00000B -Wno-unused-command-line-argument -std=c++20 -fno-exceptions -fno-rtti -c "$PSScriptRoot/render_endpoint.cpp" -o $renderObject
+if ($LASTEXITCODE) { throw 'Could not compile the WaveRT endpoint.' }
+& $Zig lld-link /entry:DriverEntry /subsystem:native /driver /dynamicbase /nxcompat "/out:$renderDriver" $renderObject "$libs/portcls.lib" "$libs/ksguid.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
+if ($LASTEXITCODE) { throw 'Could not link the WaveRT endpoint.' }
+
+Copy-Item -LiteralPath "$PSScriptRoot/OpenLdacProfileProbe.inf", "$PSScriptRoot/OpenLdacRender.inf", "$PSScriptRoot/read-probe.ps1" -Destination $OutputDirectory
 if ($Cargo) {
     $repo = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
     $target = Join-Path $repo 'target'
     & $Cargo build --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target --locked --release -p native-profile
     if ($LASTEXITCODE) { throw 'Could not build the profile test clients.' }
     Copy-Item -LiteralPath "$target/release/profile-tone.exe", "$target/release/profile-service.exe" -Destination $OutputDirectory
+    Copy-Item -LiteralPath "$PSScriptRoot/install-lab-service.ps1" -Destination $OutputDirectory
 }
-Get-Item -LiteralPath $output
+Get-Item -LiteralPath $output, $renderDriver

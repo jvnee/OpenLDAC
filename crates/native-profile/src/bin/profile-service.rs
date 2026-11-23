@@ -5,7 +5,10 @@ mod lab {
         ffi::c_void,
         io,
         ptr::{null, null_mut},
-        sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+        sync::{
+            OnceLock,
+            atomic::{AtomicBool, AtomicPtr, Ordering},
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -32,10 +35,17 @@ mod lab {
     };
 
     const SERVICE: *const u16 = w!("OpenLDACNativeLab");
+    pub const SAMPLE_RATES: &[u32] = &[44_100, 48_000, 88_200, 96_000];
     static STOP: AtomicBool = AtomicBool::new(false);
     static SERVICE_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    static RENDER_ENDPOINT: OnceLock<String> = OnceLock::new();
 
-    pub fn dispatch() -> io::Result<()> {
+    pub fn dispatch(endpoint: Option<String>) -> io::Result<()> {
+        if let Some(id) = endpoint {
+            RENDER_ENDPOINT
+                .set(id)
+                .map_err(|_| io::Error::other("the render endpoint was already configured"))?;
+        }
         let table = [
             SERVICE_TABLE_ENTRYW {
                 lpServiceName: SERVICE.cast_mut(),
@@ -142,10 +152,13 @@ mod lab {
     }
 
     fn stream(link: WindowsLink) -> io::Result<()> {
-        // This laboratory source captures the default Windows mix. The
-        // release service will take PCM from the headset's own WaveRT endpoint.
-        let mut capture = Loopback::start_for_rates(&[44_100, 48_000, 88_200, 96_000])
-            .map_err(io::Error::other)?;
+        // A configured endpoint has its own Windows volume and format. If it is
+        // missing, retry the same endpoint without capturing other Windows audio.
+        let mut capture = match RENDER_ENDPOINT.get() {
+            Some(id) => Loopback::start_from_endpoint(id, SAMPLE_RATES),
+            None => Loopback::start_for_rates(SAMPLE_RATES),
+        }
+        .map_err(io::Error::other)?;
         let rate = Rate::from_hertz(capture.sample_rate())
             .ok_or_else(|| io::Error::other("unsupported LDAC sample rate"))?;
         let hop = usize::from(rate.samples_per_channel());
@@ -155,8 +168,13 @@ mod lab {
         log(
             EVENTLOG_INFORMATION_TYPE,
             &format!(
-                "Ready for LDAC at {} Hz from the default Windows output.",
-                rate.hertz()
+                "Ready for LDAC at {} Hz from the {}.",
+                rate.hertz(),
+                if RENDER_ENDPOINT.get().is_some() {
+                    "configured Windows render endpoint"
+                } else {
+                    "default Windows output"
+                }
             ),
         );
         let mut queue = VecDeque::new();
@@ -249,14 +267,26 @@ mod lab {
 fn main() -> std::io::Result<()> {
     use std::io;
 
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--service-lab") && args.next().is_none() {
-        return lab::dispatch();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [mode] if mode == "--service-lab" => lab::dispatch(None),
+        [mode, id] if mode == "--service-lab-endpoint" && !id.is_empty() => {
+            lab::dispatch(Some(id.clone()))
+        }
+        [mode, id] if mode == "--check-endpoint" => {
+            let capture = audio_io::loopback::Loopback::start_from_endpoint(id, lab::SAMPLE_RATES)
+                .map_err(io::Error::other)?;
+            println!(
+                "The configured Windows endpoint opened at {} Hz.",
+                capture.sample_rate()
+            );
+            Ok(())
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: profile-service --service-lab-endpoint <id> | --check-endpoint <id> | --service-lab",
+        )),
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "profile-service --service-lab requires the Windows Service Control Manager and the native test profile",
-    ))
 }
 
 #[cfg(not(windows))]
