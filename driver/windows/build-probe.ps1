@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string] $Sdk,
     [Parameter(Mandatory)][string] $Zig,
     [string] $Cargo,
+    [string] $Linker,
     [string] $OutputDirectory
 )
 
@@ -12,6 +13,13 @@ $Wdk = (Resolve-Path -LiteralPath $Wdk).Path
 $Sdk = (Resolve-Path -LiteralPath $Sdk).Path
 $Zig = (Resolve-Path -LiteralPath $Zig).Path
 if ($Cargo) { $Cargo = (Resolve-Path -LiteralPath $Cargo).Path }
+if ($Linker) {
+    $Linker = (Resolve-Path -LiteralPath $Linker).Path
+    $linkerOptions = @('/kernel')
+} else {
+    $Linker = $Zig
+    $linkerOptions = @('lld-link')
+}
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot '../../target/windows-profile' }
 $OutputDirectory = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 $kit = '10.0.26100.0'
@@ -27,7 +35,7 @@ $flags = @('-target', 'x86_64-windows-msvc', '-nostdlib', '-nostdinc', '-ffreest
     '-DWINVER=0x0A00', '-Wall', '-Wextra', '-Werror')
 foreach ($header in $headers) { $flags += @('-isystem', $header) }
 
-$objects = foreach ($source in 'avdtp_transport', 'profile_probe') {
+$objects = foreach ($source in 'avdtp_transport', 'profile_probe', 'kernel_memory') {
     $object = Join-Path $OutputDirectory "$source.obj"
     & $Zig cc @flags -c (Join-Path $PSScriptRoot "$source.c") -o $object
     if ($LASTEXITCODE) { throw "Could not compile $source." }
@@ -35,9 +43,9 @@ $objects = foreach ($source in 'avdtp_transport', 'profile_probe') {
 }
 
 $output = Join-Path $OutputDirectory 'OpenLdacProfileProbe.sys'
-$linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamicbase', '/nxcompat',
+$linkFlags = @('/entry:FxDriverEntry', '/subsystem:native,10.0', '/filealign:4096', '/driver', '/nodefaultlib', '/dynamicbase', '/nxcompat',
     '/debug:full', "/pdb:$OutputDirectory/OpenLdacProfileProbe.pdb", "/out:$output")
-& $Zig lld-link @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
+& $Linker @linkerOptions @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
 
 $renderObject = Join-Path $OutputDirectory 'render_endpoint.obj'
@@ -45,7 +53,7 @@ $renderDriver = Join-Path $OutputDirectory 'OpenLdacRender.sys'
 $renderFlags = $flags.Where({ $_ -notlike '-DNTDDI_VERSION=*' })
 & $Zig cc @renderFlags -DNTDDI_VERSION=0x0A00000B -Wno-unused-command-line-argument -std=c++20 -fno-exceptions -fno-rtti -c "$PSScriptRoot/render_endpoint.cpp" -o $renderObject
 if ($LASTEXITCODE) { throw 'Could not compile the WaveRT endpoint.' }
-& $Zig lld-link /entry:DriverEntry /subsystem:native /driver /dynamicbase /nxcompat /debug:full "/pdb:$OutputDirectory/OpenLdacRender.pdb" "/out:$renderDriver" $renderObject "$libs/portcls.lib" "$libs/ksguid.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
+& $Linker @linkerOptions /entry:DriverEntry /subsystem:native,10.0 /filealign:4096 /driver:wdm /nodefaultlib /dynamicbase /nxcompat /debug:full "/pdb:$OutputDirectory/OpenLdacRender.pdb" "/out:$renderDriver" $renderObject "$OutputDirectory/kernel_memory.obj" "$libs/portcls.lib" "$libs/ksguid.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the WaveRT endpoint.' }
 
 Copy-Item -LiteralPath "$PSScriptRoot/OpenLdacProfileProbe.inf", "$PSScriptRoot/OpenLdacRender.inf", "$PSScriptRoot/read-probe.ps1" -Destination $OutputDirectory

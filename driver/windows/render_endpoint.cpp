@@ -1,6 +1,7 @@
 #include <ntddk.h>
 #include <initguid.h>
 #include <portcls.h>
+#include <ntiologc.h>
 
 namespace {
 constexpr ULONG PoolTag = 0x524c504f; // OPLR
@@ -11,6 +12,19 @@ constexpr ULONG Channels = 2;
 constexpr ULONG MaxBufferBytes = 1024 * 1024;
 constexpr ULONGLONG TicksPerSecond = 10'000'000;
 constexpr ULONGLONG MinimumNotificationPeriod = TicksPerSecond / 1000;
+
+void LogStartStatus(PVOID object, ULONG step, NTSTATUS status) {
+    auto *entry = static_cast<PIO_ERROR_LOG_PACKET>(
+        IoAllocateErrorLogEntry(object, sizeof(IO_ERROR_LOG_PACKET) + sizeof(NTSTATUS)));
+    if (entry == nullptr) return;
+    entry->ErrorCode = IO_ERR_DRIVER_ERROR;
+    entry->UniqueErrorValue = step;
+    entry->FinalStatus = status;
+    entry->DumpDataSize = 2 * sizeof(ULONG);
+    entry->DumpData[0] = step;
+    entry->DumpData[1] = static_cast<ULONG>(status);
+    IoWriteErrorLogEntry(entry);
+}
 template <class... Bytes>
 constexpr GUID Guid(ULONG data1, USHORT data2, USHORT data3, Bytes... bytes) {
     return {data1, data2, data3, {static_cast<UCHAR>(bytes)...}};
@@ -438,15 +452,20 @@ NTSTATUS StartDevice(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
         status = PcRegisterPhysicalConnection(device, wave, WaveBridge, topology, TopologyBridge);
     if (topology != nullptr) topology->Release();
     if (wave != nullptr) wave->Release();
+    if (!NT_SUCCESS(status)) LogStartStatus(device, 3, status);
     return status;
 }
 
 NTSTATUS AddDevice(PDRIVER_OBJECT driver, PDEVICE_OBJECT pdo) {
-    return PcAddAdapterDevice(driver, pdo, StartDevice, 2, 0);
+    NTSTATUS status = PcAddAdapterDevice(driver, pdo, StartDevice, 2, 0);
+    if (!NT_SUCCESS(status)) LogStartStatus(driver, 2, status);
+    return status;
 }
 }
 
 extern "C" DRIVER_INITIALIZE DriverEntry;
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path) {
-    return PcInitializeAdapterDriver(driver, path, AddDevice);
+    NTSTATUS status = PcInitializeAdapterDriver(driver, path, AddDevice);
+    if (!NT_SUCCESS(status)) LogStartStatus(driver, 1, status);
+    return status;
 }
