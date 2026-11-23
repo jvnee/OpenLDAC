@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use audio_io::{PcmDepth, loopback::Loopback};
+use bt_avdtp::a2dp::SbcConfig;
 use ldac_core::{
     Rate,
     encode::{Quality, Stereo48},
@@ -15,6 +16,9 @@ use windows_sys::Win32::System::Threading::{
 
 const HOP: usize = Rate::Hz48000.samples_per_channel() as usize;
 const CAPTURE_BUFFER_FRAMES: usize = 48_000 / 8;
+
+#[path = "sbc_encoder.rs"]
+mod sbc_encoder;
 
 pub(super) fn sample_offset(samples: u64) -> Duration {
     Duration::from_secs_f64(samples as f64 / 48_000.0)
@@ -58,18 +62,19 @@ impl EncodedQueue {
 }
 
 pub(super) fn produce(
-    mut quality: Quality,
+    (mut quality, sbc): (Quality, Option<SbcConfig>),
     payload_limit: usize,
     bitrate_file: Option<&std::path::Path>,
     radio_limit: &AtomicU32,
     sender: SyncSender<Batch>,
 ) -> Result<(), String> {
     let _priority = AudioPriority::enter();
-    let capture = Loopback::start()?;
+    let mut capture = Loopback::start()?;
     if bitrate_file.is_some() {
         println!("OPENLDAC_PCM {:?}", capture.pcm_format());
     }
     let mut encoder = Stereo48::new(quality);
+    let mut sbc_encoder = sbc.map(sbc_encoder::SbcEncoder::new).transpose()?;
     let mut ceiling = quality;
     let mut depth = None;
     let mut adaptive = false;
@@ -88,7 +93,7 @@ pub(super) fn produce(
             origin += delay;
         }
         std::thread::sleep((origin + offset).saturating_duration_since(now));
-        if now >= next_setting {
+        if sbc.is_none() && now >= next_setting {
             next_setting = now + Duration::from_millis(250);
             if let Some(value) = bitrate_file.and_then(|path| std::fs::read_to_string(path).ok()) {
                 let mut fields = value.split_whitespace();
@@ -122,7 +127,8 @@ pub(super) fn produce(
             quality = requested;
             encoder.set_quality(quality);
         }
-        let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
+        let frame_bytes = sbc.map_or_else(|| quality.frame_bytes(), SbcConfig::frame_bytes);
+        let frames_per_packet = (payload_limit / frame_bytes).min(15);
         let measure = Instant::now();
         capture.drain(&mut samples)?;
         let excess = samples.len().saturating_sub(CAPTURE_BUFFER_FRAMES);
@@ -130,7 +136,7 @@ pub(super) fn produce(
         max_capture = max_capture.max(measure.elapsed());
 
         let measure = Instant::now();
-        let mut encoded = Vec::with_capacity(frames_per_packet * quality.frame_bytes());
+        let mut encoded = Vec::with_capacity(frames_per_packet * frame_bytes);
         for _ in 0..frames_per_packet {
             let mut left = [0.0; HOP];
             let mut right = [0.0; HOP];
@@ -141,11 +147,15 @@ pub(super) fn produce(
                     None => frame,
                 };
             }
-            encoded.extend(
-                encoder
-                    .encode(&left, &right)
-                    .map_err(|error| format!("Encode Windows audio: {error:?}"))?,
-            );
+            if let Some(sbc) = &mut sbc_encoder {
+                sbc.append(left, right, &mut encoded)?;
+            } else {
+                encoded.extend(
+                    encoder
+                        .encode(&left, &right)
+                        .map_err(|error| format!("Encode Windows audio: {error:?}"))?,
+                );
+            }
         }
         max_encode = max_encode.max(measure.elapsed());
         let batch_samples = (frames_per_packet * HOP) as u64;
@@ -153,7 +163,11 @@ pub(super) fn produce(
             bytes: encoded,
             samples: batch_samples,
             quality,
-            depth,
+            depth: if sbc.is_some() {
+                Some(PcmDepth::Bits16)
+            } else {
+                depth
+            },
             adaptive,
         }) {
             Ok(()) => (),

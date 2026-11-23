@@ -2,11 +2,14 @@
 
 use std::collections::VecDeque;
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-    MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia, eRender,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia,
+    eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -21,6 +24,7 @@ const FLOAT_SUBTYPE: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b
 
 pub struct Loopback {
     capture: IAudioCaptureClient,
+    volume: Option<EndpointVolume>,
     endpoint: Endpoint,
     format: PcmFormat,
 }
@@ -34,6 +38,7 @@ impl Loopback {
         let endpoint = default_client()?;
         let format = mix_format(&endpoint.audio)?;
         let pcm = format.stereo48()?;
+        let volume = EndpointVolume::new(&endpoint.device);
         // The format remains allocated through shared-mode initialization.
         unsafe {
             endpoint
@@ -57,6 +62,7 @@ impl Loopback {
                 .map_err(operation("Start WASAPI loopback"))?;
             Ok(Self {
                 capture,
+                volume,
                 endpoint,
                 format: pcm,
             })
@@ -64,7 +70,10 @@ impl Loopback {
     }
 
     /// Drain packets that are currently available without blocking for new audio.
-    pub fn drain(&self, output: &mut VecDeque<[f64; 2]>) -> Result<(), String> {
+    pub fn drain(&mut self, output: &mut VecDeque<[f64; 2]>) -> Result<(), String> {
+        if let Some(volume) = &mut self.volume {
+            volume.refresh();
+        }
         // The capture client and its apartment are owned by this thread.
         unsafe {
             let pending = operation("Check for captured audio");
@@ -88,7 +97,7 @@ impl Loopback {
 
     /// Call after GetBuffer and before ReleaseBuffer, while the device owns the packet.
     unsafe fn copy_packet(
-        &self,
+        &mut self,
         output: &mut VecDeque<[f64; 2]>,
         data: *const u8,
         frames: usize,
@@ -111,11 +120,15 @@ impl Loopback {
                 .ok_or("WASAPI packet is too large.")?;
             // GetBuffer supplies frame-aligned data valid until ReleaseBuffer.
             let pcm = unsafe { std::slice::from_raw_parts(data, bytes) };
-            output.extend(
-                self.format
-                    .frames(pcm)
-                    .map_err(|_| "WASAPI supplied a partial frame.")?,
-            );
+            let frames = self
+                .format
+                .frames(pcm)
+                .map_err(|_| "WASAPI supplied a partial frame.")?;
+            if let Some(volume) = &mut self.volume {
+                output.extend(frames.map(|frame| volume.apply(frame)));
+            } else {
+                output.extend(frames);
+            }
         }
         Ok(())
     }
@@ -145,6 +158,7 @@ pub fn default_format() -> Result<String, String> {
 
 struct Endpoint {
     audio: IAudioClient,
+    device: IMMDevice,
     _apartment: ComApartment,
 }
 
@@ -166,9 +180,75 @@ fn default_client() -> Result<Endpoint, String> {
             .map_err(operation("Activate Windows audio output"))?;
         Ok(Endpoint {
             audio,
+            device: endpoint,
             _apartment: apartment,
         })
     }
+}
+
+struct EndpointVolume {
+    control: IAudioEndpointVolume,
+    next_check: Instant,
+    current_gain: f64,
+    target_gain: f64,
+}
+
+impl EndpointVolume {
+    fn new(device: &IMMDevice) -> Option<Self> {
+        // WASAPI's default loopback tap is pre-volume and mute. Read the same endpoint
+        // that supplies the PCM, so both the slider and mute affect the headphones.
+        let control = unsafe { device.Activate(CLSCTX_INPROC_SERVER, None) }.ok()?;
+        let mut volume = Self {
+            control,
+            next_check: Instant::now(),
+            current_gain: 1.0,
+            target_gain: 1.0,
+        };
+        volume.refresh();
+        volume.current_gain = volume.target_gain;
+        Some(volume)
+    }
+
+    fn refresh(&mut self) {
+        let now = Instant::now();
+        if now < self.next_check {
+            return;
+        }
+        self.next_check = now + Duration::from_millis(50);
+        // The COM interface belongs to the loopback thread. Keep the last gain if a query fails.
+        match unsafe { self.control.GetMute() } {
+            Ok(muted) if muted.as_bool() => {
+                self.target_gain = 0.0;
+                self.current_gain = 0.0;
+            }
+            Ok(_) => {
+                if matches!(
+                    unsafe { self.control.GetMasterVolumeLevelScalar() },
+                    Ok(0.0)
+                ) {
+                    self.target_gain = 0.0;
+                    return;
+                }
+                if let Ok(db) = unsafe { self.control.GetMasterVolumeLevel() } {
+                    if let Some(gain) = endpoint_attenuation(db) {
+                        self.target_gain = gain;
+                    }
+                }
+            }
+            Err(_) => (),
+        }
+    }
+
+    fn apply(&mut self, frame: [f64; 2]) -> [f64; 2] {
+        // A short per-sample ramp avoids clicks when the slider moves.
+        self.current_gain += (self.target_gain - self.current_gain) * 0.004;
+        frame.map(|sample| sample * self.current_gain)
+    }
+}
+
+fn endpoint_attenuation(db: f32) -> Option<f64> {
+    db.is_finite()
+        .then(|| 10_f64.powf(f64::from(db.min(0.0)) / 20.0))
 }
 
 struct ComApartment;
@@ -243,4 +323,17 @@ impl Drop for MixFormat {
 
 fn operation(name: &str) -> impl Fn(windows::core::Error) -> String + '_ {
     move |error| format!("{name}: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::endpoint_attenuation;
+
+    #[test]
+    fn windows_volume_is_decibel_attenuation_with_unity_at_full_volume() {
+        assert_eq!(endpoint_attenuation(0.0), Some(1.0));
+        assert_eq!(endpoint_attenuation(6.0), Some(1.0));
+        assert!((endpoint_attenuation(-6.0206).unwrap() - 0.5).abs() < 0.00001);
+        assert_eq!(endpoint_attenuation(f32::NAN), None);
+    }
 }

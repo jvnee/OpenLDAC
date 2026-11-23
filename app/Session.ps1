@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string] $Session,
     [ValidatePattern('^[A-Fa-f0-9]{12}$')][string] $Address,
     [ValidateSet(330,660,990)][int] $Bitrate = 990,
+    [ValidateSet('ldac','sbc','sbc-xq')][string] $Codec = 'ldac',
     [int] $Owner,
     [Parameter(Mandatory)][ValidatePattern('^S-[0-9-]+$')][string] $OwnerSid
 )
@@ -80,8 +81,8 @@ function Restore-Adapter($saved) {
 
 try {
     New-Item -ItemType Directory -Path $run -Force | Out-Null
-    if ($Instance -notmatch '^USB\\VID_33FA&PID_001[02]\\[A-Za-z0-9&_.-]+$') {
-        throw 'Select a supported UGREEN Barrot USB adapter.'
+    if ($Instance -notmatch '^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\[A-Za-z0-9&_.-]+$') {
+        throw 'Select a supported Bluetooth USB adapter.'
     }
     try { $locked = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
@@ -92,7 +93,7 @@ try {
     $saved = $null
     if (Test-Path -LiteralPath $journal) {
         $saved = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
-        if ($saved.Instance -ne $Instance -or $saved.Inf -notmatch '^oem[0-9]+\.inf$' -or -not $saved.Description) {
+        if ($saved.Instance -ne $Instance -or $saved.Inf -notmatch '^(?:oem[0-9]+|bth)\.inf$' -or -not $saved.Description) {
             throw 'The saved adapter recovery record belongs to another device or is invalid.'
         }
     }
@@ -104,6 +105,9 @@ try {
             throw 'Select headphones and rebuild the application bundle if the audio engine is missing.'
         }
         if ($Action -ne 'prepare') {
+            if ($Codec -ne 'ldac' -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openldac-sbc.dll'))) {
+                throw 'The Windows bundle is missing the SBC encoder.'
+            }
             $mix = & $engine --audio-format
             if ($LASTEXITCODE -or $mix -notlike '*supported (*') {
                 throw 'Choose a 48 kHz stereo output in Windows Sound settings before starting playback.'
@@ -113,18 +117,20 @@ try {
         if (-not $saved) {
             $originalInf = Property DriverInfPath
             $description = Property DriverDesc
-            if ($originalInf -notmatch '^oem[0-9]+\.inf$' -or (Property Service) -ne 'BTHUSB') {
-                throw 'The adapter needs its signed Barrot Windows driver before OpenLDAC can take ownership.'
+            if ($originalInf -notmatch '^(?:oem[0-9]+|bth)\.inf$' -or (Property Service) -ne 'BTHUSB') {
+                throw 'The adapter needs a restorable Windows Bluetooth driver before OpenLDAC can use it.'
             }
             if ((Get-AuthenticodeSignature (Join-Path $env:windir 'System32/drivers/winusb.sys')).Status -ne 'Valid' -or
                 -not [BarrotBinding]::Select($Instance, (Join-Path $infRoot $originalInf), $description, $bluetoothClass, $false)) {
                 throw 'Windows could not verify the driver and its restore model.'
             }
-            $backup = Join-Path $root "driver-backup/$originalInf"
-            New-Item -ItemType Directory -Path $backup -Force | Out-Null
-            pnputil /export-driver $originalInf $backup | Out-Null
-            if ($LASTEXITCODE -or -not (Get-ChildItem -LiteralPath $backup -Filter '*.inf' -Recurse -File)) {
-                throw 'Windows could not back up the original Barrot driver.'
+            if ($originalInf -ne 'bth.inf') {
+                $backup = Join-Path $root "driver-backup/$originalInf"
+                New-Item -ItemType Directory -Path $backup -Force | Out-Null
+                pnputil /export-driver $originalInf $backup | Out-Null
+                if ($LASTEXITCODE -or -not (Get-ChildItem -LiteralPath $backup -Filter '*.inf' -Recurse -File)) {
+                    throw 'Windows could not back up the original Bluetooth driver.'
+                }
             }
             $key = Open-DeviceParameters
             try {
@@ -155,7 +161,7 @@ try {
             if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
             $quote = { param($s) '"' + $s + '"' }
             $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes') } else { @((&$quote $path),'--avdtp',$Address) }
-            $arguments += @('--loopback', $Bitrate, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $run 'bitrate')))
+            $arguments += @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $run 'bitrate')))
             if (-not (Test-Path -LiteralPath $stop) -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
                 Write-State 'connecting' 'Connecting to the selected headphones…'
                 $player = Start-Process -FilePath $engine -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $run 'audio.log') -RedirectStandardError (Join-Path $run 'error.log')

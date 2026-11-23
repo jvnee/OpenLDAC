@@ -40,6 +40,7 @@ fn run() -> Result<(), String> {
     let mut limit = None;
     let mut stop_file = None;
     let mut bitrate_file = None;
+    let mut codec = None;
     let check = match flag.as_deref().and_then(std::ffi::OsStr::to_str) {
         None if flag.is_none() => winusb::HeadsetCheck::None,
         Some("--inquiry") => winusb::HeadsetCheck::Inquiry,
@@ -70,6 +71,13 @@ fn run() -> Result<(), String> {
                         stop_file = Some(std::path::PathBuf::from(args.next().ok_or("Provide a path after --stop-file.")?));
                     } else if option == "--bitrate-file" && bitrate_file.is_none() {
                         bitrate_file = Some(std::path::PathBuf::from(args.next().ok_or("Provide a path after --bitrate-file.")?));
+                    } else if option == "--codec" && codec.is_none() {
+                        codec = Some(match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+                            Some("ldac") => winusb::CodecChoice::Ldac,
+                            Some("sbc") => winusb::CodecChoice::Sbc,
+                            Some("sbc-xq") => winusb::CodecChoice::SbcXq,
+                            _ => return Err("Use --codec ldac, sbc, or sbc-xq.".into()),
+                        });
                     } else {
                         return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <330|660|990>. Only --pair takes --yes.".into());
                     }
@@ -92,7 +100,9 @@ fn run() -> Result<(), String> {
     {
         return Err("Provide one USB device interface path from PnPUtil.".into());
     }
-    if (limit.is_some() || stop_file.is_some() || bitrate_file.is_some()) && quality.is_none() {
+    if (limit.is_some() || stop_file.is_some() || bitrate_file.is_some() || codec.is_some())
+        && quality.is_none()
+    {
         return Err("Playback control options require --loopback.".into());
     }
     let mut bytes = Vec::new();
@@ -124,6 +134,7 @@ fn run() -> Result<(), String> {
             limit,
             stop_file: stop_file.as_deref(),
             bitrate_file: bitrate_file.as_deref(),
+            codec: codec.unwrap_or(winusb::CodecChoice::Ldac),
         })
     });
     winusb::probe(&path, check, playback)

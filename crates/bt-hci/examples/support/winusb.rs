@@ -28,7 +28,7 @@ mod acl_transport;
 #[path = "bond_store.rs"]
 mod bond_store;
 
-pub use acl_transport::Playback;
+pub use acl_transport::{CodecChoice, Playback};
 use bond_store::BondStore;
 
 struct Interface {
@@ -556,7 +556,16 @@ pub fn probe(
         match command {
             Command::Reset => reply.reset().map_err(show_error)?,
             Command::ReadLocalVersion => {
-                println!("Version: {:x?}", reply.local_version().map_err(show_error)?)
+                let version = reply.local_version().map_err(show_error)?;
+                if identity.vendor == 0x0a12
+                    && identity.product == 1
+                    && playback.is_some()
+                    && (version.manufacturer != 0x000a
+                        || version.hci_revision != version.lmp_subversion)
+                {
+                    return Err("This CSR USB ID is also used by clones. Streaming needs a genuine CSR controller.".into());
+                }
+                println!("Version: {version:x?}");
             }
             Command::ReadLocalSupportedFeatures => {
                 let features = reply.local_features().map_err(show_error)?;

@@ -7,6 +7,81 @@ use ldac_core::{Channels, Frame, Rate};
 
 pub const RTP_AND_LDAC_HEADER_LEN: usize = 13;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SbcConfig {
+    mode: u8,
+    bitpool: u8,
+    xq: bool,
+}
+
+impl SbcConfig {
+    pub fn select(capabilities: &[Capability<'_>], xq: bool) -> Result<Self, Error> {
+        if !capabilities
+            .iter()
+            .any(|cap| cap.category == MEDIA_TRANSPORT && cap.bytes.is_empty())
+        {
+            return Err(Error::UnsupportedCodec);
+        }
+        for cap in capabilities
+            .iter()
+            .filter(|cap| cap.category == MEDIA_CODEC)
+        {
+            let [0, 0, modes, shape, minimum, maximum] = cap.bytes else {
+                continue;
+            };
+            // We encode stereo PCM at 48 kHz with 16 blocks, 8 subbands, and loudness allocation.
+            if modes & 0x10 == 0 || shape & 0x15 != 0x15 || maximum < minimum {
+                continue;
+            }
+            if xq && modes & 0x04 != 0 && (2..=38).contains(minimum) && *maximum >= 38 {
+                return Ok(Self {
+                    mode: 0x04,
+                    bitpool: 38,
+                    xq,
+                });
+            }
+            if !xq {
+                if let Some(mode) = [0x01, 0x02, 0x04]
+                    .into_iter()
+                    .find(|mode| modes & mode != 0)
+                {
+                    let bitpool = (*maximum).min(if mode == 0x04 { 25 } else { 51 });
+                    if bitpool >= (*minimum).max(2) {
+                        return Ok(Self { mode, bitpool, xq });
+                    }
+                }
+            }
+        }
+        Err(Error::UnsupportedCodec)
+    }
+
+    pub fn capability(self) -> [u8; 6] {
+        [0, 0, 0x10 | self.mode, 0x15, self.bitpool, self.bitpool]
+    }
+
+    pub fn encoder_mode(self) -> u8 {
+        match self.mode {
+            0x04 => 1,
+            0x02 => 2,
+            _ => 3,
+        }
+    }
+
+    pub fn bitpool(self) -> u8 {
+        self.bitpool
+    }
+
+    pub fn frame_bytes(self) -> usize {
+        let mode = self.encoder_mode();
+        let audio_bits = 16 * usize::from(self.bitpool) * if mode == 1 { 2 } else { 1 };
+        12 + (audio_bits + if mode == 3 { 8 } else { 0 }).div_ceil(8)
+    }
+
+    pub fn name(self) -> &'static str {
+        if self.xq { "SBC-XQ" } else { "SBC" }
+    }
+}
+
 /// Selects one advertised rate and stereo mode, returning the Media Codec capability bytes.
 pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10], Error> {
     const SONY_LDAC: [u8; 8] = [0, 0xff, 0x2d, 0x01, 0, 0, 0xaa, 0];
@@ -162,6 +237,31 @@ impl RtpStream {
             stream = rest;
         }
         self.ldac_packet(&frames, rate.samples_per_channel(), mtu)
+    }
+
+    pub fn sbc_transport_packet(
+        &mut self,
+        mut data: &[u8],
+        frame_bytes: usize,
+        mtu: u16,
+    ) -> Result<Vec<u8>, MediaError> {
+        if frame_bytes == 0
+            || data.is_empty()
+            || data.len() % frame_bytes != 0
+            || data.len() / frame_bytes > 15
+        {
+            return Err(MediaError::Frames);
+        }
+        let mut frames = Vec::new();
+        while !data.is_empty() {
+            let (frame, rest) = data.split_at(frame_bytes);
+            if frame.first() != Some(&0x9c) {
+                return Err(MediaError::Format);
+            }
+            frames.push(frame);
+            data = rest;
+        }
+        self.ldac_packet(&frames, 128, mtu)
     }
 
     /// Packs complete frames with a shared sample count per channel. The MTU excludes the L2CAP header.

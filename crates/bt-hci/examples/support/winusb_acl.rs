@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bt_avdtp::{
     Source,
-    a2dp::{LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, ldac_stereo},
+    a2dp::{LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig, ldac_stereo},
 };
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::adaptive::AdaptiveBitrate;
@@ -31,6 +31,13 @@ const AUTH_ACL_POLL_MS: u32 = 5;
 const MEDIA_POLL_MS: u32 = 2;
 
 #[derive(Clone, Copy)]
+pub enum CodecChoice {
+    Ldac,
+    Sbc,
+    SbcXq,
+}
+
+#[derive(Clone, Copy)]
 pub enum Playback<'a> {
     Clip(&'a LdacClip<'a>),
     Loopback {
@@ -38,6 +45,7 @@ pub enum Playback<'a> {
         limit: Option<Duration>,
         stop_file: Option<&'a std::path::Path>,
         bitrate_file: Option<&'a std::path::Path>,
+        codec: CodecChoice,
     },
 }
 
@@ -115,17 +123,34 @@ impl Session<'_> {
                 println!("Audio sink {sink} advertises LDAC stereo at {ldac_rates:?} Hz.");
             }
             if let Some(playback) = playback {
-                if let Ok(codec) = ldac_stereo(&caps, playback.rate()) {
+                let selected = match playback {
+                    Playback::Loopback {
+                        codec: CodecChoice::Sbc,
+                        ..
+                    } => SbcConfig::select(&caps, false)
+                        .ok()
+                        .map(|sbc| (sbc.capability().to_vec(), Some(sbc))),
+                    Playback::Loopback {
+                        codec: CodecChoice::SbcXq,
+                        ..
+                    } => SbcConfig::select(&caps, true)
+                        .ok()
+                        .map(|sbc| (sbc.capability().to_vec(), Some(sbc))),
+                    _ => ldac_stereo(&caps, playback.rate())
+                        .ok()
+                        .map(|ldac| (ldac.to_vec(), None)),
+                };
+                if let Some((codec, sbc)) = selected {
                     let configure = source
                         .set_configuration(sink, &codec)
                         .map_err(description("Build AVDTP Set Configuration"))?;
-                    return self.play(&mut source, &mut channel, &configure, playback);
+                    return self.play(&mut source, &mut channel, &configure, (playback, sbc));
                 }
             }
         }
         if let Some(playback) = playback {
             return Err(format!(
-                "No free sink advertised LDAC stereo at {} Hz.",
+                "No free sink advertised the selected codec at {} Hz.",
                 playback.rate()
             ));
         }
@@ -138,7 +163,7 @@ impl Session<'_> {
         source: &mut Source,
         control: &mut Channel,
         configure: &[u8],
-        playback: Playback<'_>,
+        (playback, sbc): (Playback<'_>, Option<SbcConfig>),
     ) -> Result<(), String> {
         let _stop = if matches!(
             playback,
@@ -175,6 +200,7 @@ impl Session<'_> {
                 limit,
                 stop_file,
                 bitrate_file,
+                ..
             } => {
                 let result = (|| {
                     self.usb.set_timeout(self.interrupt.id, MEDIA_POLL_MS)?;
@@ -184,7 +210,7 @@ impl Session<'_> {
                         control,
                         &mut media,
                         mtu,
-                        (quality, bitrate_file),
+                        (quality, bitrate_file, sbc),
                         (limit, stop_file),
                     )
                 })();
@@ -246,11 +272,14 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         mtu: u16,
-        (quality, bitrate_file): (Quality, Option<&std::path::Path>),
+        (quality, bitrate_file, sbc): (Quality, Option<&std::path::Path>, Option<SbcConfig>),
         stop: (Option<Duration>, Option<&std::path::Path>),
     ) -> Result<(), String> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
-        let quality = if quality.frame_bytes() <= payload_limit {
+        if sbc.is_some_and(|codec| codec.frame_bytes() > payload_limit) {
+            return Err("The media channel is too small for the selected SBC format.".into());
+        }
+        let quality = if sbc.is_some() || quality.frame_bytes() <= payload_limit {
             quality
         } else if bitrate_file.is_some() {
             highest_quality(payload_limit).ok_or("The peer media MTU cannot carry LDAC audio.")?
@@ -263,7 +292,7 @@ impl Session<'_> {
             let (sender, receiver) = mpsc::sync_channel(10);
             let limit = &radio_limit;
             let worker = scope.spawn(move || {
-                live_audio::produce(quality, payload_limit, bitrate_file, limit, sender)
+                live_audio::produce((quality, sbc), payload_limit, bitrate_file, limit, sender)
             });
             let (request, requests) = mpsc::sync_channel(1);
             let (submission, submissions) = mpsc::channel();
@@ -284,13 +313,13 @@ impl Session<'_> {
                 limit,
                 request,
                 submissions,
+                report_signal: bitrate_file.is_some(),
             };
             let result = (|| {
                 let packets = live_audio::EncodedQueue::prime(receiver)?;
                 self.start_stream(source, control, media)?;
-                let kbps = quality.frame_bytes() * 3;
-                println!("Streaming 48 kHz Windows audio at {kbps} kbps. Press Ctrl+C to stop.");
-                self.transmit_loopback(control, media, mtu, stop, packets, &radio)
+                println!("Streaming 48 kHz Windows audio. Press Ctrl+C to stop.");
+                self.transmit_loopback(control, media, (mtu, sbc), stop, packets, &radio)
             })();
             drop(radio);
             let radio_result = radio_worker
@@ -307,7 +336,7 @@ impl Session<'_> {
         &mut self,
         control: &mut Channel,
         media: &mut Channel,
-        mtu: u16,
+        (mtu, sbc): (u16, Option<SbcConfig>),
         (limit, stop_file): (Option<Duration>, Option<&std::path::Path>),
         mut packets: live_audio::EncodedQueue,
         radio: &RadioControl<'_>,
@@ -325,8 +354,10 @@ impl Session<'_> {
         let mut resyncs = 0;
         let mut max_usb = Duration::ZERO;
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
-        let maximum_kbps =
-            highest_quality(payload_limit).map_or(0, |quality| quality.frame_bytes() * 3);
+        let maximum_kbps = sbc.map_or_else(
+            || highest_quality(payload_limit).map_or(0, |quality| quality.frame_bytes() * 3),
+            |sbc| sbc.frame_bytes() * 3,
+        );
         let mut monitor = LinkMonitor::default();
         let mut next_radio_check = started;
         let result = (|| {
@@ -347,9 +378,16 @@ impl Session<'_> {
                     resyncs += 1;
                 }
                 std::thread::sleep((origin + offset).saturating_duration_since(now));
-                let payload = rtp
-                    .ldac_transport_packet(&batch.bytes, Rate::Hz48000, Channels::Stereo, mtu)
-                    .map_err(description("Packetize Windows audio"))?;
+                let payload = match sbc {
+                    Some(codec) => rtp.sbc_transport_packet(&batch.bytes, codec.frame_bytes(), mtu),
+                    None => rtp.ldac_transport_packet(
+                        &batch.bytes,
+                        Rate::Hz48000,
+                        Channels::Stereo,
+                        mtu,
+                    ),
+                }
+                .map_err(description("Packetize Windows audio"))?;
 
                 let usb_at = Instant::now();
                 if sent % 4 == 0 {
@@ -385,15 +423,17 @@ impl Session<'_> {
                     measured_bytes = 0;
                 }
                 if settings_changed || measured {
-                    let preset = batch.quality.frame_bytes() * 3;
+                    let codec = sbc.map_or("LDAC", SbcConfig::name);
+                    let preset =
+                        sbc.map_or(batch.quality.frame_bytes() * 3, |sbc| sbc.frame_bytes() * 3);
                     let depth = batch.depth.map_or(0, audio_io::PcmDepth::bits);
                     if let Some(kbps) = measured_kbps {
                         println!(
-                            "OPENLDAC_STREAM LDAC 48000 Stereo {preset} {maximum_kbps} {depth} {kbps}"
+                            "OPENLDAC_STREAM {codec} 48000 Stereo {preset} {maximum_kbps} {depth} {kbps}"
                         );
                     } else {
                         println!(
-                            "OPENLDAC_STREAM LDAC 48000 Stereo {preset} {maximum_kbps} {depth}"
+                            "OPENLDAC_STREAM {codec} 48000 Stereo {preset} {maximum_kbps} {depth}"
                         );
                     }
                 }
@@ -404,7 +444,7 @@ impl Session<'_> {
             Ok::<_, String>(())
         })();
         println!(
-            "Sent {sent} LDAC media packets with {resyncs} clock resyncs. Longest USB step: {:.1} ms.",
+            "Sent {sent} media packets with {resyncs} clock resyncs. Longest USB step: {:.1} ms.",
             max_usb.as_secs_f64() * 1000.0
         );
         result
@@ -429,6 +469,7 @@ struct RadioControl<'a> {
     limit: &'a AtomicU32,
     request: mpsc::SyncSender<()>,
     submissions: mpsc::Receiver<Result<(), String>>,
+    report_signal: bool,
 }
 
 #[derive(Default)]
@@ -436,6 +477,7 @@ struct LinkMonitor {
     policy: AdaptiveBitrate,
     pending: Option<Instant>,
     rssi_unavailable: bool,
+    last_signal: Option<i8>,
 }
 
 impl LinkMonitor {
@@ -451,6 +493,9 @@ impl LinkMonitor {
         if signal.is_some() {
             self.pending = None;
         }
+        if let Some(Ok(rssi)) = signal {
+            self.last_signal = Some(rssi);
+        }
         if matches!(signal, Some(Err(_)))
             || matches!(radio.submissions.try_recv(), Ok(Err(_)))
             || self
@@ -458,11 +503,14 @@ impl LinkMonitor {
                 .is_some_and(|sent| now.duration_since(sent) >= Duration::from_secs(3))
         {
             self.rssi_unavailable = true;
+            self.last_signal = None;
         }
         if !enabled {
             self.policy = AdaptiveBitrate::default();
             radio.limit.store(990, Ordering::Relaxed);
-            return;
+            if !radio.report_signal {
+                return;
+            }
         }
         if !self.rssi_unavailable && self.pending.is_none() {
             if radio.request.try_send(()).is_ok() {
@@ -472,13 +520,17 @@ impl LinkMonitor {
             }
         }
         let weak = stalled || matches!(signal, Some(Ok(rssi)) if rssi < 0);
-        if weak || signal.is_some() || self.rssi_unavailable {
+        if enabled && (weak || signal.is_some() || self.rssi_unavailable) {
             radio
                 .limit
                 .store(self.policy.observe(weak), Ordering::Relaxed);
         }
-        let state = if weak {
+        let state = if stalled {
+            "congested"
+        } else if self.last_signal.is_some_and(|rssi| rssi < 0) {
             "weak"
+        } else if self.last_signal.is_some() {
+            "good"
         } else if self.rssi_unavailable {
             "congestion-only"
         } else {

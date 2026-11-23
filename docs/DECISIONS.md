@@ -12,4 +12,4 @@ Winsock is useful as a feasibility check. Its documented Bluetooth protocol is R
 
 ## Keep the implementation original
 
-Use Bluetooth SIG and Microsoft documentation for contracts. Consult BlueCaster as a transport and hardware precedent. Use AOSP LDAC and an independent decoder to generate and validate lab fixtures. Keep oracle implementations outside the shipped product. Decide any temporary encoder integration separately before adopting it.
+Use Bluetooth SIG and Microsoft documentation for contracts. Use AOSP LDAC and an independent decoder to generate and validate lab fixtures. Keep oracle implementations outside the shipped product. Decide any temporary encoder integration separately before adopting it.

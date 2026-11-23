@@ -27,7 +27,7 @@ internal sealed class Choice {
 internal static class OpenLdac {
     internal static readonly string Data = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenLDAC");
-    internal static readonly string Bundle = AppDomain.CurrentDomain.BaseDirectory;
+    internal static readonly string Bundle = Path.GetDirectoryName(typeof(OpenLdac).Assembly.Location);
 
     [STAThread]
     private static int Main(string[] args) {
@@ -68,18 +68,20 @@ internal static class OpenLdac {
 
 internal sealed class Dashboard {
     private readonly Window window;
-    private readonly ComboBox adapter, headphones;
+    private readonly ComboBox adapter, headphones, codecPicker;
     private readonly RadioButton compact, standard, high, depth16, depth24, depth32;
-    private readonly CheckBox autoBitrate;
+    private readonly CheckBox autoBitrate, autoConnect;
     private readonly Button play, pair, install, restore, refresh, reconnect;
     private readonly Expander driverOptions;
     private readonly DispatcherTimer timer;
     private readonly string preferences = Path.Combine(OpenLdac.Data, "headset.txt");
     private readonly string journal = Path.Combine(OpenLdac.Data, "adapter.json");
+    private readonly string autoPreference = Path.Combine(OpenLdac.Data, "auto-connect.txt");
     private Process worker;
     private string session, action, activeHeadset, log;
     private string pcmFormat;
     private string livePreset;
+    private string liveCodec = "LDAC";
     private string linkState;
     private string audioSettingsError;
     private int liveDepth;
@@ -87,11 +89,24 @@ internal sealed class Dashboard {
     private bool recoveryWasAvailable;
     private int maxBitrate = 990;
     private string recoveryAdapter;
+    private string automaticPair, watchedPeer;
+    private DateTime nextDeviceCheck, nextBatteryCheck;
+    private int? reportedBattery;
+    private int disconnectedSamples;
+    private bool watching, autoAttempted, closed, windowsConnected;
 
     internal Dashboard(Window window) {
         this.window = window;
         adapter = View<ComboBox>("Adapter");
         headphones = View<ComboBox>("Headphones");
+        codecPicker = View<ComboBox>("CodecPicker");
+        var codecs = new List<Choice> { new Choice("ldac", "LDAC") };
+        if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-sbc.dll"))) {
+            codecs.Add(new Choice("sbc", "SBC"));
+            codecs.Add(new Choice("sbc-xq", "SBC XQ"));
+        }
+        codecPicker.ItemsSource = codecs;
+        codecPicker.SelectedIndex = 0;
         compact = View<RadioButton>("Quality330");
         standard = View<RadioButton>("Quality660");
         high = View<RadioButton>("Quality990");
@@ -99,6 +114,10 @@ internal sealed class Dashboard {
         depth24 = View<RadioButton>("Depth24");
         depth32 = View<RadioButton>("Depth32");
         autoBitrate = View<CheckBox>("AutoBitrate");
+        autoConnect = View<CheckBox>("AutoConnect");
+        try { if (File.Exists(autoPreference)) automaticPair = File.ReadAllText(autoPreference).Trim(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         play = View<Button>("Play");
         pair = View<Button>("Pair");
         install = View<Button>("Install");
@@ -119,6 +138,7 @@ internal sealed class Dashboard {
         window.Loaded += async delegate { await Discover(); timer.Start(); };
         window.Closing += OnClosing;
         refresh.Click += async delegate { await Discover(); };
+        autoConnect.Click += delegate { SaveAutoConnect(); };
         install.Click += delegate { Begin("prepare"); };
         restore.Click += delegate { Begin("restore"); };
         play.Click += delegate { if (worker == null) Begin("play"); else Stop(); };
@@ -129,6 +149,7 @@ internal sealed class Dashboard {
             Stop();
         };
         View<Button>("Defaults").Click += delegate {
+            if (worker == null) codecPicker.SelectedIndex = 0;
             if (high.IsEnabled) high.IsChecked = true;
             else if (standard.IsEnabled) standard.IsChecked = true;
             else compact.IsChecked = true;
@@ -136,8 +157,12 @@ internal sealed class Dashboard {
             autoBitrate.IsChecked = false;
         };
         View<Button>("Logs").Click += delegate { ShowLog(); };
+        codecPicker.SelectionChanged += delegate { AudioSettingsChanged(); UpdateButtons(); };
         adapter.SelectionChanged += delegate { UpdateButtons(); };
-        headphones.SelectionChanged += delegate { UpdateButtons(); };
+        headphones.SelectionChanged += delegate {
+            SetWatchedPeer();
+            UpdateButtons();
+        };
         UpdateButtons();
     }
 
@@ -183,6 +208,13 @@ internal sealed class Dashboard {
 
     private T View<T>(string name) where T : class { return (T)window.FindName(name); }
     private void Text(string control, string value) { View<TextBlock>(control).Text = value; }
+
+    private void UpdateBadge(string control, string value) {
+        var label = View<TextBlock>(control);
+        if (label.Text == value) return;
+        label.Text = value;
+        if (label.IsLoaded) Animate(label, UIElement.OpacityProperty, Math.Min(label.Opacity, .72), 1, 140);
+    }
     private int Bitrate {
         get {
             if (compact.IsChecked == true) return 330;
@@ -197,6 +229,77 @@ internal sealed class Dashboard {
         }
     }
 
+    private string SelectedCodec { get { return ((Choice)codecPicker.SelectedItem).Id; } }
+
+    private string SelectedPair {
+        get {
+            var radio = adapter.SelectedItem as Choice;
+            var peer = headphones.SelectedItem as Choice;
+            return radio == null || peer == null ? null : radio.Id + "\n" + peer.Id;
+        }
+    }
+
+    private void SaveAutoConnect() {
+        try {
+            if (autoConnect.IsChecked == true) {
+                Directory.CreateDirectory(OpenLdac.Data);
+                File.WriteAllText(autoPreference, SelectedPair);
+                automaticPair = SelectedPair;
+                autoAttempted = false;
+                nextDeviceCheck = DateTime.MinValue;
+            } else {
+                File.Delete(autoPreference);
+                automaticPair = null;
+            }
+        } catch (IOException) { Text("Footer", "Could not save the automatic connection setting."); }
+        catch (UnauthorizedAccessException) { Text("Footer", "Windows blocked the automatic connection setting."); }
+        UpdateButtons();
+    }
+
+    private void SetWatchedPeer() {
+        var peer = headphones.SelectedItem as Choice;
+        string id = peer == null ? null : peer.Id;
+        if (id == watchedPeer) return;
+        watchedPeer = id;
+        reportedBattery = null;
+        windowsConnected = false;
+        autoAttempted = false;
+        disconnectedSamples = 0;
+        nextDeviceCheck = nextBatteryCheck = DateTime.MinValue;
+        UpdateBadge("BatteryStatus", "Battery —");
+    }
+
+    private async void WatchWindowsConnection() {
+        var now = DateTime.UtcNow;
+        if (watching || scanning || watchedPeer == null || now < nextDeviceCheck) return;
+        watching = true;
+        nextDeviceCheck = now.AddSeconds(2);
+        string id = watchedPeer;
+        bool readBattery = now >= nextBatteryCheck;
+        try {
+            var status = await Task.Run(() => Devices.Status(id, readBattery));
+            if (closed || watchedPeer != id || worker != null) return;
+            if (windowsConnected && !status.Connected) Text("Status", "Disconnected");
+            if (!windowsConnected && status.Connected) Text("Status", "Connected in Windows");
+            windowsConnected = status.Connected;
+            if (status.Battery.HasValue) reportedBattery = status.Battery;
+            if (readBattery && status.Connected) nextBatteryCheck = now.AddSeconds(20);
+            UpdateBadge("BatteryStatus", status.Connected && reportedBattery.HasValue ? "Battery " + reportedBattery + "%" : "Battery —");
+            if (!status.Connected) {
+                disconnectedSamples = Math.Min(disconnectedSamples + 1, 2);
+                if (disconnectedSamples == 2) { autoAttempted = false; reportedBattery = null; }
+                return;
+            }
+            disconnectedSamples = 0;
+            if (automaticPair == null || SelectedPair != automaticPair || autoAttempted || File.Exists(journal)) return;
+            autoAttempted = true;
+            if (Devices.HasOpenLdacBond(OpenLdac.Data, id)) Begin("play");
+            else Present("Pair once in OpenLDAC", "Use Pair and play to set up automatic playback for these headphones.");
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        finally { watching = false; }
+    }
+
     private async Task Discover() {
         if (worker != null || scanning) return;
         scanning = true;
@@ -206,6 +309,10 @@ internal sealed class Dashboard {
             string peer = (headphones.SelectedItem as Choice ?? new Choice("", "")).Id;
             var adapters = await Task.Run(() => Devices.Adapters());
             var peers = await Task.Run(() => Devices.Headphones(OpenLdac.Data));
+            if (peer.Length == 0 && automaticPair != null) {
+                var savedPair = automaticPair.Split('\n');
+                if (savedPair.Length == 2) peer = savedPair[1];
+            }
             if (peer.Length == 0 && File.Exists(preferences)) peer = File.ReadAllText(preferences).Trim();
             recoveryAdapter = RecoveryAdapter();
             if (recoveryAdapter != null) {
@@ -213,12 +320,13 @@ internal sealed class Dashboard {
             }
             adapter.ItemsSource = adapters;
             headphones.ItemsSource = peers;
-            adapter.SelectedItem = adapters.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, device)) ?? adapters.FirstOrDefault();
+            var rememberedAdapter = automaticPair == null ? null : automaticPair.Split('\n')[0];
+            adapter.SelectedItem = adapters.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, device))
+                ?? adapters.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, rememberedAdapter)) ?? adapters.FirstOrDefault();
             headphones.SelectedItem = peers.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, peer))
-                ?? peers.FirstOrDefault(item => item.Name.IndexOf("WH-1000XM5", StringComparison.OrdinalIgnoreCase) >= 0)
                 ?? peers.FirstOrDefault();
-            if (adapters.Count == 0 && recoveryAdapter != null) Present("Restore pending", "Reconnect the UGREEN adapter to its original USB port and refresh devices.");
-            else if (adapters.Count == 0) Present("Adapter unavailable", "Plug in a compatible UGREEN Barrot USB adapter.");
+            if (adapters.Count == 0 && recoveryAdapter != null) Present("Restore pending", "Reconnect the adapter to its original USB port and refresh devices.");
+            else if (adapters.Count == 0) Present("Adapter unavailable", "Plug in a compatible USB Bluetooth adapter.");
             else if (peers.Count == 0) Present("Choose headphones", "Pair your headphones in Windows Bluetooth settings, then refresh devices.");
             else if (File.Exists(journal)) Present("Driver installed", "WinUSB is ready. Start playback or restore normal Windows Bluetooth.");
             else Present("Ready to connect", "Turn on your headphones, then start playback.");
@@ -245,6 +353,7 @@ internal sealed class Dashboard {
                 "Put your headphones in Bluetooth pairing mode. OpenLDAC will create its own pairing, which can replace the headset’s Windows pairing. Continue?",
                 "Pair headphones", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
+        if (nextAction == "play" || nextAction == "pair") autoAttempted = true;
         try {
             var id = Guid.NewGuid().ToString("N");
             session = Path.Combine(OpenLdac.Data, "sessions", id);
@@ -261,6 +370,7 @@ internal sealed class Dashboard {
             var arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File " + Quote(script)
                 + " -Action " + nextAction + " -Instance " + Quote(radio.Id) + " -Session " + id
                 + " -Owner " + Process.GetCurrentProcess().Id + " -Bitrate " + Bitrate
+                + " -Codec " + SelectedCodec
                 + " -OwnerSid " + WindowsIdentity.GetCurrent().User.Value;
             if (peer != null) arguments += " -Address " + peer.Id;
             worker = Process.Start(new ProcessStartInfo {
@@ -281,7 +391,7 @@ internal sealed class Dashboard {
     private static string Quote(string value) { return "\"" + value + "\""; }
 
     private void Tick() {
-        if (worker == null) return;
+        if (worker == null) { WatchWindowsConnection(); return; }
         var state = ReadStatus();
         if (worker.HasExited) {
             int exit = worker.ExitCode;
@@ -289,6 +399,8 @@ internal sealed class Dashboard {
             worker = null;
             active = false;
             stopping = false;
+            nextDeviceCheck = DateTime.UtcNow.AddSeconds(8);
+            nextBatteryCheck = DateTime.MinValue;
             bool restored = state.Length > 0 && state[0] == "stopped" && exit == 0;
             bool restart = restartPending && restored && !closePending;
             restartPending = false;
@@ -321,16 +433,17 @@ internal sealed class Dashboard {
             }
         }
         for (int i = lines.Length - 1; i >= 0; i--) {
-            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM LDAC 48000 Stereo (330|660|990) (330|660|990) (0|16|24|32)(?: ([0-9]{1,4}))?$");
+            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
-            maxBitrate = int.Parse(stream.Groups[2].Value);
-            if (Bitrate > maxBitrate) {
+            liveCodec = stream.Groups[1].Value.Replace('-', ' ');
+            maxBitrate = int.Parse(stream.Groups[3].Value);
+            if (liveCodec == "LDAC" && Bitrate > maxBitrate) {
                 if (maxBitrate == 660) standard.IsChecked = true;
                 else compact.IsChecked = true;
             }
-            var value = stream.Groups[4].Success ? stream.Groups[4].Value : "—";
-            Present("Streaming", "Sending the Windows default audio output to your headphones.", stream.Groups[1].Value, value,
-                int.Parse(stream.Groups[3].Value));
+            var value = stream.Groups[5].Success ? stream.Groups[5].Value : "—";
+            Present("Streaming", "Sending the Windows default audio output to your headphones.", stream.Groups[2].Value, value,
+                int.Parse(stream.Groups[4].Value));
             UpdateButtons();
             return;
         }
@@ -379,6 +492,7 @@ internal sealed class Dashboard {
 
     private void OnClosing(object sender, CancelEventArgs args) {
         if (worker == null) {
+            closed = true;
             timer.Stop();
             return;
         }
@@ -406,7 +520,7 @@ internal sealed class Dashboard {
             catch (IOException) { audioSettingsError = "Could not change audio settings. Try another preset."; }
             catch (UnauthorizedAccessException) { audioSettingsError = "Windows blocked the audio settings change."; }
         } else if (!active) {
-            Text("Rate", Bitrate.ToString());
+            Text("Rate", SelectedCodec == "ldac" ? Bitrate.ToString() : "—");
         }
         ShowAudioSettingsHint();
     }
@@ -419,12 +533,15 @@ internal sealed class Dashboard {
         Text("Explanation", message);
         var peer = headphones.SelectedItem as Choice;
         Text("Destination", (worker != null ? activeHeadset : peer == null ? null : peer.Name) ?? "Bluetooth audio");
-        Text("Rate", active ? measured : Bitrate.ToString());
-        Text("Format", active ? "Live bitrate / " + configured + " kbps mode" : "Target bitrate");
-        Text("Codec", active ? "LDAC" : "—");
+        Text("Rate", active ? measured : SelectedCodec == "ldac" ? Bitrate.ToString() : "—");
+        Text("Format", active ? "Live bitrate / " + configured + " kbps mode" : SelectedCodec == "ldac" ? "Target bitrate" : "Bitrate set on connection");
+        Text("Codec", active ? liveCodec : "—");
         Text("SampleRate", active ? "48 kHz" : "—");
         Text("Channels", active ? "Stereo" : "—");
         Text("ActivePcmDepth", active && liveDepth != 0 ? liveDepth + "-bit" : "—");
+        UpdateBadge("SignalStatus", !active ? "Signal —" : linkState == "good" ? "Good signal"
+            : linkState == "weak" ? "Weak signal" : linkState == "congested" ? "Link congested" : "Signal unavailable");
+        if (active) UpdateBadge("BatteryStatus", reportedBattery.HasValue ? "Last battery " + reportedBattery + "%" : "Battery —");
         Text("Footer", active && pcmFormat != null ? "Windows default audio / " + pcmFormat : "Windows default audio");
         ShowAudioSettingsHint();
         View<System.Windows.Shapes.Ellipse>("Activity").Fill = new SolidColorBrush(active
@@ -432,6 +549,11 @@ internal sealed class Dashboard {
     }
 
     private void ShowAudioSettingsHint() {
+        if (SelectedCodec != "ldac") {
+            Text("SetupHint", SelectedCodec == "sbc-xq" ? "16-bit PCM. Headphones must accept the higher SBC bitpool."
+                : "16-bit PCM. Bitrate is negotiated when playback starts.");
+            return;
+        }
         string hint = "PCM bit depth applies before LDAC encoding.";
         bool adaptive = autoBitrate.IsChecked == true;
         bool ratePending = active && (adaptive ? int.Parse(livePreset) > Bitrate : livePreset != Bitrate.ToString());
@@ -459,13 +581,15 @@ internal sealed class Dashboard {
         adapter.IsEnabled = !busy && !scanning && !prepared;
         headphones.IsEnabled = !busy && !scanning;
         refresh.IsEnabled = !busy && !scanning;
+        codecPicker.IsEnabled = !busy && !scanning;
+        View<StackPanel>("LdacSettings").Visibility = SelectedCodec == "ldac" ? Visibility.Visible : Visibility.Collapsed;
         install.IsEnabled = !busy && !scanning && selected && !prepared;
         restore.IsEnabled = !busy && !scanning && selected && prepared;
         pair.IsEnabled = !busy && !scanning && selected && hasPeer;
         pair.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         reconnect.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         reconnect.IsEnabled = active && !stopping;
-        play.Content = busy ? (stopping ? "Stopping…" : "_Stop playback") : "_Start playback";
+        play.Content = busy ? (stopping ? "Disconnecting…" : "_Disconnect") : "_Start playback";
         play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && selected && hasPeer);
         bool canSetBitrate = !busy || (!stopping && (action == "play" || action == "pair"));
         compact.IsEnabled = canSetBitrate;
@@ -473,7 +597,9 @@ internal sealed class Dashboard {
         high.IsEnabled = canSetBitrate && (!active || maxBitrate >= 990);
         depth16.IsEnabled = depth24.IsEnabled = depth32.IsEnabled = canSetBitrate;
         autoBitrate.IsEnabled = canSetBitrate;
-        View<Button>("Defaults").IsEnabled = canSetBitrate;
+        autoConnect.IsEnabled = !busy && !scanning && selected && hasPeer;
+        autoConnect.IsChecked = automaticPair != null && SelectedPair == automaticPair;
+        View<Button>("Defaults").IsEnabled = canSetBitrate && (!busy || SelectedCodec == "ldac");
     }
 
     private void ShowDriverAction(bool prepared, bool busy) {
@@ -504,12 +630,14 @@ internal sealed class Dashboard {
         adapter.SelectedIndex = headphones.SelectedIndex = 0;
         if (mode == "--snapshot-stream") {
             pcmFormat = "32-bit float";
+            reportedBattery = 82;
+            linkState = "good";
             autoBitrate.IsChecked = true;
             Present("Streaming", "Sending the Windows default audio output to your headphones.", "660", "659", 24);
-            play.Content = "_Stop playback";
+            play.Content = "_Disconnect";
             pair.Visibility = Visibility.Collapsed;
             restore.IsEnabled = install.IsEnabled = refresh.IsEnabled = false;
-            adapter.IsEnabled = headphones.IsEnabled = false;
+            adapter.IsEnabled = headphones.IsEnabled = codecPicker.IsEnabled = autoConnect.IsEnabled = false;
             reconnect.Visibility = Visibility.Visible;
             reconnect.IsEnabled = true;
         } else {
@@ -533,7 +661,7 @@ internal sealed class Dashboard {
     }
 }
 
-internal static class Devices {
+internal static partial class Devices {
     internal static List<Choice> Adapters() {
         var result = new List<Choice>();
         using (var search = new ManagementObjectSearcher("SELECT Name, PNPDeviceID, Present FROM Win32_PnPEntity WHERE Present = TRUE"))
@@ -541,8 +669,10 @@ internal static class Devices {
             foreach (ManagementObject device in devices) {
                 using (device) {
                     var id = device["PNPDeviceID"] as string;
-                    if (id != null && Regex.IsMatch(id, @"^USB\\VID_33FA&PID_001[02]\\", RegexOptions.IgnoreCase))
-                        result.Add(new Choice(id, device["Name"] as string ?? "UGREEN Bluetooth"));
+                    if (id == null || !Regex.IsMatch(id, @"^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\", RegexOptions.IgnoreCase)) continue;
+                    var name = device["Name"] as string ?? "USB Bluetooth adapter";
+                    if (id.StartsWith(@"USB\VID_0A12", StringComparison.OrdinalIgnoreCase)) name += " (experimental)";
+                    result.Add(new Choice(id, name));
                 }
             }
         }
@@ -558,7 +688,7 @@ internal static class Devices {
             try {
                 do {
                     var id = info.Address.ToString("X12");
-                    if ((info.Class & 0x1F00) == 0x0400 || (info.Name ?? "").IndexOf("WH-1000XM", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if ((info.Class & 0x1F00) == 0x0400 || (info.Class & 0x200000) != 0)
                         choices[id] = new Choice(id, string.IsNullOrEmpty(info.Name) ? "Bluetooth audio device" : info.Name);
                 } while (BluetoothFindNextDevice(handle, ref info));
             } finally { BluetoothFindDeviceClose(handle); }
@@ -574,6 +704,11 @@ internal static class Devices {
             }
         }
         return choices.Values.OrderBy(choice => choice.Name).ToList();
+    }
+
+    internal static bool HasOpenLdacBond(string root, string address) {
+        var bonds = Path.Combine(root, "bonds");
+        return Directory.Exists(bonds) && Directory.EnumerateFiles(bonds, "*-" + address + ".key").Any();
     }
 
     [StructLayout(LayoutKind.Sequential)]

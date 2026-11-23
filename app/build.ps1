@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param()
+param([string] $OutputDirectory = 'target/OpenLDAC')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$bundle = Join-Path $root 'target/OpenLDAC'
+$bundle = if ([IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory } else { Join-Path $root $OutputDirectory }
 New-Item -ItemType Directory -Path $bundle -Force | Out-Null
 
 $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
@@ -21,6 +21,16 @@ try {
     if ($LASTEXITCODE) { throw 'The OpenLDAC engine build failed.' }
 } finally { Pop-Location }
 
+$zig = if ($env:OPENLDAC_ZIG) { $env:OPENLDAC_ZIG } else { (Get-Command zig.exe -ErrorAction SilentlyContinue).Source }
+if ($zig) {
+    $sbc = Join-Path $root 'vendor/sbc'
+    & $zig cc -target x86_64-windows-gnu -shared -O2 "-I$sbc" "$sbc/openldac.c" "$sbc/sbc.c" "$sbc/bits.c" -o "$bundle/openldac-sbc.dll"
+    if ($LASTEXITCODE) { throw 'The SBC encoder build failed.' }
+    Copy-Item -LiteralPath "$sbc/LICENSE" -Destination "$bundle/LICENSE-sbc.txt"
+} else {
+    Write-Warning 'Install Zig to build the optional SBC encoder.'
+}
+
 $framework = Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
 $references = @('System.Xaml.dll', 'System.Management.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
@@ -28,8 +38,9 @@ $references += @('WindowsBase.dll', 'PresentationCore.dll', 'PresentationFramewo
 $output = Join-Path $bundle 'OpenLDAC.exe'
 $xaml = Join-Path $PSScriptRoot 'Main.xaml'
 $source = Join-Path $PSScriptRoot 'OpenLdac.cs'
+$bluetooth = Join-Path $PSScriptRoot 'WindowsBluetooth.cs'
 $icon = Join-Path $PSScriptRoot 'OpenLDAC.ico'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/win32icon:$icon" $source
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/win32icon:$icon" $source $bluetooth
 if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
 Copy-Item -LiteralPath "$root/target/release/examples/probe-winusb.exe" -Destination "$bundle/openldac-engine.exe"
 Copy-Item -LiteralPath "$PSScriptRoot/Session.ps1", "$PSScriptRoot/BarrotBinding.cs" -Destination $bundle
