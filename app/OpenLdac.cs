@@ -467,7 +467,7 @@ internal sealed class Dashboard {
             finally { scanning = false; UpdateButtons(); }
             if (closed) return;
             if (connected) {
-                Present("Connected in Windows", "Disconnect these headphones in Windows Bluetooth settings, then retry OpenLDAC playback.");
+                Present("Connected in Windows", "Disconnect these headphones in Windows or turn them off, then start OpenLDAC playback.");
                 return;
             }
         }
@@ -479,7 +479,7 @@ internal sealed class Dashboard {
             return;
         }
         if (nextAction == "pair" && MessageBox.Show(window,
-                "Put your headphones in Bluetooth pairing mode. OpenLDAC will create its own pairing, which can replace the headset’s Windows pairing. Continue?",
+                "Put your headphones in Bluetooth pairing mode. A successful pairing replaces any saved OpenLDAC key and may require you to pair again in Windows. Continue?",
                 "Pair headphones", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         if (nextAction == "play" || nextAction == "pair") autoAttempted = true;
@@ -603,8 +603,10 @@ internal sealed class Dashboard {
             UpdateButtons();
             return;
         }
-        if (state.Length > 0 && state[0] == "reconnecting") {
-            Present("Reconnecting", "Waiting for your headphones to come back in range.");
+        if (state.Length > 0 && state[0] == "waiting") {
+            pcmFormat = null;
+            linkState = null;
+            Present("Waiting for headphones", state[1]);
             UpdateButtons();
         } else if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Turn on the headphones if they are off. OpenLDAC will connect directly.");
     }
@@ -614,6 +616,9 @@ internal sealed class Dashboard {
             return "These headphones already have an OpenLDAC pairing. Choose Start playback.";
         if (message.StartsWith("Playback needs an OpenLDAC bond", StringComparison.Ordinal))
             return "Put the headphones in pairing mode and choose Pair and play.";
+        if (message.StartsWith("Classic Bluetooth pairing: Controller(5)", StringComparison.Ordinal)
+            || message.StartsWith("Classic Bluetooth pairing: Controller(6)", StringComparison.Ordinal))
+            return "The headset rejected the saved pairing. Put it in pairing mode and choose Pair and play.";
         return message;
     }
 
@@ -764,7 +769,7 @@ internal sealed class Dashboard {
         pair.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         reconnect.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         reconnect.IsEnabled = active && !stopping;
-        play.Content = native ? "Windows _sound" : busy ? (stopping ? "Disconnecting…" : "_Disconnect") : "_Start playback";
+        play.Content = native ? "Windows _sound" : busy ? (stopping ? "Disconnecting…" : active ? "_Disconnect" : "_Stop") : "_Start playback";
         play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && (native || (selected && hasPeer && !prepared)));
         bool canSetBitrate = !busy || (!stopping && (action == "play" || action == "pair"));
         compact.IsEnabled = canSetBitrate;

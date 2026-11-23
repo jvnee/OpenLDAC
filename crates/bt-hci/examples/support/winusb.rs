@@ -338,7 +338,7 @@ impl Interface {
     ) -> Result<(), String> {
         if matches!(
             &operation,
-            LinkOperation::Pair(_, _) | LinkOperation::Discover(_, Some(_))
+            LinkOperation::Pair { .. } | LinkOperation::Discover(_, Some(_))
         ) {
             for mut packet in setup_commands() {
                 self.private_command(
@@ -358,7 +358,11 @@ impl Interface {
         };
         self.send_command(&mut command)?;
         let handle = match self.wait_for_event(pipe, events, "Create BR/EDR ACL link", |event| {
-            open.response(event)
+            let result = open.response(event);
+            if matches!(result, Err(EventError::Status(0x04 | 0x08 | 0x10 | 0x22))) {
+                println!("OPENLDAC_HEADSET_UNAVAILABLE");
+            }
+            result
         }) {
             Ok(handle) => handle,
             Err(error) => {
@@ -371,15 +375,20 @@ impl Interface {
             let (limits, saved_key, new_bond) = match operation {
                 LinkOperation::Check => return Ok(()),
                 LinkOperation::Discover(limits, key) => (limits, key, None),
-                LinkOperation::Pair(store, limits) => (limits, None, Some(store)),
+                LinkOperation::Pair {
+                    store,
+                    limits,
+                    replace_existing,
+                } => (limits, None, Some((store, replace_existing))),
             };
             let mut session = acl_transport::Session::new(self, pipe, events, handle, limits)?;
             let result = (|| {
-                if let Some(store) = new_bond {
+                if let Some((store, replace_existing)) = new_bond {
                     let key = session
                         .authenticate(address, None)?
                         .ok_or("No new Bluetooth link key was reported")?;
-                    store.save(&key)?;
+                    store.save(&key, replace_existing)?;
+                    println!("OPENLDAC_BOND_SAVED");
                     println!("Paired and saved the OpenLDAC bond using Windows DPAPI.");
                 } else if let Some(key) = saved_key {
                     session.authenticate(address, Some(key))?;
@@ -493,13 +502,21 @@ pub enum HeadsetCheck {
     Name(RemoteNameRequest),
     Link(Address),
     Avdtp(Address),
-    Pair(Address, bool),
+    Pair {
+        address: Address,
+        approved: bool,
+        replace_existing: bool,
+    },
 }
 
 enum LinkOperation {
     Check,
     Discover(BufferSize, Option<LinkKey>),
-    Pair(BondStore, BufferSize),
+    Pair {
+        store: BondStore,
+        limits: BufferSize,
+        replace_existing: bool,
+    },
 }
 
 fn confirm_new_pairing() -> Result<(), String> {
@@ -620,10 +637,14 @@ pub fn probe(
                 playback,
             )
         }
-        HeadsetCheck::Pair(address, approved) => {
+        HeadsetCheck::Pair {
+            address,
+            approved,
+            replace_existing,
+        } => {
             let limits = acl_limits.ok_or("Controller ACL buffer limits unavailable.")?;
             let store = usb.bond_store(&pipe, &mut events, address)?;
-            if store.load()?.is_some() {
+            if !replace_existing && store.load()?.is_some() {
                 return Err("Already paired with OpenLDAC. Use --avdtp to authenticate with the saved bond.".into());
             }
             if !approved {
@@ -634,7 +655,11 @@ pub fn probe(
                 &pipe,
                 &mut events,
                 address,
-                LinkOperation::Pair(store, limits),
+                LinkOperation::Pair {
+                    store,
+                    limits,
+                    replace_existing,
+                },
                 playback,
             )
         }

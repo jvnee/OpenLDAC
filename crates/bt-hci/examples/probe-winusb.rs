@@ -35,6 +35,7 @@ fn run() -> Result<(), String> {
     }
     let flag = args.next();
     let mut approved = false;
+    let mut replace_existing = false;
     let mut fixture = None;
     let mut quality = None;
     let mut limit = None;
@@ -55,6 +56,8 @@ fn run() -> Result<(), String> {
                 while let Some(option) = args.next() {
                     if option == "--yes" && operation == "--pair" && !approved {
                         approved = true;
+                    } else if option == "--replace-bond" && operation == "--pair" && !replace_existing {
+                        replace_existing = true;
                     } else if option == "--clip" && fixture.is_none() && quality.is_none() {
                         fixture = Some(args.next().ok_or("Provide an LDAC file after --clip.")?);
                     } else if option == "--loopback" && fixture.is_none() && quality.is_none() {
@@ -82,12 +85,12 @@ fn run() -> Result<(), String> {
                             _ => return Err("Use --codec auto, ldac, sbc, sbc-xq, aptx, or aptx-hd.".into()),
                         });
                     } else {
-                        return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <330|660|990>. Only --pair takes --yes.".into());
+                        return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <330|660|990>. Only --pair takes --yes or --replace-bond.".into());
                     }
                 }
             }
             match operation {
-                "--pair" => winusb::HeadsetCheck::Pair(address, approved),
+                "--pair" => winusb::HeadsetCheck::Pair { address, approved, replace_existing },
                 "--avdtp" => winusb::HeadsetCheck::Avdtp(address),
                 "--link" => winusb::HeadsetCheck::Link(address),
                 _ => winusb::HeadsetCheck::Name(bt_hci::inquiry::RemoteNameRequest::new(address)),

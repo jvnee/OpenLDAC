@@ -39,6 +39,10 @@ function Write-State([string]$phase, [string]$detail) {
     [IO.File]::WriteAllText($status, "$phase`n$detail")
 }
 
+function Session-Open {
+    -not (Test-Path -LiteralPath $stop) -and [bool](Get-Process -Id $Owner -ErrorAction SilentlyContinue)
+}
+
 function Property([string]$name) {
     (Get-PnpDeviceProperty -InstanceId $Instance -KeyName "DEVPKEY_Device_$name").Data
 }
@@ -224,17 +228,19 @@ try {
         if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
         $quote = { param($s) '"' + $s + '"' }
         $options = @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
-        $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes') } else { @((&$quote $path),'--avdtp',$Address) }
+        $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes','--replace-bond') } else { @((&$quote $path),'--avdtp',$Address) }
         $audioLog = Join-Path $run 'audio.log'
         $errorLog = Join-Path $run 'error.log'
-        $retries = 0
-        while (-not (Test-Path -LiteralPath $stop) -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
-            if ($retries -gt 0) { Write-State 'reconnecting' 'The headset disconnected. Waiting for it to come back…' }
-            else { Write-State 'connecting' 'Connecting to the selected headphones…' }
+        $keepWaiting = $Action -eq 'play'
+        $pairRetryUntil = $null
+        Write-State 'connecting' 'Connecting to the selected headphones…'
+        while (Session-Open) {
             $player = Start-Process -FilePath $engine -WorkingDirectory $PSScriptRoot -ArgumentList ($arguments + $options) -WindowStyle Hidden -PassThru -RedirectStandardOutput $audioLog -RedirectStandardError $errorLog
+            # Windows PowerShell can lose the exit code unless the handle is opened before waiting.
+            [void]$player.Handle
             $stopAt = $null
             while (-not $player.WaitForExit(250)) {
-                if ((Test-Path -LiteralPath $stop) -or -not (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
+                if (-not (Session-Open)) {
                     if (-not $stopAt) {
                         $seconds = if (Test-Path -LiteralPath $stop) { 35 } else { 3 }
                         $stopAt = [DateTime]::UtcNow.AddSeconds($seconds)
@@ -245,19 +251,27 @@ try {
             $engineExit = $player.ExitCode
             $player.Dispose()
             $player = $null
-            if (-not $engineExit -or $stopAt) { break }
+            if (-not $engineExit -or -not (Session-Open)) { break }
             $message = Get-Content -LiteralPath $errorLog -Tail 1
-            $streamed = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_STREAM ' -Quiet
-            $linkLost = $message -match 'Classic link disconnected|controller ACL transmit credit'
-            if ($retries -ge 3 -or ($streamed -and -not $linkLost) -or ($retries -eq 0 -and -not $streamed)) {
+            if (-not $keepWaiting -and
+                (Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_BOND_SAVED$' -Quiet)) {
+                $keepWaiting = $true
+                $arguments = @((&$quote $path),'--avdtp',$Address)
+            }
+            $headsetUnavailable = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_HEADSET_UNAVAILABLE$' -Quiet
+            $linkLost = $message -match 'Classic link disconnected \(reason 0x(?:08|13|14|15|16|22)\)|controller ACL transmit credit'
+            $pairRejected = -not $keepWaiting -and $message -match '^Classic Bluetooth pairing: Controller\([56]\)$'
+            if ($pairRejected -and -not $pairRetryUntil) { $pairRetryUntil = [DateTime]::UtcNow.AddSeconds(90) }
+            $retryPair = $pairRejected -and [DateTime]::UtcNow -lt $pairRetryUntil
+            if (-not ($headsetUnavailable -or ($keepWaiting -and $linkLost) -or $retryPair)) {
                 if ($message) { throw $message }
                 throw "The audio engine stopped with error $engineExit."
             }
-            $retries += 1
-            $arguments = @((&$quote $path),'--avdtp',$Address)
             Clear-Content -LiteralPath $audioLog
-            Write-State 'reconnecting' 'The headset disconnected. Waiting for it to come back…'
-            Start-Sleep -Milliseconds 750
+            $detail = if ($keepWaiting) { 'OpenLDAC will connect when your headphones are on and in range.' }
+                else { 'Put your headphones in pairing mode. OpenLDAC will connect when they are ready.' }
+            Write-State 'waiting' $detail
+            for ($pause = 0; $pause -lt 8 -and (Session-Open); $pause++) { Start-Sleep -Milliseconds 250 }
         }
     }
 } catch {

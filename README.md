@@ -11,11 +11,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File app/build.ps1
 & .\target\OpenLDAC\OpenLDAC.exe
 ```
 
-Keep the files in `target/OpenLDAC` together. Select an adapter and a headset. On first use, Windows approval installs the playback files under Program Files. Setup leaves the Bluetooth driver alone. Then use **Pair and play** to create an OpenLDAC pairing or **Start playback** if you already have one.
+Keep the files in `target/OpenLDAC` together. Select an adapter and a headset. On first use, Windows approval installs the playback files under Program Files. Setup leaves the Bluetooth driver alone. Use **Pair and play** to create or repair an OpenLDAC pairing. It replaces the saved key after the new pairing succeeds. Use **Start playback** if the headset is already paired with OpenLDAC.
 
 OpenLDAC captures the default Windows playback output and follows its volume and mute controls. The stream panel reports the codec, sample rate, channel mode, PCM bit depth and a three-second average of encoded audio sent to the controller. It shows controller link quality during playback. The battery icon displays the percentage Windows last reported, when available.
 
-**Prompt on Windows connection** is optional. With OpenLDAC open for the selected headset, it shows what to do when Windows connects. Disconnect the headphones in Windows Bluetooth settings before starting OpenLDAC playback. Windows asks for administrator approval when the app takes over the adapter. If a running stream loses its link, OpenLDAC can retry up to three times in that session without another driver prompt. Some headsets keep just one bond for a radio address, so Windows and OpenLDAC pairings may require separate radios.
+**Start playback** prepares the selected adapter after one Windows approval per listening session. With a saved OpenLDAC pairing, you can start with the headphones off. Leave OpenLDAC open and turn them on when you want to listen. If the link drops, the app waits and reconnects in the same session. Stop playback or close the app to return the adapter to Windows. If Windows already has the headphones connected, disconnect them in Windows or turn them off before starting. Some headsets keep just one bond for a radio address, so Windows and OpenLDAC pairings may require separate radios.
 
 LDAC runs at 48 kHz stereo. Choose 330, 660 or 990 kbps and 16-, 24- or 32-bit input precision. Both settings can change during playback. If you turn on **Auto bitrate**, the selected bitrate becomes the ceiling. OpenLDAC steps down when the signal stays weak or packets back up, then steps back up as the link clears. Windows controls the format of the source mix.
 

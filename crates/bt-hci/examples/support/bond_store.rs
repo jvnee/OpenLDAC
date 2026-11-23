@@ -11,7 +11,9 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
-use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
 
 const MAX_PROTECTED_KEY: u64 = 4096;
 
@@ -76,7 +78,7 @@ impl BondStore {
         fs::create_dir_all(folder).map_err(|error| format!("Prepare OpenLDAC bond folder: {error}"))
     }
 
-    pub(super) fn save(&self, key: &LinkKey) -> Result<(), String> {
+    pub(super) fn save(&self, key: &LinkKey, replace_existing: bool) -> Result<(), String> {
         let mut bytes = *key.as_bytes();
         let sealed = crypt(&mut bytes, &self.context, true);
         bytes.fill(0);
@@ -95,7 +97,7 @@ impl BondStore {
             .map_err(|error| format!("Create temporary OpenLDAC bond: {error}"))?;
         let result = file.write_all(sealed.bytes()).and_then(|_| file.sync_all());
         drop(file);
-        let result = result.and_then(|_| move_new(&temp, &self.path));
+        let result = result.and_then(|_| move_key(&temp, &self.path, replace_existing));
         if result.is_err() {
             let _ = fs::remove_file(&temp);
         }
@@ -103,7 +105,7 @@ impl BondStore {
     }
 }
 
-fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+fn move_key(from: &Path, to: &Path, replace_existing: bool) -> io::Result<()> {
     let wide = |path: &Path| {
         path.as_os_str()
             .encode_wide()
@@ -112,8 +114,11 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     };
     let from = wide(from);
     let to = wide(to);
-    // Windows refuses an existing destination because replacement is not enabled.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    let mut flags = MOVEFILE_WRITE_THROUGH;
+    if replace_existing {
+        flags |= MOVEFILE_REPLACE_EXISTING;
+    }
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
