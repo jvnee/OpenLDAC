@@ -28,7 +28,7 @@ Run `--pair <12-digit Bluetooth address>` from an interactive terminal to create
 
 Append `--clip <file.ldac>` to `--pair` or `--avdtp` to try a short reference tone over a secured link. The probe accepts up to 10 seconds of raw stereo LDAC frames at one sample rate. See the [reference clip instructions](docs/LDAC_BITSTREAM.md#reference-playback-clips) for generating a quiet test file.
 
-For an experimental Windows audio stream, append `--loopback 660` or `--loopback 990` to `--avdtp` after creating an OpenLDAC bond. Windows loopback uses the default multimedia output and needs a 48 kHz stereo mix. Run the executable with just `--audio-format` to check the mix without recording audio or taking over the Bluetooth adapter. Stop a live stream with Ctrl+C. Playback on the Barrot remains blocked at pairing.
+For an experimental Windows audio stream, append `--loopback 660` or `--loopback 990` to `--avdtp` after creating an OpenLDAC bond. Windows loopback uses the default multimedia output and needs a 48 kHz stereo mix. Run the executable with just `--audio-format` to check the mix without recording audio or taking over the Bluetooth adapter. Stop a live stream with Ctrl+C or use `--seconds 30` for a timed test. Both bitrates played Windows music through the UGREEN Barrot and XM5 in separate 30-second tests.
 
 The loopback probe plays a quiet 440 Hz tone with `-TestTone` and reports audio levels. For the Barrot controller probe and remaining physical tests, see the [build status](docs/STATUS.md). See [decisions](docs/DECISIONS.md), [specification notes](docs/SPEC_NOTES.md), and the [LDAC bitstream notebook](docs/LDAC_BITSTREAM.md) for engineering context.
 

@@ -6,6 +6,8 @@ pub mod loopback;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmFormat {
     Signed16,
+    Signed24,
+    Signed32,
     Float32,
 }
 
@@ -16,7 +18,8 @@ impl PcmFormat {
     pub const fn frame_bytes(self) -> usize {
         match self {
             Self::Signed16 => 4,
-            Self::Float32 => 8,
+            Self::Signed24 => 6,
+            Self::Signed32 | Self::Float32 => 8,
         }
     }
 
@@ -30,12 +33,24 @@ impl PcmFormat {
                 f64::from(i16::from_le_bytes([frame[0], frame[1]])) / 32768.0,
                 f64::from(i16::from_le_bytes([frame[2], frame[3]])) / 32768.0,
             ],
+            Self::Signed24 => [
+                sample32([0, frame[0], frame[1], frame[2]]),
+                sample32([0, frame[3], frame[4], frame[5]]),
+            ],
+            Self::Signed32 => [
+                sample32([frame[0], frame[1], frame[2], frame[3]]),
+                sample32([frame[4], frame[5], frame[6], frame[7]]),
+            ],
             Self::Float32 => [
                 sample([frame[0], frame[1], frame[2], frame[3]]),
                 sample([frame[4], frame[5], frame[6], frame[7]]),
             ],
         }))
     }
+}
+
+fn sample32(bytes: [u8; 4]) -> f64 {
+    f64::from(i32::from_le_bytes(bytes)) / 2_147_483_648.0
 }
 
 fn sample(bytes: [u8; 4]) -> f64 {

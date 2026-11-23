@@ -37,6 +37,7 @@ fn run() -> Result<(), String> {
     let mut approved = false;
     let mut fixture = None;
     let mut quality = None;
+    let mut limit = None;
     let check = match flag.as_deref().and_then(std::ffi::OsStr::to_str) {
         None if flag.is_none() => winusb::HeadsetCheck::None,
         Some("--inquiry") => winusb::HeadsetCheck::Inquiry,
@@ -59,6 +60,12 @@ fn run() -> Result<(), String> {
                             Some("990") => ldac_core::encode::Quality::Kbps990,
                             _ => return Err("Use --loopback 660 or --loopback 990.".into()),
                         });
+                    } else if option == "--seconds" && limit.is_none() {
+                        let seconds = args.next().as_deref().and_then(std::ffi::OsStr::to_str)
+                            .and_then(|value| value.parse::<u32>().ok())
+                            .filter(|&value| value > 0)
+                            .ok_or("Pass a positive number of seconds after --seconds.")?;
+                        limit = Some(std::time::Duration::from_secs(u64::from(seconds)));
                     } else {
                         return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <660|990>. Only --pair takes --yes.".into());
                     }
@@ -80,6 +87,9 @@ fn run() -> Result<(), String> {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\USB#"))
     {
         return Err("Provide one USB device interface path from PnPUtil.".into());
+    }
+    if limit.is_some() && quality.is_none() {
+        return Err("--seconds only applies to --loopback.".into());
     }
     let mut bytes = Vec::new();
     let clip = if let Some(path) = fixture {
@@ -107,7 +117,7 @@ fn run() -> Result<(), String> {
     let playback = clip
         .as_ref()
         .map(winusb::Playback::Clip)
-        .or_else(|| quality.map(winusb::Playback::Loopback));
+        .or_else(|| quality.map(|quality| winusb::Playback::Loopback { quality, limit }));
     winusb::probe(&path, check, playback)
 }
 

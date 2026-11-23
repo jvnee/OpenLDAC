@@ -41,6 +41,16 @@ impl<'a> Frame<'a> {
             payload,
         })
     }
+
+    /// Identify requests that can be answered after authentication without
+    /// accepting any unauthenticated channel state.
+    pub fn is_initial_signalling_request(&self) -> bool {
+        self.cid == SIGNALLING
+            && matches!(
+                self.payload,
+                [0x0a, 1..=255, 2, 0, _, _] | [CONNECT, 1..=255, 4, 0, _, _, _, _]
+            )
+    }
 }
 
 pub fn encode_frame(cid: u16, payload: &[u8]) -> Result<Vec<u8>, Error> {

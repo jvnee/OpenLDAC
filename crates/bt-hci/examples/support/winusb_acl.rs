@@ -2,9 +2,9 @@ use std::collections::VecDeque;
 use std::io;
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use audio_io::loopback::Loopback;
 use bt_avdtp::{
     Source,
     a2dp::{LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, ldac_stereo},
@@ -14,30 +14,34 @@ use bt_hci::inquiry::Address;
 use bt_hci::pairing::{Action, LinkKey, Pairing};
 use bt_hci::{BufferSize, UsbEvents};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame};
-use ldac_core::{
-    Channels, Rate,
-    encode::{Quality, Stereo48},
-};
+use ldac_core::{Channels, Rate, encode::Quality};
 use windows_sys::Win32::Devices::Usb::{UsbdPipeTypeBulk, WinUsb_ReadPipe, WinUsb_WritePipe};
 use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
 use super::{EventPipe, Interface, TIMEOUT_MS, check};
 
+#[path = "loopback_stream.rs"]
+mod live_audio;
+
 const POLL_MS: u32 = 100;
 const AUTH_ACL_POLL_MS: u32 = 5;
+const MEDIA_POLL_MS: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub enum Playback<'a> {
     Clip(&'a LdacClip<'a>),
-    Loopback(Quality),
+    Loopback {
+        quality: Quality,
+        limit: Option<Duration>,
+    },
 }
 
 impl Playback<'_> {
     fn rate(self) -> u32 {
         match self {
             Self::Clip(clip) => clip.rate().hertz(),
-            Self::Loopback(_) => 48_000,
+            Self::Loopback { .. } => 48_000,
         }
     }
 }
@@ -63,7 +67,6 @@ impl Session<'_> {
             let packet = self.receive(deadline)?;
             let frame = Frame::parse(&packet).map_err(description("Parse L2CAP frame"))?;
             if frame.cid == 1 {
-                println!("Received L2CAP signalling ({} bytes).", frame.payload.len());
                 if let Some(control) = control.as_deref_mut() {
                     self.signalling(control, Some(&mut channel), &packet)?;
                 } else {
@@ -133,7 +136,7 @@ impl Session<'_> {
         configure: &[u8],
         playback: Playback<'_>,
     ) -> Result<(), String> {
-        let _stop = if matches!(playback, Playback::Loopback(_)) {
+        let _stop = if matches!(playback, Playback::Loopback { .. }) {
             Some(ConsoleStop::install()?)
         } else {
             None
@@ -157,8 +160,15 @@ impl Session<'_> {
             .min(675);
         match playback {
             Playback::Clip(clip) => self.play_clip(source, control, &mut media, mtu, clip)?,
-            Playback::Loopback(quality) => {
-                self.play_loopback(source, control, &mut media, mtu, quality)?
+            Playback::Loopback { quality, limit } => {
+                let result = (|| {
+                    self.usb.set_timeout(self.interrupt.id, MEDIA_POLL_MS)?;
+                    self.usb.set_timeout(self.bulk_in, MEDIA_POLL_MS)?;
+                    self.play_loopback(source, control, &mut media, mtu, quality, limit)
+                })();
+                let restore_event = self.usb.set_timeout(self.interrupt.id, POLL_MS);
+                let restore_bulk = self.usb.set_timeout(self.bulk_in, POLL_MS);
+                result.and(restore_event).and(restore_bulk)?;
             }
         }
         let close = source.close().map_err(description("Build AVDTP Close"))?;
@@ -215,53 +225,89 @@ impl Session<'_> {
         media: &mut Channel,
         mtu: u16,
         quality: Quality,
+        limit: Option<Duration>,
     ) -> Result<(), String> {
-        const HOP: usize = Rate::Hz48000.samples_per_channel() as usize;
-        const PCM_LIMIT: usize = 48_000 / 8;
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
         let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
         if frames_per_packet == 0 {
             return Err("The peer media MTU is too small for the selected LDAC bitrate.".into());
         }
-        let capture = Loopback::start()?;
-        let mut encoder = Stereo48::new(quality);
-        let mut rtp = RtpStream::new(0, 0, 1);
-        let mut samples = VecDeque::new();
-        let mut encoded = Vec::with_capacity(payload_limit);
-        let mut sent = 0;
-        self.start_stream(source, control, media)?;
-        let kbps = quality.frame_bytes() * 3;
-        println!("Streaming 48 kHz Windows audio at {kbps} kbps. Press Ctrl+C to stop.");
-        // Allow one capture period to fill before sending the first packet.
-        let started = Instant::now() + Duration::from_millis(30);
-        while !STOP_PLAYBACK.load(Ordering::Relaxed) {
-            let seconds = (sent * frames_per_packet * HOP) as f64 / 48_000.0;
-            wait_for_sample_time(started + Duration::from_secs_f64(seconds))?;
-            capture.drain(&mut samples)?;
-            let excess = samples.len().saturating_sub(PCM_LIMIT);
-            samples.drain(..excess);
 
-            encoded.clear();
-            for _ in 0..frames_per_packet {
-                let mut left = [0.0; HOP];
-                let mut right = [0.0; HOP];
-                for (l, r) in left.iter_mut().zip(&mut right) {
-                    [*l, *r] = samples.pop_front().unwrap_or([0.0; 2]);
+        std::thread::scope(|scope| {
+            let (sender, receiver) = mpsc::sync_channel(10);
+            let worker =
+                scope.spawn(move || live_audio::produce(quality, frames_per_packet, sender));
+            let result = (|| {
+                let packets = live_audio::EncodedQueue::prime(receiver)?;
+                self.start_stream(source, control, media)?;
+                let kbps = quality.frame_bytes() * 3;
+                println!("Streaming 48 kHz Windows audio at {kbps} kbps. Press Ctrl+C to stop.");
+                self.transmit_loopback(control, media, mtu, frames_per_packet, limit, packets)
+            })();
+            let capture = worker
+                .join()
+                .map_err(|_| "The Windows audio capture thread panicked.")?;
+            capture.and(result)
+        })
+    }
+
+    fn transmit_loopback(
+        &mut self,
+        control: &mut Channel,
+        media: &mut Channel,
+        mtu: u16,
+        frames_per_packet: usize,
+        limit: Option<Duration>,
+        mut packets: live_audio::EncodedQueue,
+    ) -> Result<(), String> {
+        let _priority = live_audio::AudioPriority::enter();
+        let mut rtp = RtpStream::new(0, 0, 1);
+        let mut sent = 0;
+        let started = Instant::now();
+        let mut origin = started;
+        let mut resyncs = 0;
+        let mut max_usb = Duration::ZERO;
+        let result = (|| {
+            while !STOP_PLAYBACK.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                if limit.is_some_and(|limit| now.saturating_duration_since(started) >= limit) {
+                    break;
                 }
-                encoded.extend(
-                    encoder
-                        .encode(&left, &right)
-                        .map_err(description("Encode Windows audio"))?,
-                );
+                let encoded = packets.next()?;
+                let now = Instant::now();
+                let offset = live_audio::packet_offset(sent, frames_per_packet);
+                let delay = now.saturating_duration_since(origin + offset);
+                if delay >= Duration::from_millis(32) {
+                    origin += delay;
+                    resyncs += 1;
+                }
+                std::thread::sleep((origin + offset).saturating_duration_since(now));
+                let payload = rtp
+                    .ldac_transport_packet(&encoded, Rate::Hz48000, Channels::Stereo, mtu)
+                    .map_err(description("Packetize Windows audio"))?;
+
+                let usb_at = Instant::now();
+                if sent % 4 == 0 {
+                    self.check_events()?;
+                    if let Some(packet) = self.read_acl_frame()? {
+                        let frame = Frame::parse(&packet)
+                            .map_err(description("Read L2CAP during playback"))?;
+                        if frame.cid == 1 {
+                            self.signalling(control, Some(media), &packet)?;
+                        }
+                    }
+                }
+                self.send_media(media, &payload)?;
+                max_usb = max_usb.max(usb_at.elapsed());
+                sent += 1;
             }
-            let payload = rtp
-                .ldac_transport_packet(&encoded, Rate::Hz48000, Channels::Stereo, mtu)
-                .map_err(description("Packetize Windows audio"))?;
-            self.send_media(media, &payload)?;
-            sent += 1;
-        }
-        println!("Sent {sent} LDAC media packets.");
-        Ok(())
+            Ok::<_, String>(())
+        })();
+        println!(
+            "Sent {sent} LDAC media packets with {resyncs} clock resyncs. Longest USB step: {:.1} ms.",
+            max_usb.as_secs_f64() * 1000.0
+        );
+        result
     }
 
     fn send_media(&mut self, media: &Channel, payload: &[u8]) -> Result<(), String> {
@@ -330,6 +376,7 @@ pub(super) struct Session<'a> {
     interrupt_buffer: Vec<u8>,
     acl_usb: UsbAclPackets,
     acl: AclLink,
+    pending_signalling: VecDeque<Vec<u8>>,
     credits: AclCredits,
 }
 
@@ -367,6 +414,7 @@ impl<'a> Session<'a> {
             interrupt_buffer: vec![0; usize::from(interrupt.packet_size)],
             acl_usb: UsbAclPackets::new(),
             acl: AclLink::new(handle).map_err(description("Initialize ACL link"))?,
+            pending_signalling: VecDeque::new(),
             credits: AclCredits::new(handle, limits.acl_packets)
                 .map_err(description("Initialize ACL flow control"))?,
         };
@@ -457,13 +505,26 @@ impl<'a> Session<'a> {
                         self.usb
                             .send_command(&mut pairing.confirm(true).map_err(&failure)?)?;
                     }
-                    Action::Ready => return Ok(pairing.take_new_bond()),
+                    Action::Ready => {
+                        self.acl = AclLink::new(self.handle)
+                            .map_err(description("Reset ACL frame assembly"))?;
+                        return Ok(pairing.take_new_bond());
+                    }
                     Action::Ignore => (),
                 }
                 // Pending authentication events take priority over a bulk read.
                 continue;
             }
-            if self.read_acl_packet()?.is_some() {
+            if let Some(frame) = self.read_acl_frame()? {
+                let packet =
+                    Frame::parse(&frame).map_err(description("Inspect early L2CAP frame"))?;
+                if packet.cid == 1 {
+                    log_signalling("Received before encryption", packet.payload);
+                    if packet.is_initial_signalling_request() && self.pending_signalling.len() < 8 {
+                        self.pending_signalling.push_back(frame);
+                        continue;
+                    }
+                }
                 println!("Discarded inbound ACL data before encryption was verified.");
             }
         }
@@ -519,20 +580,29 @@ impl<'a> Session<'a> {
     }
 
     fn receive(&mut self, deadline: Instant) -> Result<Vec<u8>, String> {
+        if let Some(frame) = self.pending_signalling.pop_front() {
+            return Ok(frame);
+        }
         while Instant::now() < deadline {
             self.check_events()?;
-            if let Some(packet) = self.read_acl_packet()? {
-                match self.acl.receive(&packet) {
-                    Ok(Some(frame)) => return Ok(frame),
-                    Ok(None) => (),
-                    Err(AclError::UnexpectedContinuation) => {
-                        println!("Discarded ACL continuation without an L2CAP start.");
-                    }
-                    Err(error) => return Err(description("Reassemble L2CAP frame")(error)),
-                }
+            if let Some(frame) = self.read_acl_frame()? {
+                return Ok(frame);
             }
         }
         Err("Timed out waiting for L2CAP data.".into())
+    }
+
+    fn read_acl_frame(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let Some(packet) = self.read_acl_packet()? else {
+            return Ok(None);
+        };
+        match self.acl.receive(&packet) {
+            Err(AclError::UnexpectedContinuation) => {
+                println!("Discarded ACL continuation without an L2CAP start.");
+                Ok(None)
+            }
+            other => other.map_err(description("Reassemble L2CAP frame")),
+        }
     }
 
     fn read_acl_packet(&mut self) -> Result<Option<Vec<u8>>, String> {
@@ -570,10 +640,13 @@ impl<'a> Session<'a> {
         additional: Option<&mut Channel>,
         packet: &[u8],
     ) -> Result<(), String> {
+        let frame = Frame::parse(packet).map_err(description("Inspect L2CAP signalling"))?;
+        log_signalling("Received", frame.payload);
         for reply in channel
             .on_signalling(packet)
             .map_err(description("Process L2CAP signalling"))?
         {
+            log_signalling("Sending", &reply[4..]);
             self.send(&reply)?;
         }
         if let Some(additional) = additional {
@@ -581,6 +654,7 @@ impl<'a> Session<'a> {
                 .on_additional_signalling(packet)
                 .map_err(description("Process media channel signalling"))?
             {
+                log_signalling("Sending", &reply[4..]);
                 self.send(&reply)?;
             }
         }
@@ -616,5 +690,20 @@ impl<'a> Session<'a> {
                 }
             }
         }
+    }
+}
+
+fn log_signalling(direction: &str, mut payload: &[u8]) {
+    while let [code, id, low, high, rest @ ..] = payload {
+        let len = usize::from(u16::from_le_bytes([*low, *high]));
+        let Some((params, tail)) = rest.split_at_checked(len) else {
+            break;
+        };
+        if matches!(*code, 1..=7 | 0x0a | 0x0b) {
+            println!("{direction} L2CAP command 0x{code:02x}, id {id}, parameters {params:02x?}.");
+        } else {
+            println!("{direction} L2CAP command 0x{code:02x}, id {id}, {len} parameter bytes.");
+        }
+        payload = tail;
     }
 }

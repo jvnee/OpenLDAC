@@ -105,3 +105,31 @@ fn control_and_media_channels_handle_shared_signalling_without_duplicate_replies
     assert!(control.is_open());
     assert!(!media.is_open());
 }
+
+#[test]
+fn answers_the_xm5_information_request_after_authentication() {
+    let request = signal(&[0x0a, 1, 2, 0, 2, 0]);
+    assert!(
+        Frame::parse(&request)
+            .unwrap()
+            .is_initial_signalling_request()
+    );
+    let mut control = Channel::new(AVDTP_PSM, 0x40, 672, 1).unwrap();
+    control.connect().unwrap();
+    assert_eq!(
+        control.on_signalling(&request).unwrap(),
+        [signal(&[0x0b, 1, 8, 0, 2, 0, 0, 0, 0, 0, 0, 0])]
+    );
+    let reply = signal(&[3, 1, 8, 0, 0x41, 0, 0x40, 0, 0, 0, 0, 0]);
+    assert!(
+        !Frame::parse(&reply)
+            .unwrap()
+            .is_initial_signalling_request()
+    );
+    let combined = signal(&[&request[4..], &reply[4..]].concat());
+    assert!(
+        !Frame::parse(&combined)
+            .unwrap()
+            .is_initial_signalling_request()
+    );
+}

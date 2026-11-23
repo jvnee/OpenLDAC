@@ -215,8 +215,13 @@ impl MixFormat {
         };
         let pcm = match format.wBitsPerSample {
             16 if subtype == PCM_SUBTYPE => PcmFormat::Signed16,
+            24 if subtype == PCM_SUBTYPE => PcmFormat::Signed24,
+            32 if subtype == PCM_SUBTYPE => PcmFormat::Signed32,
             32 if subtype == FLOAT_SUBTYPE => PcmFormat::Float32,
-            _ => return Err("Live LDAC supports signed 16-bit and float32 Windows mixes.".into()),
+            _ => return Err(
+                "Live LDAC supports 16-, 24-, and 32-bit integer or 32-bit float Windows mixes."
+                    .into(),
+            ),
         };
         if usize::from(format.nBlockAlign) != pcm.frame_bytes() {
             return Err("Invalid Windows stereo mix alignment.".into());

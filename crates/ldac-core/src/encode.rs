@@ -80,18 +80,7 @@ impl Stereo48 {
 
         let frame_bytes = self.quality.frame_bytes();
         let payload_bytes = frame_bytes - Header::SIZE;
-        let (offset, widths) = (17..=31)
-            .find_map(|offset| {
-                // All units receive the one-bit precision adjustment. The
-                // minimum width is then three bits per bin, with no vector codes.
-                let widths = indices.map(|index| index.saturating_sub(offset).max(1) + 2);
-                let spectral_bits: usize = unit_widths()
-                    .zip(widths)
-                    .map(|(bins, bits)| bins * usize::from(bits))
-                    .sum();
-                (HEADER_BITS + 2 * spectral_bits <= payload_bytes * 8).then_some((offset, widths))
-            })
-            .ok_or(Error::BitBudget)?;
+        let allocation = allocate(&indices, payload_bytes * 8)?;
 
         let header = Header::new(Rate::Hz48000, Channels::Stereo, payload_bytes as u16, 0)
             .map_err(|_| Error::BitBudget)?;
@@ -102,10 +91,10 @@ impl Stereo48 {
         bits.write(10, 4); // Twelve bands, encoded with an offset of two.
         bits.write(0, 1); // No band extension.
         bits.write(0, 2); // Gradient mode zero.
-        bits.write(0, 6); // Start at unit zero.
-        bits.write(0, 6); // End at unit one, encoded minus one.
-        bits.write(u32::from(offset), 5);
-        bits.write(u32::from(offset), 5);
+        bits.write(allocation.split.into(), 6);
+        bits.write(allocation.split.saturating_sub(1).into(), 6);
+        bits.write(allocation.lower_offset.into(), 5);
+        bits.write(allocation.upper_offset.into(), 5);
         bits.write(UNITS as u32, 5);
 
         bits.write(1, 1);
@@ -113,15 +102,59 @@ impl Stereo48 {
         for index in indices {
             bits.write(u32::from(index), 5);
         }
-        bits.write_spectrum(&l, widths);
+        bits.write_spectrum(&l, allocation.widths);
 
         bits.write(1, 1);
         bits.write(0, 2); // Two-bit delta alphabet on the right.
         bits.write(0, UNITS as u8); // A zero delta is a single zero bit.
-        bits.write_spectrum(&r, widths);
+        bits.write_spectrum(&r, allocation.widths);
         bits.bytes.resize(frame_bytes, 0x01);
         Ok(bits.bytes)
     }
+}
+
+struct Allocation {
+    lower_offset: u8,
+    upper_offset: u8,
+    split: u8,
+    widths: [u8; UNITS],
+}
+
+fn allocate(indices: &[u8; UNITS], budget: usize) -> Result<Allocation, Error> {
+    // The lowest effective word length is three bits per bin after the
+    // one-bit precision adjustment, so this mode needs no vector codes.
+    let width = |index: u8, offset: u8| index.saturating_sub(offset).max(1) + 2;
+    let (offset, mut widths, mut spare) = (17..=31)
+        .find_map(|offset| {
+            let widths = indices.map(|index| width(index, offset));
+            let spectral_bits: usize = unit_widths()
+                .zip(widths)
+                .map(|(bins, bits)| bins * usize::from(bits))
+                .sum();
+            budget
+                .checked_sub(HEADER_BITS + 2 * spectral_bits)
+                .map(|spare| (offset, widths, spare))
+        })
+        .ok_or(Error::BitBudget)?;
+    let mut split = 0;
+    if offset > 17 {
+        for ((width_bits, &index), bins) in widths.iter_mut().zip(indices).zip(unit_widths()) {
+            let relaxed = width(index, offset - 1);
+            let extra = 2 * bins * usize::from(relaxed - *width_bits);
+            if extra > spare {
+                break;
+            }
+            spare -= extra;
+            *width_bits = relaxed;
+            split += 1;
+        }
+    }
+    Ok(Allocation {
+        lower_offset: offset - u8::from(split != 0),
+        upper_offset: offset,
+        split,
+        widths,
+    })
 }
 
 struct BitWriter {
@@ -153,5 +186,20 @@ impl BitWriter {
             }
             start = end;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UNITS, allocate};
+
+    #[test]
+    fn uses_frame_padding_budget_for_additional_low_frequency_precision() {
+        let allocation = allocate(&[27; UNITS], 217 * 8).unwrap();
+        assert_eq!(allocation.lower_offset, 22);
+        assert_eq!(allocation.upper_offset, 23);
+        assert_eq!(allocation.split, 1);
+        assert_eq!(allocation.widths[0], 7);
+        assert_eq!(allocation.widths[1..], [6; UNITS - 1]);
     }
 }
