@@ -27,6 +27,7 @@ pub struct Loopback {
     volume: Option<EndpointVolume>,
     endpoint: Endpoint,
     format: PcmFormat,
+    sample_rate: u32,
 }
 
 impl Loopback {
@@ -35,9 +36,18 @@ impl Loopback {
     }
 
     pub fn start() -> Result<Self, String> {
+        Self::start_for_rates(&[48_000])
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn start_for_rates(rates: &[u32]) -> Result<Self, String> {
         let endpoint = default_client()?;
         let format = mix_format(&endpoint.audio)?;
-        let pcm = format.stereo48()?;
+        let sample_rate = format.base().nSamplesPerSec;
+        let pcm = format.stereo(rates)?;
         let volume = EndpointVolume::new(&endpoint.device);
         // The format remains allocated through shared-mode initialization.
         unsafe {
@@ -65,6 +75,7 @@ impl Loopback {
                 volume,
                 endpoint,
                 format: pcm,
+                sample_rate,
             })
         }
     }
@@ -147,7 +158,7 @@ pub fn default_format() -> Result<String, String> {
     let format = mix_format(&endpoint.audio)?;
     let wave = format.base();
     let (rate, channels, bits) = (wave.nSamplesPerSec, wave.nChannels, wave.wBitsPerSample);
-    let support = match format.stereo48() {
+    let support = match format.stereo(&[48_000]) {
         Ok(pcm) => format!("supported ({pcm:?})"),
         Err(_) => "requires conversion for this build".into(),
     };
@@ -278,10 +289,13 @@ impl MixFormat {
         unsafe { self.0.read_unaligned() }
     }
 
-    fn stereo48(&self) -> Result<PcmFormat, String> {
+    fn stereo(&self, rates: &[u32]) -> Result<PcmFormat, String> {
         let format = self.base();
-        if format.nSamplesPerSec != 48_000 || format.nChannels != 2 {
-            return Err("Live LDAC requires a 48 kHz stereo Windows mix.".into());
+        let rate = format.nSamplesPerSec;
+        if format.nChannels != 2 || !rates.contains(&rate) {
+            return Err(format!(
+                "The {rate} Hz Windows mix is not in a supported stereo format."
+            ));
         }
         let subtype = match format.wFormatTag {
             1 => PCM_SUBTYPE,

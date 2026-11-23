@@ -1,6 +1,6 @@
-# Windows Bluetooth profile probe ABI
+# Windows Bluetooth profile bridge ABI
 
-This ABI is for the experimental Windows-owned-radio probe. It discovers AVDTP endpoints on an authenticated link. It does not expose a PCM endpoint or carry playback.
+The experimental profile can discover AVDTP endpoints and carry signalling and media packets over the Windows-owned radio. It does not expose a Windows audio endpoint.
 
 ## Discovery request, version 1
 
@@ -23,5 +23,20 @@ All header integers are little-endian.
 | 32 | bytes | Single AVDTP Discover accept for transaction 1 |
 
 On failure the request returns a Windows error and no reply. The caller checks the byte count, version, reserved field, response length and AVDTP header before interpreting the reply. The test client omits addresses unless explicitly requested.
+
+## L2CAP bridge, version 1
+
+Bridge requests use `METHOD_BUFFERED`, `FILE_READ_ACCESS | FILE_WRITE_ACCESS`, and the same device interface. The PnP device allows one open file at a time. It never takes a peer address or arbitrary PSM from user mode. Both channels belong to the paired device represented by the Windows Bluetooth profile and use AVDTP PSM `0x0019`.
+
+Each request starts with an eight-byte little-endian header containing the ABI version as a u32 followed by the channel index as a u32. Channel zero is signalling. Channel one is media and can open only after signalling.
+
+| IOCTL | Input after the header | Output |
+| --- | --- | --- |
+| `0x22e004` Open | None | Eight bytes containing ABI u32, transmit MTU u16, receive MTU u16 |
+| `0x22e008` Send | One L2CAP payload | None |
+| `0x22e00c` Receive | None | One L2CAP payload, up to 672 bytes |
+| `0x22e010` Close | None | None |
+
+The driver checks the request size and ABI, validates the channel index and MTUs, and limits transfers to one packet. Receive uses a two-second Bluetooth transfer timeout. Requests are serialized in a passive-level queue. Closing signalling or cleaning up the file closes media first. Leaving the powered state invalidates both channels. User mode must reopen and renegotiate after a lost link. This revision handles outbound channel setup. Inbound connection handling and simultaneous open are still open.
 
 The VM procedure and current hardware evidence are in [STATUS.md](STATUS.md).

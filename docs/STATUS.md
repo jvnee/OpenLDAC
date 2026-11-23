@@ -8,7 +8,13 @@ Read-only PnP inspection on Windows 11 build 26200 identified the Sony Audio Sin
 
 For experiment E5, build the x64 probe with `driver/windows/build-probe.ps1`. Sign and bind the diagnostic package to the XM5 Audio Sink child in a disposable Windows VM with Bluetooth USB passthrough and a snapshot. After pairing in Windows, run `read-probe.ps1` elevated on the VM. Record the Discover reply and both MTUs. Then switch the same child back to its Microsoft driver and confirm that the normal audio endpoint returns. The probe has no render endpoint of its own.
 
-There was no accessible test VM for this update. The probe is built separately from the desktop app and has not run against the live Windows Bluetooth stack. The kernel bridge for playback, WaveRT endpoint, service, signed installer, boot-to-play acceptance check, and sustained hardware tests remain open.
+There was no accessible test VM for this update. The profile builds separately from the desktop app and has not run against the live Windows Bluetooth stack.
+
+The test profile now opens separate authenticated signalling and media channels for the Rust client through the [bridge ABI](DRIVER_IOCTL.md). Unit tests exercise the LDAC negotiation, MTU rejection and RTP timestamps with a simulated headset. For an isolated VM run after E5, build the Rust binaries with `cargo build --locked --release -p native-profile`. Run `profile-tone 2 660` against the bound test profile for a quiet two-second tone. A third argument chooses 44.1, 48, 88.2 or 96 kHz.
+
+`profile-service --service-lab` is a Windows Service Control Manager entry point for the VM. When registered as `OpenLDACNativeLab`, it waits for a single bound profile and retries after disconnection. It uses the default Windows stereo render mix as a temporary source at 44.1, 48, 88.2 or 96 kHz. It starts on audible input, suspends after three seconds of silence, and resumes on the next audio. The source output can still play locally. The product endpoint and installer must remain separate from this lab path. No service, driver, boot setting, or pairing was changed on the development PC.
+
+The WaveRT endpoint, inbound AVDTP connection handling, release signing, boot-to-play acceptance check and sustained hardware tests remain open.
 
 22 November 2026 · Windows 11 build 26200 · Target Sony WH-1000XM5
 

@@ -63,6 +63,11 @@ NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacChannel *channel) {
     channel->Handle = open.ChannelHandle;
     channel->SendMtu = open.OutResults.Params.Mtu;
     channel->ReceiveMtu = open.InResults.Params.Mtu;
+    if (channel->SendMtu < L2CAP_MIN_MTU || channel->SendMtu > L2CAP_DEFAULT_MTU ||
+        channel->ReceiveMtu < L2CAP_MIN_MTU || channel->ReceiveMtu > L2CAP_DEFAULT_MTU) {
+        OpenLdacCloseChannel(channel);
+        return STATUS_DEVICE_PROTOCOL_ERROR;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -119,7 +124,8 @@ NTSTATUS OpenLdacCloseChannel(OpenLdacChannel *channel) {
     bluetooth->BthInitializeBrb((PBRB)&close, BRB_L2CA_CLOSE_CHANNEL);
     close.BtAddress = channel->Address;
     close.ChannelHandle = channel->Handle;
-    NTSTATUS status = Submit(channel->Target, &close, sizeof(close));
+    NTSTATUS status = WdfIoTargetGetState(channel->Target) == WdfIoTargetStarted
+        ? Submit(channel->Target, &close, sizeof(close)) : STATUS_DEVICE_NOT_READY;
     bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
     RtlZeroMemory(channel, sizeof(*channel));
     return status;

@@ -38,6 +38,16 @@ name = "ldac-core"
 version = "0.1.0"
 
 [[package]]
+name = "native-profile"
+version = "0.1.0"
+dependencies = [
+ "audio-io",
+ "bt-avdtp",
+ "ldac-core",
+ "windows-sys",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
