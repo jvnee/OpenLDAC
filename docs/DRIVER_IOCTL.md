@@ -36,7 +36,8 @@ Each request starts with an eight-byte little-endian header containing the ABI v
 | `0x22e008` Send | One L2CAP payload | None |
 | `0x22e00c` Receive | None | One L2CAP payload, up to 672 bytes |
 | `0x22e010` Close | None | None |
+| `0x22e014` Poll signalling | None | One signalling payload, up to 672 bytes, or a timeout |
 
-The driver checks the request size and ABI, validates the channel index and MTUs, and limits transfers to one packet. Receive uses a two-second Bluetooth transfer timeout. Requests are serialized in a passive-level queue. Closing signalling or cleaning up the file closes media first. Leaving the powered state invalidates both channels. User mode must reopen and renegotiate after a lost link. This revision handles outbound channel setup. Inbound connection handling and simultaneous open are still open.
+The driver checks the request size and ABI, validates channel indices and MTUs, and clears the receive buffer before forwarding a request. Receive uses a two-second Bluetooth timeout. Poll uses a five-millisecond Bluetooth timeout and requires channel zero. Requests are serialized in a passive-level queue. Closing signalling or cleaning up the file closes media first. Leaving the powered state invalidates both channels. User mode must reopen and renegotiate after a lost link. This revision handles outbound L2CAP setup and replies to peer AVDTP Start and Suspend on the open channel. Inbound L2CAP connection setup and simultaneous open are still pending.
 
 The VM procedure and current hardware evidence are in [STATUS.md](STATUS.md).

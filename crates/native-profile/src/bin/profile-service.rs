@@ -142,8 +142,9 @@ mod lab {
         let mut origin = Instant::now();
         let mut samples = 0.0;
         let mut frames = [[0.0; 2]; 256];
-        let mut streaming = false;
         let mut last_sound = origin;
+        let mut next_control = origin;
+        let mut peer_paused = false;
         while !STOP.load(Ordering::Acquire) {
             capture.drain(&mut queue).map_err(io::Error::other)?;
             let excess = queue.len().saturating_sub(limit);
@@ -152,23 +153,37 @@ mod lab {
                 *frame = queue.pop_front().unwrap_or([0.0; 2]);
             }
             let now = Instant::now();
+            if now >= next_control {
+                next_control = now + Duration::from_millis(50);
+                let was_streaming = session.is_streaming();
+                session.poll_control()?;
+                if was_streaming != session.is_streaming() {
+                    peer_paused = was_streaming;
+                    if !peer_paused {
+                        origin = Instant::now();
+                        last_sound = origin;
+                        samples = 0.0;
+                    }
+                }
+            }
             let audible = frames[..hop]
                 .iter()
                 .flatten()
                 .any(|value| value.abs() > 0.00001);
             if audible {
                 last_sound = now;
-                if !streaming {
+                if !session.is_streaming() && !peer_paused {
                     session.start()?;
-                    streaming = true;
                     origin = Instant::now();
                     samples = 0.0;
                 }
-            } else if streaming && now.duration_since(last_sound) >= Duration::from_secs(3) {
-                session.suspend()?;
-                streaming = false;
+            } else if now.saturating_duration_since(last_sound) >= Duration::from_secs(3) {
+                if session.is_streaming() {
+                    session.suspend()?;
+                }
+                peer_paused = false;
             }
-            if !streaming {
+            if !session.is_streaming() {
                 thread::sleep(Duration::from_millis(2));
                 continue;
             }

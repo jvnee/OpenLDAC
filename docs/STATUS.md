@@ -14,7 +14,19 @@ The test profile now opens separate authenticated signalling and media channels 
 
 `profile-service --service-lab` is a Windows Service Control Manager entry point for the VM. When registered as `OpenLDACNativeLab`, it waits for a single bound profile and retries after disconnection. It uses the default Windows stereo render mix as a temporary source at 44.1, 48, 88.2 or 96 kHz. It starts on audible input, suspends after three seconds of silence, and resumes on the next audio. The source output can still play locally. The product endpoint and installer must remain separate from this lab path. No service, driver, boot setting, or pairing was changed on the development PC.
 
-The WaveRT endpoint, inbound AVDTP connection handling, release signing, boot-to-play acceptance check and sustained hardware tests remain open.
+The service now also responds to headset-initiated AVDTP Start and Suspend on the existing signalling channel. Native test builds can include the driver and both Rust clients in one directory by passing `-Cargo <path-to-cargo.exe>` to `driver/windows/build-probe.ps1`.
+
+| Addendum A milestone | Ready for testing or still open |
+| --- | --- |
+| B0 · Windows stack feasibility | The test INF and discovery client build and pass static checks. Binding and Discover against a signed VM installation are still unverified. |
+| B1 · Bluetooth bridge | The bridge and Rust client build and have simulated AVDTP coverage. Project-owned SBC and inbound L2CAP handling remain open. |
+| B2 · Windows render endpoint | The WaveRT endpoint and its PCM handoff to the service remain open. The lab service uses loopback. |
+| B3 · LDAC playback | An independent decoder accepts all 12 sample-rate and quality combinations. Native playback and format changes still need hardware verification. |
+| B4 · Automatic operation | The test service waits, retries, and handles local and peer-controlled suspension. Boot, sleep, multipoint and update behavior remain unverified on hardware. |
+| B5 · Install and restore | The test INF targets the XM5 Audio Sink. Release signing and the per-device product installer and rollback remain open. |
+| B6 · Release testing | Rust checks, the worker safety regression test and INF validation run offline. Driver Verifier, golden air captures, latency and long-running soak tests remain open. |
+
+USB fallback setup verifies protected directory ownership and write permissions before using elevated state. The broker pins the original process handle and its creation time, so a closed app cannot leave playback running under a recycled process ID. Legacy Barrot recovery selects the package from Windows' installed driver inventory.
 
 22 November 2026 · Windows 11 build 26200 · Target Sony WH-1000XM5
 

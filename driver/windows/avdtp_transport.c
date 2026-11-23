@@ -4,7 +4,7 @@ static const GUID profileInterface = {
     0x94a59aa8, 0x4383, 0x4286, {0xaa, 0x4f, 0x34, 0xa1, 0x60, 0xf4, 0, 4}
 };
 
-enum { AvdtpPsm = 0x19, PacketTimeoutMs = 2000, RequestTimeoutMs = 10000 };
+enum { AvdtpPsm = 0x19, RequestTimeoutMs = 10000 };
 
 static NTSTATUS Submit(WDFIOTARGET target, void *brb, ULONG size) {
     WDF_MEMORY_DESCRIPTOR argument;
@@ -82,7 +82,8 @@ NTSTATUS OpenLdacGetLocalAddress(OpenLdacChannel *channel, BTH_ADDR *address) {
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS Transfer(OpenLdacChannel *channel, void *packet, ULONG length, ULONG flags, ULONG *transferred) {
+static NTSTATUS Transfer(OpenLdacChannel *channel, void *packet, ULONG length, ULONG flags,
+                         ULONG timeoutMs, ULONG *transferred) {
     if (channel->Handle == NULL) return STATUS_INVALID_DEVICE_STATE;
 
     struct _BRB_L2CA_ACL_TRANSFER transfer = {0};
@@ -92,9 +93,11 @@ static NTSTATUS Transfer(OpenLdacChannel *channel, void *packet, ULONG length, U
     transfer.Buffer = packet;
     transfer.BufferSize = length;
     transfer.TransferFlags = flags;
-    transfer.Timeout = PacketTimeoutMs;
+    transfer.Timeout = timeoutMs;
     NTSTATUS status = Submit(channel->Target, &transfer, sizeof(transfer));
-    if (!NT_SUCCESS(status)) return status;
+    if (status == STATUS_TIMEOUT) return STATUS_IO_TIMEOUT;
+    if (status != STATUS_SUCCESS)
+        return NT_SUCCESS(status) ? STATUS_DEVICE_PROTOCOL_ERROR : status;
     if (transfer.BufferSize > length || transfer.RemainingBufferSize != 0)
         return STATUS_DEVICE_PROTOCOL_ERROR;
     *transferred = transfer.BufferSize;
@@ -104,16 +107,19 @@ static NTSTATUS Transfer(OpenLdacChannel *channel, void *packet, ULONG length, U
 NTSTATUS OpenLdacWritePacket(OpenLdacChannel *channel, void *packet, ULONG length) {
     if (length == 0 || length > channel->SendMtu) return STATUS_INVALID_BUFFER_SIZE;
     ULONG sent = 0;
-    NTSTATUS status = Transfer(channel, packet, length, ACL_TRANSFER_DIRECTION_OUT, &sent);
+    NTSTATUS status = Transfer(channel, packet, length, ACL_TRANSFER_DIRECTION_OUT, 0, &sent);
     if (NT_SUCCESS(status) && sent != length) return STATUS_DEVICE_PROTOCOL_ERROR;
     return status;
 }
 
-NTSTATUS OpenLdacReadPacket(OpenLdacChannel *channel, void *packet, ULONG capacity, ULONG *received) {
+NTSTATUS OpenLdacReadPacket(OpenLdacChannel *channel, void *packet, ULONG capacity, ULONG timeoutMs, ULONG *received) {
     *received = 0;
     if (channel->ReceiveMtu == 0 || capacity < channel->ReceiveMtu) return STATUS_BUFFER_TOO_SMALL;
-    return Transfer(channel, packet, channel->ReceiveMtu,
-                    ACL_TRANSFER_DIRECTION_IN | ACL_SHORT_TRANSFER_OK | ACL_TRANSFER_TIMEOUT, received);
+    // Preserve no bytes from the former input header or a short lower-driver transfer.
+    RtlZeroMemory(packet, channel->ReceiveMtu);
+    NTSTATUS status = Transfer(channel, packet, channel->ReceiveMtu,
+        ACL_TRANSFER_DIRECTION_IN | ACL_SHORT_TRANSFER_OK | ACL_TRANSFER_TIMEOUT, timeoutMs, received);
+    return status == STATUS_SUCCESS && *received == 0 ? STATUS_IO_TIMEOUT : status;
 }
 
 NTSTATUS OpenLdacCloseChannel(OpenLdacChannel *channel) {

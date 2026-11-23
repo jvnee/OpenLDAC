@@ -33,6 +33,7 @@ pub trait L2capLink {
     fn open(&mut self, channel: Channel) -> io::Result<ChannelMtu>;
     fn send(&mut self, channel: Channel, packet: &[u8]) -> io::Result<()>;
     fn receive(&mut self, channel: Channel, packet: &mut [u8]) -> io::Result<usize>;
+    fn poll_signalling(&mut self, packet: &mut [u8]) -> io::Result<Option<usize>>;
     /// Closing signalling also closes any media channel.
     fn close(&mut self, channel: Channel) -> io::Result<()>;
 }
@@ -132,6 +133,7 @@ impl<T: L2capLink> LdacSession<T> {
             if reply[0] & 3 != 0 && reply[0] >> 4 == request[0] >> 4 && reply[1] == request[1] {
                 return Ok(length);
             }
+            self.answer_stream_command(&reply[..length])?;
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -156,8 +158,34 @@ impl<T: L2capLink> LdacSession<T> {
         self.acknowledge(&request, &mut [0; MAX_L2CAP_MTU as usize])
     }
 
+    pub fn is_streaming(&self) -> bool {
+        self.source.stage() == Stage::Streaming
+    }
+
+    pub fn poll_control(&mut self) -> io::Result<()> {
+        let mut reply = [0; MAX_L2CAP_MTU as usize];
+        if let Some(length) = self.link.poll_signalling(&mut reply)? {
+            let packet = reply.get(..length).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid AVDTP response length")
+            })?;
+            self.answer_stream_command(packet)?;
+        }
+        Ok(())
+    }
+
+    fn answer_stream_command(&mut self, packet: &[u8]) -> io::Result<()> {
+        if let Some(answer) = self
+            .source
+            .answer_stream_command(packet)
+            .map_err(protocol_error)?
+        {
+            self.link.send(Channel::Signalling, &answer)?;
+        }
+        Ok(())
+    }
+
     pub fn send_pcm(&mut self, frames: &[[f64; 2]]) -> io::Result<()> {
-        if self.source.stage() != Stage::Streaming {
+        if !self.is_streaming() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "the LDAC stream is suspended",

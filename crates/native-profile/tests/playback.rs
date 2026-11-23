@@ -13,6 +13,7 @@ enum Exchange {
 struct Headset {
     history: Rc<RefCell<Vec<Exchange>>>,
     replies: VecDeque<Vec<u8>>,
+    control: VecDeque<Vec<u8>>,
     media_mtu: u16,
 }
 
@@ -43,6 +44,13 @@ impl L2capLink for Headset {
         Ok(reply.len())
     }
 
+    fn poll_signalling(&mut self, packet: &mut [u8]) -> io::Result<Option<usize>> {
+        Ok(self.control.pop_front().map(|reply| {
+            packet[..reply.len()].copy_from_slice(&reply);
+            reply.len()
+        }))
+    }
+
     fn close(&mut self, channel: Channel) -> io::Result<()> {
         self.history.borrow_mut().push(Exchange::Close(channel));
         Ok(())
@@ -66,6 +74,7 @@ fn headset(media_mtu: u16) -> (Headset, Rc<RefCell<Vec<Exchange>>>) {
             vec![0x62, 8],
         ]),
         media_mtu,
+        control: VecDeque::new(),
     };
     (h, history)
 }
@@ -182,4 +191,47 @@ fn opens_without_playing_and_resumes_after_suspend() {
         })
         .collect::<Vec<_>>();
     assert_eq!(&signals[5..], &[7, 9, 7, 8]);
+}
+
+#[test]
+fn accepts_peer_start_and_suspend_only_for_the_configured_endpoint() {
+    let (mut device, history) = headset(672);
+    device.control.extend([
+        vec![0xa0, 7, 8],
+        vec![0xb0, 7, 4],
+        vec![0xc0, 7, 4],
+        vec![0xd0, 9, 4],
+    ]);
+    device.replies.pop_back();
+    device.replies.pop_back();
+    device.replies.push_back(vec![0x52, 8]);
+    let mut session = LdacSession::prepare(device, Rate::Hz48000, Quality::Kbps660).unwrap();
+    session.poll_control().unwrap();
+    assert!(!session.is_streaming());
+    session.poll_control().unwrap();
+    assert!(session.is_streaming());
+    session.poll_control().unwrap();
+    assert!(session.is_streaming());
+    session.poll_control().unwrap();
+    assert!(!session.is_streaming());
+    session.close().unwrap();
+    let operations = history.borrow();
+    let responses = operations
+        .iter()
+        .filter_map(|operation| match operation {
+            Exchange::Packet(Channel::Signalling, bytes) if bytes[0] & 0x0f != 0 => {
+                Some(bytes.as_slice())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        responses,
+        [
+            &[0xa3, 7, 8, 0x12][..],
+            &[0xb2, 7],
+            &[0xc3, 7, 4, 0x31],
+            &[0xd2, 9],
+        ]
+    );
 }

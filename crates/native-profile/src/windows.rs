@@ -26,6 +26,7 @@ const OPEN: u32 = 0x22e004;
 const SEND: u32 = 0x22e008;
 const RECEIVE: u32 = 0x22e00c;
 const CLOSE: u32 = 0x22e010;
+const POLL: u32 = 0x22e014;
 
 pub struct WindowsLink(File);
 
@@ -115,6 +116,14 @@ impl L2capLink for WindowsLink {
             ));
         }
         self.request(RECEIVE, &header(channel), packet)
+    }
+
+    fn poll_signalling(&mut self, packet: &mut [u8]) -> io::Result<Option<usize>> {
+        match self.request(POLL, &header(Channel::Signalling), packet) {
+            Ok(length) => Ok(Some(length)),
+            Err(error) if matches!(error.raw_os_error(), Some(121 | 1460)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn close(&mut self, channel: Channel) -> io::Result<()> {

@@ -204,6 +204,37 @@ impl Source {
         Ok(())
     }
 
+    /// Answer a single-packet Start or Suspend addressed to our configured SEP.
+    pub fn answer_stream_command(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let [header, signal @ (START | SUSPEND), endpoints @ ..] = packet else {
+            return Ok(None);
+        };
+        if header & 3 != 0 {
+            return Ok(None);
+        }
+        if header & 0x0c != 0 {
+            return Err(Error::Fragmented);
+        }
+        let Some(&endpoint) = endpoints.first() else {
+            return Err(Error::Malformed);
+        };
+        let label = header & 0xf0;
+        let local = self.local << 2;
+        if let Some(&wrong) = endpoints.iter().find(|endpoint| **endpoint != local) {
+            return Ok(Some(vec![label | 3, *signal, wrong & 0xfc, 0x12]));
+        }
+        let (from, to) = if *signal == START {
+            (Stage::Open, Stage::Streaming)
+        } else {
+            (Stage::Streaming, Stage::Open)
+        };
+        if self.pending.is_some() || self.stage != from || endpoints.len() != 1 {
+            return Ok(Some(vec![label | 3, *signal, endpoint, 0x31]));
+        }
+        self.stage = to;
+        Ok(Some(vec![label | 2, *signal]))
+    }
+
     fn require(&self, expected: Stage) -> Result<(), Error> {
         if self.stage != expected {
             return Err(Error::UnexpectedState);

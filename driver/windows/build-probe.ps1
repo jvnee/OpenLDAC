@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string] $Wdk,
     [Parameter(Mandatory)][string] $Sdk,
     [Parameter(Mandatory)][string] $Zig,
+    [string] $Cargo,
     [string] $OutputDirectory
 )
 
@@ -10,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 $Wdk = (Resolve-Path -LiteralPath $Wdk).Path
 $Sdk = (Resolve-Path -LiteralPath $Sdk).Path
 $Zig = (Resolve-Path -LiteralPath $Zig).Path
+if ($Cargo) { $Cargo = (Resolve-Path -LiteralPath $Cargo).Path }
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot '../../target/windows-profile' }
 $OutputDirectory = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 $kit = '10.0.26100.0'
@@ -37,4 +39,11 @@ $linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamic
 & $Zig lld-link @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
 Copy-Item -LiteralPath "$PSScriptRoot/OpenLdacProfileProbe.inf", "$PSScriptRoot/read-probe.ps1" -Destination $OutputDirectory
+if ($Cargo) {
+    $repo = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
+    $target = Join-Path $repo 'target'
+    & $Cargo build --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target --locked --release -p native-profile
+    if ($LASTEXITCODE) { throw 'Could not build the profile test clients.' }
+    Copy-Item -LiteralPath "$target/release/profile-tone.exe", "$target/release/profile-service.exe" -Destination $OutputDirectory
+}
 Get-Item -LiteralPath $output

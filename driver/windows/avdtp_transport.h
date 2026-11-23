@@ -29,7 +29,7 @@ NTSTATUS OpenLdacWritePacket(OpenLdacChannel *channel, _In_reads_bytes_(length) 
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacReadPacket(OpenLdacChannel *channel, _Out_writes_bytes_to_(capacity, *received) void *packet,
-                            ULONG capacity, _Out_ ULONG *received);
+                            ULONG capacity, ULONG timeoutMs, _Out_ ULONG *received);
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacCloseChannel(OpenLdacChannel *channel);

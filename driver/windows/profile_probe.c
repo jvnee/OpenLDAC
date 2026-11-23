@@ -9,6 +9,7 @@ static const GUID probeInterface = {
 #define IOCTL_OPENLDAC_SEND CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_OPENLDAC_RECEIVE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_OPENLDAC_CLOSE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_OPENLDAC_POLL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
 enum { ProfileAbi = 1, SignallingChannel = 0, MediaChannel = 1, ChannelCount = 2 };
 
@@ -129,11 +130,8 @@ NTSTATUS OpenLdacD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS Discover(WDFDEVICE device, WDFREQUEST request, size_t outLength, ULONG_PTR *written) {
+static NTSTATUS Discover(WDFDEVICE device, WDFREQUEST request, ULONG_PTR *written) {
     const size_t replyCapacity = sizeof(DiscoveryReply) + L2CAP_DEFAULT_MTU;
-    if (outLength < replyCapacity) {
-        return STATUS_BUFFER_TOO_SMALL;
-    }
 
     DiscoveryReply *reply = NULL;
     NTSTATUS status = WdfRequestRetrieveOutputBuffer(request, replyCapacity, (void **)&reply, NULL);
@@ -156,7 +154,7 @@ static NTSTATUS Discover(WDFDEVICE device, WDFREQUEST request, size_t outLength,
         UCHAR discover[] = {0x10, 0x01};
         if (NT_SUCCESS(status)) status = OpenLdacWritePacket(&channel, discover, sizeof(discover));
         if (NT_SUCCESS(status)) {
-            status = OpenLdacReadPacket(&channel, response, L2CAP_DEFAULT_MTU, &received);
+            status = OpenLdacReadPacket(&channel, response, L2CAP_DEFAULT_MTU, 2000, &received);
             if (NT_SUCCESS(status) &&
                 (received < 2 || (received % 2) != 0 || response[0] != 0x12 || response[1] != 0x01))
                 status = STATUS_DEVICE_PROTOCOL_ERROR;
@@ -171,8 +169,27 @@ static NTSTATUS Discover(WDFDEVICE device, WDFREQUEST request, size_t outLength,
 
 static NTSTATUS Bridge(WDFDEVICE device, ProfileContext *context, WDFREQUEST request, size_t outLength,
                        size_t inLength, ULONG code, ULONG_PTR *written) {
-    if (inLength < sizeof(ChannelRequest) || inLength > sizeof(ChannelRequest) + L2CAP_DEFAULT_MTU ||
-        (code != IOCTL_OPENLDAC_SEND && inLength != sizeof(ChannelRequest)))
+    switch (code) {
+    case IOCTL_OPENLDAC_OPEN:
+        if (outLength != sizeof(ChannelReply)) return STATUS_INVALID_BUFFER_SIZE;
+        break;
+    case IOCTL_OPENLDAC_SEND:
+        if (outLength != 0 || inLength <= sizeof(ChannelRequest) ||
+            inLength > sizeof(ChannelRequest) + L2CAP_DEFAULT_MTU)
+            return STATUS_INVALID_BUFFER_SIZE;
+        break;
+    case IOCTL_OPENLDAC_RECEIVE:
+    case IOCTL_OPENLDAC_POLL:
+        if (outLength < L2CAP_MIN_MTU || outLength > L2CAP_DEFAULT_MTU)
+            return STATUS_INVALID_BUFFER_SIZE;
+        break;
+    case IOCTL_OPENLDAC_CLOSE:
+        if (outLength != 0) return STATUS_INVALID_BUFFER_SIZE;
+        break;
+    default:
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+    if (code != IOCTL_OPENLDAC_SEND && inLength != sizeof(ChannelRequest))
         return STATUS_INVALID_BUFFER_SIZE;
 
     ChannelRequest *header = NULL;
@@ -197,21 +214,21 @@ static NTSTATUS Bridge(WDFDEVICE device, ProfileContext *context, WDFREQUEST req
         return STATUS_SUCCESS;
     }
     case IOCTL_OPENLDAC_SEND:
-        if (outLength != 0) return STATUS_INVALID_BUFFER_SIZE;
         return OpenLdacWritePacket(channel, header + 1, (ULONG)(inLength - sizeof(*header)));
-    case IOCTL_OPENLDAC_RECEIVE: {
-        if (outLength > L2CAP_DEFAULT_MTU) return STATUS_INVALID_BUFFER_SIZE;
+    case IOCTL_OPENLDAC_RECEIVE:
+    case IOCTL_OPENLDAC_POLL: {
+        if (code == IOCTL_OPENLDAC_POLL && index != SignallingChannel) return STATUS_INVALID_PARAMETER;
         if (channel->Handle == NULL) return STATUS_INVALID_DEVICE_STATE;
         void *packet = NULL;
         status = WdfRequestRetrieveOutputBuffer(request, channel->ReceiveMtu, &packet, NULL);
         if (!NT_SUCCESS(status)) return status;
         ULONG received = 0;
-        status = OpenLdacReadPacket(channel, packet, (ULONG)outLength, &received);
+        const ULONG timeoutMs = code == IOCTL_OPENLDAC_POLL ? 5 : 2000;
+        status = OpenLdacReadPacket(channel, packet, (ULONG)outLength, timeoutMs, &received);
         if (NT_SUCCESS(status)) *written = received;
         return status;
     }
     case IOCTL_OPENLDAC_CLOSE:
-        if (outLength != 0) return STATUS_INVALID_BUFFER_SIZE;
         return index == SignallingChannel ? CloseChannels(context) : OpenLdacCloseChannel(channel);
     default:
         return STATUS_INVALID_DEVICE_REQUEST;
@@ -226,8 +243,12 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
     NTSTATUS status;
     if (!context->Powered) status = STATUS_DEVICE_NOT_READY;
     else if (code == IOCTL_OPENLDAC_DISCOVER) {
-        status = inLength != 0 || context->Channels[SignallingChannel].Handle != NULL
-            ? STATUS_INVALID_DEVICE_STATE : Discover(device, request, outLength, &written);
+        if (inLength != 0 || outLength != sizeof(DiscoveryReply) + L2CAP_DEFAULT_MTU)
+            status = STATUS_INVALID_BUFFER_SIZE;
+        else if (context->Channels[SignallingChannel].Handle != NULL)
+            status = STATUS_INVALID_DEVICE_STATE;
+        else
+            status = Discover(device, request, &written);
     } else {
         status = Bridge(device, context, request, outLength, inLength, code, &written);
     }
