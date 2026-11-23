@@ -12,7 +12,16 @@ The analysis transform takes one PCM hop per channel, applies a sine-squared win
 
 Spectral normalization groups 128 bins into 26 quantization units and 256 bins into 34. It normalizes each group independently and produces a five-bit scale factor index. All 240 scale factor indices matched the compiled AOSP reference for those eight inputs. Given the same spectral bins, the normalized output also matched exactly. [AOSP quantization units](https://android.googlesource.com/platform/external/libldac/+/eeee1a3f5f8df1282e3a6d297085885fd886737b/src/tables_ldac.c) · [AOSP normalization](https://android.googlesource.com/platform/external/libldac/+/eeee1a3f5f8df1282e3a6d297085885fd886737b/src/quant_ldac.c)
 
-The Rust encoder emits 48 kHz stereo frames of 220 bytes (660 kbps) or 330 bytes (990 kbps). It uses one scale per corresponding pair of left and right quantization units. It uses spare bits to increase precision in the lower-frequency units. Given synthetic stereo tones at 440 Hz and 997 Hz, an independent decoder processed 751 frames per clip and recovered both channels at approximately 70 dB SNR. With two channels of seeded broadband noise at one-third full scale, the measured SNR over a matched interval was 31.63 dB at 660 kbps and 51.86 dB at 990 kbps. The decoded signal had a one-hop delay of 128 samples. The XM5 also played Windows music at both bitrates in separate 30-second tests. Other sample rates and quality across music material remain to be tested. [Independent decoder revision](https://github.com/hegdi/libldacdec/tree/7f3bd6cc1586b764b02f2e4f20b16c7ff18758b9)
+The Rust encoder emits stereo LDAC at 44.1, 48, 88.2 or 96 kHz with 110, 220 or 330 bytes per frame. It uses one scale per corresponding pair of left and right quantization units and allocates spare bits to lower-frequency units. At 48 kHz, two channels of seeded broadband noise at one-third full scale measured 31.63 dB SNR at 660 kbps and 51.86 dB at 990 kbps. The decoded signal had a one-hop delay. The XM5 played Windows music at both bitrates at 48 kHz in separate 30-second USB tests. The USB desktop playback path is still fixed at 48 kHz. [Independent decoder revision](https://github.com/hegdi/libldacdec/tree/7f3bd6cc1586b764b02f2e4f20b16c7ff18758b9)
+
+One-second stereo fixtures from `cargo run --release -p ldac-core --example ldac-lab -- output.ldac 96000 990` use 440 Hz on the left and 997 Hz on the right. The independent decoder accepted every frame at all 12 rate and size combinations. The table shows SNR over the aligned tone interval, omitting the start and tail. This test measures synthetic tones, so it does not establish music quality or useful bandwidth at the higher rates.
+
+| Sample rate | 110 bytes per frame | 220 bytes per frame | 330 bytes per frame |
+| --- | ---: | ---: | ---: |
+| 44.1 kHz | 51.19 dB | 70.11 dB | 70.11 dB |
+| 48 kHz | 51.56 dB | 70.04 dB | 70.04 dB |
+| 88.2 kHz | 51.12 dB | 70.07 dB | 70.07 dB |
+| 96 kHz | 51.58 dB | 70.07 dB | 70.07 dB |
 
 ## Reference playback clips
 

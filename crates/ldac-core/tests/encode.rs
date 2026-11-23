@@ -1,7 +1,27 @@
 use ldac_core::{
     Channels, Frame, Rate,
-    encode::{Quality, Stereo48},
+    encode::{Quality, Stereo, Stereo48},
 };
+
+#[test]
+fn uses_the_native_hop_and_frame_header_at_each_rate() {
+    for rate in [Rate::Hz44100, Rate::Hz48000, Rate::Hz88200, Rate::Hz96000] {
+        let hop = usize::from(rate.samples_per_channel());
+        let pcm = (0..hop)
+            .map(|index| (index as f64 * 0.11).sin() * 0.25)
+            .collect::<Vec<_>>();
+        for mode in [Quality::Kbps330, Quality::Kbps660, Quality::Kbps990] {
+            let mut encoder = Stereo::new(rate, mode);
+            assert!(encoder.encode(&pcm[..hop - 1], &pcm).is_err());
+            let encoded = encoder.encode(&pcm, &pcm).unwrap();
+            let (frame, remaining) = Frame::read(&encoded).unwrap();
+            assert!(remaining.is_empty());
+            assert_eq!(frame.header.rate(), rate);
+            assert_eq!(frame.header.channels(), Channels::Stereo);
+            assert_eq!(encoded.len(), mode.frame_bytes());
+        }
+    }
+}
 
 #[test]
 fn writes_complete_frames_at_each_supported_bitrate() {

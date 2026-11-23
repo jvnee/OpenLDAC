@@ -16,6 +16,16 @@ pub enum Rate {
 }
 
 impl Rate {
+    pub const fn from_hertz(rate: u32) -> Option<Self> {
+        match rate {
+            44_100 => Some(Self::Hz44100),
+            48_000 => Some(Self::Hz48000),
+            88_200 => Some(Self::Hz88200),
+            96_000 => Some(Self::Hz96000),
+            _ => None,
+        }
+    }
+
     pub const fn hertz(self) -> u32 {
         match self {
             Self::Hz44100 => 44_100,

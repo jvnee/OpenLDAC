@@ -1,4 +1,4 @@
-//! Fixed-rate 48 kHz stereo LDAC encoding.
+//! Fixed-rate stereo LDAC encoding.
 
 use crate::mdct::Analysis;
 use crate::spectrum::{apply_scale, scale_factor_index, unit_widths};
@@ -41,26 +41,54 @@ pub enum Error {
 
 /// Encodes stereo with shared scale factors and a piecewise constant precision gradient.
 pub struct Stereo48 {
+    encoder: Stereo,
+}
+
+impl Stereo48 {
+    pub fn new(quality: Quality) -> Self {
+        Self {
+            encoder: Stereo::new(Rate::Hz48000, quality),
+        }
+    }
+
+    pub fn set_quality(&mut self, quality: Quality) {
+        self.encoder.set_quality(quality);
+    }
+
+    /// Encode one hop per channel. Feed a final zero hop to emit trailing overlap.
+    pub fn encode(&mut self, left: &[f64; HOP], right: &[f64; HOP]) -> Result<Vec<u8>, Error> {
+        self.encoder.encode(left, right)
+    }
+}
+
+/// Encodes stereo at any LDAC sample rate using its native transform size.
+pub struct Stereo {
+    rate: Rate,
     quality: Quality,
     left: Analysis,
     right: Analysis,
 }
 
-impl Stereo48 {
+impl Stereo {
     pub fn set_quality(&mut self, quality: Quality) {
         self.quality = quality;
     }
 
-    pub fn new(quality: Quality) -> Self {
+    pub fn new(rate: Rate, quality: Quality) -> Self {
         Self {
+            rate,
             quality,
-            left: Analysis::new(Rate::Hz48000),
-            right: Analysis::new(Rate::Hz48000),
+            left: Analysis::new(rate),
+            right: Analysis::new(rate),
         }
     }
 
     /// Encode one hop per channel. Feed a final zero hop to emit trailing overlap.
-    pub fn encode(&mut self, left: &[f64; HOP], right: &[f64; HOP]) -> Result<Vec<u8>, Error> {
+    pub fn encode(&mut self, left: &[f64], right: &[f64]) -> Result<Vec<u8>, Error> {
+        let hop = usize::from(self.rate.samples_per_channel());
+        if left.len() != hop || right.len() != hop {
+            return Err(Error::InvalidPcm);
+        }
         if left
             .iter()
             .chain(right)
@@ -68,13 +96,13 @@ impl Stereo48 {
         {
             return Err(Error::InvalidPcm);
         }
-        let mut l = [0.0; HOP];
-        let mut r = [0.0; HOP];
+        let mut l = [0.0; 256];
+        let mut r = [0.0; 256];
         self.left
-            .transform(left, &mut l)
+            .transform(left, &mut l[..hop])
             .map_err(|_| Error::InvalidPcm)?;
         self.right
-            .transform(right, &mut r)
+            .transform(right, &mut r[..hop])
             .map_err(|_| Error::InvalidPcm)?;
 
         // Shared indices let the right channel use zero scale factor deltas.
@@ -102,7 +130,7 @@ impl Stereo48 {
         let payload_bytes = frame_bytes - Header::SIZE;
         let allocation = allocate(&indices[..units], payload_bytes * 8)?;
 
-        let header = Header::new(Rate::Hz48000, Channels::Stereo, payload_bytes as u16, 0)
+        let header = Header::new(self.rate, Channels::Stereo, payload_bytes as u16, 0)
             .map_err(|_| Error::BitBudget)?;
         let mut bits = BitWriter {
             bytes: header.bytes().to_vec(),
