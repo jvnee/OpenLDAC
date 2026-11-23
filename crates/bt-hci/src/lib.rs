@@ -3,6 +3,7 @@
 //! USB HCI command and Command Complete framing for the controller probe.
 
 pub mod acl;
+pub mod adaptive;
 pub mod inquiry;
 pub mod link;
 pub mod pairing;

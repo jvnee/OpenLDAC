@@ -218,8 +218,8 @@
           </StackPanel>
         </Grid>
         <Grid Grid.Row="1" Margin="0,19,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Border Grid.ColumnSpan="3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Border Grid.ColumnSpan="4" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
           <StackPanel Margin="0,12,10,0">
             <TextBlock Text="Codec" Style="{StaticResource Label}"/>
             <TextBlock x:Name="Codec" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
@@ -228,9 +228,13 @@
             <TextBlock Text="Sample rate" Style="{StaticResource Label}"/>
             <TextBlock x:Name="SampleRate" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
           </StackPanel>
-          <StackPanel Grid.Column="2" Margin="0,12,0,0">
+          <StackPanel Grid.Column="2" Margin="0,12,10,0">
             <TextBlock Text="Channel mode" Style="{StaticResource Label}"/>
             <TextBlock x:Name="Channels" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
+          </StackPanel>
+          <StackPanel Grid.Column="3" Margin="0,12,0,0">
+            <TextBlock Text="PCM bit depth" Style="{StaticResource Label}"/>
+            <TextBlock x:Name="ActivePcmDepth" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
           </StackPanel>
         </Grid>
       </Grid>
@@ -267,9 +271,32 @@
       <StackPanel Grid.Column="2">
         <DockPanel Margin="0,0,0,13">
           <Button x:Name="Defaults" Content="Use _default" Padding="10,6" DockPanel.Dock="Right"/>
-          <TextBlock Text="Change bitrate" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <TextBlock Text="Audio settings" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
-        <TextBlock Text="LDAC at 48 kHz in stereo" Style="{StaticResource Label}" Margin="0,0,0,9"/>
+        <DockPanel Margin="0,0,0,7">
+          <CheckBox x:Name="AutoBitrate" DockPanel.Dock="Right" Content="_Auto bitrate" AutomationProperties.Name="Auto bitrate"
+                    ToolTip="Lower bitrate when the connection struggles. The selected preset is the maximum." Cursor="Hand">
+            <CheckBox.Template>
+              <ControlTemplate TargetType="CheckBox">
+                <StackPanel Orientation="Horizontal" Background="Transparent">
+                  <Border x:Name="AutoBox" Width="15" Height="15" CornerRadius="4" Background="#232323" BorderBrush="#747474"
+                          BorderThickness="1" VerticalAlignment="Center" Margin="0,0,7,0">
+                    <Path x:Name="AutoCheck" Data="M 0,3 L 3,6 L 8,0" Width="8" Height="6" Stroke="#F2F2F2" StrokeThickness="1.5"
+                          Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <ContentPresenter RecognizesAccessKey="True" VerticalAlignment="Center" TextElement.Foreground="{StaticResource Paper}"/>
+                </StackPanel>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsChecked" Value="True"><Setter TargetName="AutoCheck" Property="Visibility" Value="Visible"/></Trigger>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="AutoBox" Property="Background" Value="#3C3C3C"/></Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="AutoBox" Property="BorderBrush" Value="White"/></Trigger>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".48"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </CheckBox.Template>
+          </CheckBox>
+          <TextBlock Text="LDAC bitrate" FontWeight="SemiBold"/>
+        </DockPanel>
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
             <RadioButton x:Name="Quality330" GroupName="Bitrate" AutomationProperties.Name="Low, 330 kbps">
@@ -291,8 +318,16 @@
               </StackPanel>
             </RadioButton>
           </Grid>
-        <TextBlock x:Name="SetupHint" Text="You can change the bitrate during playback." Style="{StaticResource Label}"
-                   AutomationProperties.LiveSetting="Polite" Margin="0,9,0,0"/>
+        <TextBlock Text="PCM bit depth" FontWeight="SemiBold" Margin="0,14,0,7"
+                   ToolTip="Sample precision before LDAC encoding. The Windows output format is set separately."/>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <RadioButton x:Name="Depth16" GroupName="PcmDepth" Content="16-bit" AutomationProperties.Name="16-bit PCM"/>
+          <RadioButton x:Name="Depth24" Grid.Column="2" GroupName="PcmDepth" IsChecked="True" Content="24-bit" AutomationProperties.Name="24-bit PCM"/>
+          <RadioButton x:Name="Depth32" Grid.Column="4" GroupName="PcmDepth" Content="32-bit" AutomationProperties.Name="32-bit PCM"/>
+        </Grid>
+        <TextBlock x:Name="SetupHint" Text="PCM bit depth applies before LDAC encoding." Style="{StaticResource Label}"
+                   AutomationProperties.LiveSetting="Polite" Margin="0,8,0,0"/>
       </StackPanel>
     </Grid>
     </ScrollViewer>

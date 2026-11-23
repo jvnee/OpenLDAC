@@ -33,3 +33,26 @@ fn media_connection_allows_multi_slot_basic_rate_and_edr_packets() {
     expected[9..11].copy_from_slice(&0xcc18_u16.to_le_bytes());
     assert_eq!(connect.media_packet(), expected);
 }
+#[test]
+fn parses_classic_link_rssi_for_the_requested_handle() {
+    use bt_hci::{EventError, link::ReadRssi};
+
+    let request = ReadRssi(0x003c);
+    assert_eq!(request.packet(), [5, 0x14, 2, 0x3c, 0]);
+    assert_eq!(
+        request.response(&[0x0e, 7, 1, 5, 0x14, 0, 0x3c, 0, 0xf6]),
+        Some(Ok(-10))
+    );
+    assert_eq!(
+        request.response(&[0x0e, 7, 1, 5, 0x14, 0, 0x3d, 0, 0xf6]),
+        None
+    );
+    assert_eq!(
+        request.response(&[0x0e, 4, 1, 5, 0x14, 1]),
+        Some(Err(EventError::Status(1)))
+    );
+    assert_eq!(
+        request.response(&[0x0f, 4, 0x11, 1, 5, 0x14]),
+        Some(Err(EventError::Status(0x11)))
+    );
+}

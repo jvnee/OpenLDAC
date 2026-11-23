@@ -157,6 +157,13 @@ impl Interface {
     }
 
     fn send_command(&self, packet: &mut [u8]) -> Result<(), String> {
+        Self::send_control_command(self.handle, packet)
+    }
+
+    fn send_control_command(
+        handle: WINUSB_INTERFACE_HANDLE,
+        packet: &mut [u8],
+    ) -> Result<(), String> {
         let length = packet.len() as u16;
         let setup = WINUSB_SETUP_PACKET {
             RequestType: 0x20,
@@ -170,7 +177,7 @@ impl Interface {
         check(
             unsafe {
                 WinUsb_ControlTransfer(
-                    self.handle,
+                    handle,
                     setup,
                     packet.as_mut_ptr(),
                     u32::from(length),

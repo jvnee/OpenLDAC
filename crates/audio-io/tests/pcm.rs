@@ -1,4 +1,4 @@
-use audio_io::PcmFormat;
+use audio_io::{PcmDepth, PcmFormat};
 
 #[test]
 fn stereo_pcm_keeps_channel_order_and_uses_the_full_signed_range() {
@@ -52,4 +52,27 @@ fn accepts_packed_24_bit_and_32_bit_integer_stereo() {
             .collect::<Vec<_>>(),
         [[-1.0, 2_147_483_647.0 / 2_147_483_648.0], [0.5, -0.5]]
     );
+}
+
+#[test]
+fn selected_depth_rounds_to_the_pcm_grid_and_saturates_at_full_scale() {
+    for bits in [16, 24, 32] {
+        let depth = PcmDepth::from_bits(bits).unwrap();
+        let step = 2_f64.powi(1 - i32::from(bits));
+        assert_eq!(depth.bits(), bits);
+        assert_eq!(depth.quantize(0.25 * step), 0.0);
+        assert_eq!(depth.quantize(0.75 * step), step);
+        assert_eq!(depth.quantize(-0.75 * step), -step);
+        assert_eq!(depth.quantize(1.0), 1.0 - step);
+        assert_eq!(depth.quantize(-1.0), -1.0);
+    }
+    assert!(PcmDepth::from_bits(20).is_none());
+}
+
+#[test]
+fn higher_depth_keeps_samples_that_round_to_silence_in_lower_modes() {
+    let sample = 2_f64.powi(-25);
+    assert_eq!(PcmDepth::Bits16.quantize(sample), 0.0);
+    assert_eq!(PcmDepth::Bits24.quantize(sample), 0.0);
+    assert_eq!(PcmDepth::Bits32.quantize(sample), sample);
 }

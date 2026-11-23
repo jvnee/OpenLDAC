@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use audio_io::loopback::Loopback;
+use audio_io::{PcmDepth, loopback::Loopback};
 use ldac_core::{
     Rate,
     encode::{Quality, Stereo48},
@@ -23,6 +24,8 @@ pub(super) struct Batch {
     pub bytes: Vec<u8>,
     pub samples: u64,
     pub quality: Quality,
+    pub depth: Option<PcmDepth>,
+    pub adaptive: bool,
 }
 
 pub(super) struct EncodedQueue {
@@ -58,6 +61,7 @@ pub(super) fn produce(
     mut quality: Quality,
     payload_limit: usize,
     bitrate_file: Option<&std::path::Path>,
+    radio_limit: &AtomicU32,
     sender: SyncSender<Batch>,
 ) -> Result<(), String> {
     let _priority = AudioPriority::enter();
@@ -66,6 +70,9 @@ pub(super) fn produce(
         println!("OPENLDAC_PCM {:?}", capture.pcm_format());
     }
     let mut encoder = Stereo48::new(quality);
+    let mut ceiling = quality;
+    let mut depth = None;
+    let mut adaptive = false;
     let mut samples = VecDeque::new();
     let mut origin = Instant::now() + Duration::from_millis(32);
     let mut encoded_samples = 0;
@@ -84,17 +91,36 @@ pub(super) fn produce(
         if now >= next_setting {
             next_setting = now + Duration::from_millis(250);
             if let Some(value) = bitrate_file.and_then(|path| std::fs::read_to_string(path).ok()) {
-                let requested = value
-                    .trim()
-                    .parse()
-                    .ok()
+                let mut fields = value.split_whitespace();
+                if let Some(requested) = fields
+                    .next()
+                    .and_then(|value| value.parse().ok())
                     .and_then(Quality::from_kbps)
-                    .unwrap_or(quality);
-                if requested.frame_bytes() <= payload_limit && requested != quality {
-                    quality = requested;
-                    encoder.set_quality(quality);
+                    .filter(|requested| requested.frame_bytes() <= payload_limit)
+                {
+                    ceiling = requested;
+                }
+                if let Some(requested) = fields
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .and_then(PcmDepth::from_bits)
+                {
+                    depth = Some(requested);
+                }
+                if let Some(mode) = fields.next() {
+                    adaptive = mode == "auto";
                 }
             }
+        }
+        let requested = if adaptive {
+            let limit = radio_limit.load(Ordering::Relaxed);
+            Quality::from_kbps(limit.min(ceiling.frame_bytes() as u32 * 3)).unwrap_or(ceiling)
+        } else {
+            ceiling
+        };
+        if requested != quality {
+            quality = requested;
+            encoder.set_quality(quality);
         }
         let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
         let measure = Instant::now();
@@ -109,7 +135,11 @@ pub(super) fn produce(
             let mut left = [0.0; HOP];
             let mut right = [0.0; HOP];
             for (l, r) in left.iter_mut().zip(&mut right) {
-                [*l, *r] = samples.pop_front().unwrap_or([0.0; 2]);
+                let frame = samples.pop_front().unwrap_or([0.0; 2]);
+                [*l, *r] = match depth {
+                    Some(depth) => frame.map(|sample| depth.quantize(sample)),
+                    None => frame,
+                };
             }
             encoded.extend(
                 encoder
@@ -123,6 +153,8 @@ pub(super) fn produce(
             bytes: encoded,
             samples: batch_samples,
             quality,
+            depth,
+            adaptive,
         }) {
             Ok(()) => (),
             Err(TrySendError::Full(_)) => dropped += 1,

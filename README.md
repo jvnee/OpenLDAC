@@ -11,11 +11,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File app/build.ps1
 & .\target\OpenLDAC\OpenLDAC.exe
 ```
 
-Keep the contents of `target/OpenLDAC` together. Select the Barrot adapter and your headphones, pair once in OpenLDAC, and start playback. The app captures the default Windows playback output. The stream view reports the codec, sampling frequency, channel mode, measured encoded bitrate, and the Windows input format. Under **Change bitrate**, choose Low (330 kbps), Balanced (660 kbps), or High (990 kbps) before or during playback.
+Keep the contents of `target/OpenLDAC` together. Select the Barrot adapter and your headphones, pair once in OpenLDAC, and start playback. The app captures the default Windows playback output. The stream view reports the codec, sampling frequency, channel mode, measured encoded bitrate, active PCM bit depth, and the Windows input format.
+
+In **Audio settings**, choose a **LDAC bitrate** of 330, 660, or 990 kbps and a **PCM bit depth** of 16, 24, or 32 bits. Both settings can change during playback. OpenLDAC rounds the captured samples to the selected PCM precision before LDAC encoding. Higher bit depths preserve more of the captured sample precision when the source provides it. The Windows mix format is managed separately by Windows.
+
+Enable **Auto bitrate** to use the selected LDAC preset as a ceiling. OpenLDAC can step down when it sees sustained weak Classic Bluetooth signal or transmit congestion, then step back up after the link settles. It can still respond to congestion if the controller does not report signal strength.
 
 OpenLDAC uses WinUSB to take temporary control of the selected USB adapter. **Driver options** lets you install WinUSB manually or restore the original Bluetooth driver. Playback and driver changes ask for Windows administrator approval. Stopping playback restores the Windows driver. Pairing with OpenLDAC can replace the headphones’ Windows bond on the same adapter.
 
-The engine currently streams LDAC at 48 kHz in stereo. Support for other codecs and sample rates, automatic bitrate adaptation, and integration as a Windows Bluetooth audio driver are outstanding.
+The engine currently streams LDAC at 48 kHz in stereo. Support for other codecs, selectable sample rates, and integration as a Windows Bluetooth audio driver is outstanding.
 
 ## Run the checks
 

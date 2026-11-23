@@ -69,7 +69,8 @@ internal static class OpenLdac {
 internal sealed class Dashboard {
     private readonly Window window;
     private readonly ComboBox adapter, headphones;
-    private readonly RadioButton compact, standard, high;
+    private readonly RadioButton compact, standard, high, depth16, depth24, depth32;
+    private readonly CheckBox autoBitrate;
     private readonly Button play, pair, install, restore, refresh, reconnect;
     private readonly Expander driverOptions;
     private readonly DispatcherTimer timer;
@@ -79,6 +80,9 @@ internal sealed class Dashboard {
     private string session, action, activeHeadset, log;
     private string pcmFormat;
     private string livePreset;
+    private string linkState;
+    private string audioSettingsError;
+    private int liveDepth;
     private bool scanning, stopping, closePending, active, restartPending;
     private bool recoveryWasAvailable;
     private int maxBitrate = 990;
@@ -91,6 +95,10 @@ internal sealed class Dashboard {
         compact = View<RadioButton>("Quality330");
         standard = View<RadioButton>("Quality660");
         high = View<RadioButton>("Quality990");
+        depth16 = View<RadioButton>("Depth16");
+        depth24 = View<RadioButton>("Depth24");
+        depth32 = View<RadioButton>("Depth32");
+        autoBitrate = View<CheckBox>("AutoBitrate");
         play = View<Button>("Play");
         pair = View<Button>("Pair");
         install = View<Button>("Install");
@@ -100,9 +108,12 @@ internal sealed class Dashboard {
         driverOptions = View<Expander>("DriverOptions");
         driverOptions.Expanded += AnimateDriverOptions;
         driverOptions.Collapsed += AnimateDriverOptions;
-        ObservePreset(compact);
-        ObservePreset(standard);
-        ObservePreset(high);
+        foreach (var preset in new[] {compact, standard, high, depth16, depth24, depth32}) {
+            ObservePreset(preset);
+            preset.Checked += delegate { AudioSettingsChanged(); };
+        }
+        autoBitrate.Checked += delegate { AudioSettingsChanged(); };
+        autoBitrate.Unchecked += delegate { AudioSettingsChanged(); };
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         timer.Tick += delegate { Tick(); };
         window.Loaded += async delegate { await Discover(); timer.Start(); };
@@ -121,11 +132,10 @@ internal sealed class Dashboard {
             if (high.IsEnabled) high.IsChecked = true;
             else if (standard.IsEnabled) standard.IsChecked = true;
             else compact.IsChecked = true;
+            depth24.IsChecked = true;
+            autoBitrate.IsChecked = false;
         };
         View<Button>("Logs").Click += delegate { ShowLog(); };
-        compact.Checked += delegate { QualityChanged(); };
-        standard.Checked += delegate { QualityChanged(); };
-        high.Checked += delegate { QualityChanged(); };
         adapter.SelectionChanged += delegate { UpdateButtons(); };
         headphones.SelectionChanged += delegate { UpdateButtons(); };
         UpdateButtons();
@@ -177,6 +187,13 @@ internal sealed class Dashboard {
         get {
             if (compact.IsChecked == true) return 330;
             return standard.IsChecked == true ? 660 : 990;
+        }
+    }
+
+    private int BitDepth {
+        get {
+            if (depth16.IsChecked == true) return 16;
+            return depth32.IsChecked == true ? 32 : 24;
         }
     }
 
@@ -232,12 +249,14 @@ internal sealed class Dashboard {
             var id = Guid.NewGuid().ToString("N");
             session = Path.Combine(OpenLdac.Data, "sessions", id);
             pcmFormat = null;
+            audioSettingsError = null;
+            linkState = null;
             Directory.CreateDirectory(session);
             log = Path.Combine(session, "audio.log");
             action = nextAction;
             activeHeadset = peer == null ? null : peer.Name;
             if (peer != null) File.WriteAllText(preferences, peer.Id);
-            File.WriteAllText(Path.Combine(session, "bitrate"), Bitrate.ToString());
+            WriteAudioSettings();
             var script = Path.Combine(OpenLdac.Bundle, "Session.ps1");
             var arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File " + Quote(script)
                 + " -Action " + nextAction + " -Instance " + Quote(radio.Id) + " -Session " + id
@@ -288,6 +307,8 @@ internal sealed class Dashboard {
             return;
         }
         var lines = Tail(log);
+        var link = lines.LastOrDefault(line => line.StartsWith("OPENLDAC_LINK ", StringComparison.Ordinal));
+        if (link != null) linkState = link.Substring("OPENLDAC_LINK ".Length);
         if (pcmFormat == null) {
             foreach (var line in lines) {
                 switch (line) {
@@ -300,15 +321,16 @@ internal sealed class Dashboard {
             }
         }
         for (int i = lines.Length - 1; i >= 0; i--) {
-            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM LDAC 48000 Stereo (330|660|990) (330|660|990)(?: ([0-9]{1,4}))?$");
+            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM LDAC 48000 Stereo (330|660|990) (330|660|990) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
             maxBitrate = int.Parse(stream.Groups[2].Value);
             if (Bitrate > maxBitrate) {
                 if (maxBitrate == 660) standard.IsChecked = true;
                 else compact.IsChecked = true;
             }
-            var value = stream.Groups[3].Success ? stream.Groups[3].Value : "—";
-            Present("Streaming", "Sending the Windows default audio output to your headphones.", stream.Groups[1].Value, value);
+            var value = stream.Groups[4].Success ? stream.Groups[4].Value : "—";
+            Present("Streaming", "Sending the Windows default audio output to your headphones.", stream.Groups[1].Value, value,
+                int.Parse(stream.Groups[3].Value));
             UpdateButtons();
             return;
         }
@@ -365,39 +387,63 @@ internal sealed class Dashboard {
         Stop();
     }
 
-    private void QualityChanged() {
+    private void WriteAudioSettings() {
+        var path = Path.Combine(session, "bitrate");
+        var settings = Bitrate + " " + BitDepth + (autoBitrate.IsChecked == true ? " auto" : " manual");
+        if (!File.Exists(path)) {
+            File.WriteAllText(path, settings);
+            return;
+        }
+        var update = path + ".next";
+        File.WriteAllText(update, settings);
+        File.Replace(update, path, null);
+    }
+
+    private void AudioSettingsChanged() {
+        audioSettingsError = null;
         if (worker != null) {
-            try { File.WriteAllText(Path.Combine(session, "bitrate"), Bitrate.ToString()); }
-            catch (Exception error) { Text("Footer", error.Message); }
+            try { WriteAudioSettings(); }
+            catch (IOException) { audioSettingsError = "Could not change audio settings. Try another preset."; }
+            catch (UnauthorizedAccessException) { audioSettingsError = "Windows blocked the audio settings change."; }
         } else if (!active) {
             Text("Rate", Bitrate.ToString());
         }
-        ShowBitrateHint();
+        ShowAudioSettingsHint();
     }
 
-    private void Present(string state, string message, string configured = null, string measured = null) {
+    private void Present(string state, string message, string configured = null, string measured = null, int depth = 0) {
         active = configured != null;
         livePreset = configured;
+        liveDepth = depth;
         Text("Status", state);
         Text("Explanation", message);
         var peer = headphones.SelectedItem as Choice;
         Text("Destination", (worker != null ? activeHeadset : peer == null ? null : peer.Name) ?? "Bluetooth audio");
         Text("Rate", active ? measured : Bitrate.ToString());
-        Text("Format", active ? "Live bitrate / " + configured + " kbps preset" : "Target bitrate");
+        Text("Format", active ? "Live bitrate / " + configured + " kbps mode" : "Target bitrate");
         Text("Codec", active ? "LDAC" : "—");
         Text("SampleRate", active ? "48 kHz" : "—");
         Text("Channels", active ? "Stereo" : "—");
+        Text("ActivePcmDepth", active && liveDepth != 0 ? liveDepth + "-bit" : "—");
         Text("Footer", active && pcmFormat != null ? "Windows default audio / " + pcmFormat : "Windows default audio");
-        ShowBitrateHint();
+        ShowAudioSettingsHint();
         View<System.Windows.Shapes.Ellipse>("Activity").Fill = new SolidColorBrush(active
             ? Color.FromRgb(232, 232, 232) : Color.FromRgb(158, 158, 158));
     }
 
-    private void ShowBitrateHint() {
-        string hint = "You can change the bitrate during playback.";
-        if (active && livePreset != Bitrate.ToString()) hint = "Switching to " + Bitrate + " kbps…";
+    private void ShowAudioSettingsHint() {
+        string hint = "PCM bit depth applies before LDAC encoding.";
+        bool adaptive = autoBitrate.IsChecked == true;
+        bool ratePending = active && (adaptive ? int.Parse(livePreset) > Bitrate : livePreset != Bitrate.ToString());
+        bool depthPending = active && liveDepth != BitDepth;
+        if (ratePending && depthPending) hint = "Applying bitrate and PCM bit depth…";
+        else if (ratePending) hint = "Switching to " + Bitrate + " kbps…";
+        else if (depthPending) hint = "Switching to " + BitDepth + "-bit PCM…";
+        else if (active && adaptive && int.Parse(livePreset) < Bitrate) hint = "Auto bitrate is using " + livePreset + " kbps.";
+        else if (active && adaptive && linkState == "congestion-only") hint = "Auto bitrate is monitoring transmit congestion.";
+        else if (adaptive) hint = "Auto bitrate uses your selected preset as the maximum.";
         else if (active && maxBitrate < 990) hint = "This connection supports up to " + maxBitrate + " kbps.";
-        Text("SetupHint", hint);
+        Text("SetupHint", audioSettingsError ?? hint);
     }
 
     private void UpdateButtons() {
@@ -425,6 +471,8 @@ internal sealed class Dashboard {
         compact.IsEnabled = canSetBitrate;
         standard.IsEnabled = canSetBitrate && (!active || maxBitrate >= 660);
         high.IsEnabled = canSetBitrate && (!active || maxBitrate >= 990);
+        depth16.IsEnabled = depth24.IsEnabled = depth32.IsEnabled = canSetBitrate;
+        autoBitrate.IsEnabled = canSetBitrate;
         View<Button>("Defaults").IsEnabled = canSetBitrate;
     }
 
@@ -456,7 +504,8 @@ internal sealed class Dashboard {
         adapter.SelectedIndex = headphones.SelectedIndex = 0;
         if (mode == "--snapshot-stream") {
             pcmFormat = "32-bit float";
-            Present("Streaming", "Sending the Windows default audio output to your headphones.", "990", "990");
+            autoBitrate.IsChecked = true;
+            Present("Streaming", "Sending the Windows default audio output to your headphones.", "660", "659", 24);
             play.Content = "_Stop playback";
             pair.Visibility = Visibility.Collapsed;
             restore.IsEnabled = install.IsEnabled = refresh.IsEnabled = false;

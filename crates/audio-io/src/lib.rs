@@ -12,6 +12,35 @@ pub enum PcmFormat {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum PcmDepth {
+    Bits16 = 16,
+    Bits24 = 24,
+    Bits32 = 32,
+}
+
+impl PcmDepth {
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        match bits {
+            16 => Some(Self::Bits16),
+            24 => Some(Self::Bits24),
+            32 => Some(Self::Bits32),
+            _ => None,
+        }
+    }
+
+    pub const fn bits(self) -> u8 {
+        self as u8
+    }
+
+    /// Round a normalized sample to the signed PCM grid used before encoding.
+    pub fn quantize(self, sample: f64) -> f64 {
+        let scale = f64::from(1_u32 << (self.bits() - 1));
+        (sample * scale).round().clamp(-scale, scale - 1.0) / scale
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PartialFrame;
 
 impl PcmFormat {

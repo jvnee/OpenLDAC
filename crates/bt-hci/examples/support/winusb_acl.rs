@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::ptr::null;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -10,9 +10,11 @@ use bt_avdtp::{
     a2dp::{LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, ldac_stereo},
 };
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
+use bt_hci::adaptive::AdaptiveBitrate;
 use bt_hci::inquiry::Address;
+use bt_hci::link::ReadRssi;
 use bt_hci::pairing::{Action, LinkKey, Pairing};
-use bt_hci::{BufferSize, UsbEvents};
+use bt_hci::{BufferSize, EventError, UsbEvents};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame};
 use ldac_core::{Channels, Rate, encode::Quality};
 use windows_sys::Win32::Devices::Usb::{UsbdPipeTypeBulk, WinUsb_ReadPipe, WinUsb_WritePipe};
@@ -248,26 +250,56 @@ impl Session<'_> {
         stop: (Option<Duration>, Option<&std::path::Path>),
     ) -> Result<(), String> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
-        let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
-        if frames_per_packet == 0 {
+        let quality = if quality.frame_bytes() <= payload_limit {
+            quality
+        } else if bitrate_file.is_some() {
+            highest_quality(payload_limit).ok_or("The peer media MTU cannot carry LDAC audio.")?
+        } else {
             return Err("The peer media MTU is too small for the selected LDAC bitrate.".into());
-        }
+        };
 
+        let radio_limit = AtomicU32::new(990);
         std::thread::scope(|scope| {
             let (sender, receiver) = mpsc::sync_channel(10);
-            let worker = scope
-                .spawn(move || live_audio::produce(quality, payload_limit, bitrate_file, sender));
+            let limit = &radio_limit;
+            let worker = scope.spawn(move || {
+                live_audio::produce(quality, payload_limit, bitrate_file, limit, sender)
+            });
+            let (request, requests) = mpsc::sync_channel(1);
+            let (submission, submissions) = mpsc::channel();
+            // The scoped worker sends control transfers only. The playback thread keeps
+            // exclusive responsibility for events and ACL transfers, and joins before USB closes.
+            let usb_handle = self.usb.handle as usize;
+            let rssi = ReadRssi(self.handle);
+            let radio_worker = scope.spawn(move || {
+                while requests.recv().is_ok() {
+                    let result =
+                        Interface::send_control_command(usb_handle as _, &mut rssi.packet());
+                    if submission.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+            let radio = RadioControl {
+                limit,
+                request,
+                submissions,
+            };
             let result = (|| {
                 let packets = live_audio::EncodedQueue::prime(receiver)?;
                 self.start_stream(source, control, media)?;
                 let kbps = quality.frame_bytes() * 3;
                 println!("Streaming 48 kHz Windows audio at {kbps} kbps. Press Ctrl+C to stop.");
-                self.transmit_loopback(control, media, mtu, stop, packets)
+                self.transmit_loopback(control, media, mtu, stop, packets, &radio)
             })();
+            drop(radio);
+            let radio_result = radio_worker
+                .join()
+                .map_err(|_| "The Bluetooth radio monitor panicked.");
             let capture = worker
                 .join()
                 .map_err(|_| "The Windows audio capture thread panicked.")?;
-            capture.and(result)
+            capture.and(result).and(radio_result.map_err(String::from))
         })
     }
 
@@ -278,12 +310,14 @@ impl Session<'_> {
         mtu: u16,
         (limit, stop_file): (Option<Duration>, Option<&std::path::Path>),
         mut packets: live_audio::EncodedQueue,
+        radio: &RadioControl<'_>,
     ) -> Result<(), String> {
         let _priority = live_audio::AudioPriority::enter();
         let mut rtp = RtpStream::new(0, 0, 1);
         let mut sent = 0;
         let mut samples_sent = 0;
-        let mut active_quality = None;
+        let mut active_format = None;
+        let mut measured_kbps = None;
         let mut measure_at = Instant::now();
         let mut measured_bytes = 0;
         let started = Instant::now();
@@ -291,10 +325,10 @@ impl Session<'_> {
         let mut resyncs = 0;
         let mut max_usb = Duration::ZERO;
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
-        let maximum_kbps = [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
-            .into_iter()
-            .find(|quality| quality.frame_bytes() <= payload_limit)
-            .map_or(0, |quality| quality.frame_bytes() * 3);
+        let maximum_kbps =
+            highest_quality(payload_limit).map_or(0, |quality| quality.frame_bytes() * 3);
+        let mut monitor = LinkMonitor::default();
+        let mut next_radio_check = started;
         let result = (|| {
             while !STOP_PLAYBACK.load(Ordering::Relaxed) {
                 if sent % 4 == 0 && stop_file.is_some_and(std::path::Path::exists) {
@@ -329,25 +363,39 @@ impl Session<'_> {
                     }
                 }
                 self.send_media(media, &payload)?;
-                if active_quality != Some(batch.quality) {
-                    active_quality = Some(batch.quality);
+                let now = Instant::now();
+                if now >= next_radio_check {
+                    next_radio_check = now + Duration::from_secs(1);
+                    monitor.sample(self, radio, now, batch.adaptive);
+                }
+                let format = (batch.quality, batch.depth);
+                let settings_changed = active_format != Some(format);
+                if active_format.map(|(quality, _)| quality) != Some(batch.quality) {
                     measure_at = Instant::now();
                     measured_bytes = 0;
-                    println!(
-                        "OPENLDAC_STREAM LDAC 48000 Stereo {} {maximum_kbps}",
-                        batch.quality.frame_bytes() * 3
-                    );
+                    measured_kbps = None;
                 }
+                active_format = Some(format);
                 measured_bytes += batch.bytes.len();
                 let interval = measure_at.elapsed().as_secs_f64();
-                if interval >= 1.0 {
-                    let kbps = (measured_bytes as f64 * 0.008 / interval).round() as u32;
-                    println!(
-                        "OPENLDAC_STREAM LDAC 48000 Stereo {} {maximum_kbps} {kbps}",
-                        batch.quality.frame_bytes() * 3
-                    );
+                let measured = interval >= 1.0;
+                if measured {
+                    measured_kbps = Some((measured_bytes as f64 * 0.008 / interval).round() as u32);
                     measure_at = Instant::now();
                     measured_bytes = 0;
+                }
+                if settings_changed || measured {
+                    let preset = batch.quality.frame_bytes() * 3;
+                    let depth = batch.depth.map_or(0, audio_io::PcmDepth::bits);
+                    if let Some(kbps) = measured_kbps {
+                        println!(
+                            "OPENLDAC_STREAM LDAC 48000 Stereo {preset} {maximum_kbps} {depth} {kbps}"
+                        );
+                    } else {
+                        println!(
+                            "OPENLDAC_STREAM LDAC 48000 Stereo {preset} {maximum_kbps} {depth}"
+                        );
+                    }
                 }
                 max_usb = max_usb.max(usb_at.elapsed());
                 sent += 1;
@@ -368,6 +416,75 @@ impl Session<'_> {
                 .send(payload)
                 .map_err(description("Build AVDTP media frame"))?,
         )
+    }
+}
+
+fn highest_quality(payload_limit: usize) -> Option<Quality> {
+    [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
+        .into_iter()
+        .find(|quality| quality.frame_bytes() <= payload_limit)
+}
+
+struct RadioControl<'a> {
+    limit: &'a AtomicU32,
+    request: mpsc::SyncSender<()>,
+    submissions: mpsc::Receiver<Result<(), String>>,
+}
+
+#[derive(Default)]
+struct LinkMonitor {
+    policy: AdaptiveBitrate,
+    pending: Option<Instant>,
+    rssi_unavailable: bool,
+}
+
+impl LinkMonitor {
+    fn sample(
+        &mut self,
+        session: &mut Session<'_>,
+        radio: &RadioControl<'_>,
+        now: Instant,
+        enabled: bool,
+    ) {
+        let stalled = std::mem::take(&mut session.credit_wait) >= Duration::from_millis(150);
+        let signal = session.rssi_report.take();
+        if signal.is_some() {
+            self.pending = None;
+        }
+        if matches!(signal, Some(Err(_)))
+            || matches!(radio.submissions.try_recv(), Ok(Err(_)))
+            || self
+                .pending
+                .is_some_and(|sent| now.duration_since(sent) >= Duration::from_secs(3))
+        {
+            self.rssi_unavailable = true;
+        }
+        if !enabled {
+            self.policy = AdaptiveBitrate::default();
+            radio.limit.store(990, Ordering::Relaxed);
+            return;
+        }
+        if !self.rssi_unavailable && self.pending.is_none() {
+            if radio.request.try_send(()).is_ok() {
+                self.pending = Some(now);
+            } else {
+                self.rssi_unavailable = true;
+            }
+        }
+        let weak = stalled || matches!(signal, Some(Ok(rssi)) if rssi < 0);
+        if weak || signal.is_some() || self.rssi_unavailable {
+            radio
+                .limit
+                .store(self.policy.observe(weak), Ordering::Relaxed);
+        }
+        let state = if weak {
+            "weak"
+        } else if self.rssi_unavailable {
+            "congestion-only"
+        } else {
+            "monitoring"
+        };
+        println!("OPENLDAC_LINK {state}");
     }
 }
 
@@ -430,6 +547,8 @@ pub(super) struct Session<'a> {
     acl: AclLink,
     pending_signalling: VecDeque<Vec<u8>>,
     credits: AclCredits,
+    rssi_report: Option<Result<i8, EventError>>,
+    credit_wait: Duration,
 }
 
 impl<'a> Session<'a> {
@@ -469,6 +588,8 @@ impl<'a> Session<'a> {
             pending_signalling: VecDeque::new(),
             credits: AclCredits::new(handle, limits.acl_packets)
                 .map_err(description("Initialize ACL flow control"))?,
+            rssi_report: None,
+            credit_wait: Duration::ZERO,
         };
         usb.set_timeout(interrupt.id, POLL_MS)?;
         Ok(session)
@@ -493,6 +614,11 @@ impl<'a> Session<'a> {
                         "Controller reported an HCI Hardware Error: {:02x?}",
                         event.get(2..).unwrap_or_default()
                     ));
+                }
+                Some(0x0e | 0x0f) => {
+                    if let Some(report) = ReadRssi(self.handle).response(event) {
+                        self.rssi_report = Some(report);
+                    }
                 }
                 _ => self
                     .credits
@@ -600,11 +726,17 @@ impl<'a> Session<'a> {
         for mut packet in
             fragment(self.handle, frame, self.mtu).map_err(description("Fragment ACL packet"))?
         {
-            while self.credits.available() == 0 {
-                if Instant::now() >= deadline {
-                    return Err("Timed out waiting for a controller ACL transmit credit.".into());
+            if self.credits.available() == 0 {
+                let waiting = Instant::now();
+                while self.credits.available() == 0 {
+                    if Instant::now() >= deadline {
+                        return Err(
+                            "Timed out waiting for a controller ACL transmit credit.".into()
+                        );
+                    }
+                    self.check_events()?;
                 }
-                self.check_events()?;
+                self.credit_wait += waiting.elapsed();
             }
             let mut written = 0;
             // The packet buffer stays live through the synchronous bulk transfer.

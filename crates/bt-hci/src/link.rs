@@ -56,6 +56,28 @@ impl Disconnect {
     }
 }
 
+pub struct ReadRssi(pub u16);
+
+impl ReadRssi {
+    pub fn packet(&self) -> [u8; 5] {
+        let [low, high] = self.0.to_le_bytes();
+        [5, 0x14, 2, low, high]
+    }
+
+    pub fn response(&self, event: &[u8]) -> Option<Result<i8, EventError>> {
+        match event {
+            [0x0e, 7, _, 5, 0x14, 0, low, high, value]
+                if u16::from_le_bytes([*low, *high]) == self.0 =>
+            {
+                Some(Ok(*value as i8))
+            }
+            [0x0e, _, _, 5, 0x14, status @ 1..=255, ..]
+            | [0x0f, 4, status @ 1..=255, _, 5, 0x14] => Some(Err(EventError::Status(*status))),
+            _ => None,
+        }
+    }
+}
+
 fn status_result<T>(status: u8, value: T) -> Result<T, EventError> {
     if status != 0 {
         return Err(EventError::Status(status));
