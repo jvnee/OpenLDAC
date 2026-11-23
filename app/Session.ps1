@@ -6,6 +6,7 @@ param(
     [ValidateSet(330,660,990)][int] $Bitrate = 990,
     [ValidateSet('auto','ldac','sbc','sbc-xq','aptx','aptx-hd')][string] $Codec = 'auto',
     [int] $Owner,
+    [long] $OwnerStarted,
     [Parameter(Mandatory)][ValidatePattern('^S-[0-9-]+$')][string] $OwnerSid
 )
 
@@ -34,13 +35,15 @@ $locked = $false
 $restore = $false
 $errorMessage = $null
 $player = $null
+$sessionOwner = $null
+$stateReady = $false
 
 function Write-State([string]$phase, [string]$detail) {
     [IO.File]::WriteAllText($status, "$phase`n$detail")
 }
 
 function Session-Open {
-    -not (Test-Path -LiteralPath $stop) -and [bool](Get-Process -Id $Owner -ErrorAction SilentlyContinue)
+    $null -ne $sessionOwner -and -not $sessionOwner.HasExited -and -not (Test-Path -LiteralPath $stop)
 }
 
 function Property([string]$name) {
@@ -78,9 +81,32 @@ function Install-Model($inf, $description, $class) {
     Wait-Driver $inf $service
 }
 
+function Assert-ProtectedDirectory([string]$path) {
+    $entry = Get-Item -LiteralPath $path -Force
+    $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'OpenLDAC state must be stored in an ordinary directory.'
+    }
+    $acl = $entry.GetAccessControl()
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($admins, $system)) {
+        throw 'OpenLDAC state is not owned by Windows administrators.'
+    }
+    $readOnly = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -notin @($admins, $system) -and
+            ([int]$rule.FileSystemRights -band (-bnot $readOnly))) {
+            throw 'OpenLDAC state has unexpected write permissions.'
+        }
+    }
+}
+
 function Initialize-State {
+    Assert-ProtectedDirectory $installRoot
+    Assert-ProtectedDirectory $PSScriptRoot
     $parent = Split-Path -Parent $root
     [IO.Directory]::CreateDirectory($parent) | Out-Null
+    Assert-ProtectedDirectory $parent
     if (-not [IO.Directory]::Exists($root)) {
         $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
         $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -92,10 +118,16 @@ function Initialize-State {
         }
         [IO.Directory]::CreateDirectory($root, $acl) | Out-Null
     }
+    Assert-ProtectedDirectory $root
     $scratch = Join-Path $root 'compiler'
-    [IO.Directory]::CreateDirectory($scratch) | Out-Null
+    $sessions = Split-Path -Parent $run
+    $bonds = Join-Path $root 'bonds'
+    foreach ($directory in @($scratch, $bonds, $sessions, $run)) {
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        Assert-ProtectedDirectory $directory
+    }
     $env:TEMP = $env:TMP = $scratch
-    $env:OPENLDAC_BOND_ROOT = Join-Path $root 'bonds'
+    $env:OPENLDAC_BOND_ROOT = $bonds
     $env:OPENLDAC_LEGACY_BONDS = Join-Path $local 'bonds'
 }
 
@@ -130,13 +162,22 @@ function Restore-Adapter($saved) {
 
 try {
     Initialize-State
-    New-Item -ItemType Directory -Path $run -Force | Out-Null
+    $stateReady = $true
     if ($Instance -notmatch '^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001|VID_8087&PID_00(?:26|29|32|33))\\[A-Za-z0-9&_.-]+$') {
         throw 'Select a supported Bluetooth USB adapter.'
     }
     try { $locked = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'Another OpenLDAC session is using the adapter.' }
+    if ($Action -ne 'restore') {
+        if ($Owner -le 0 -or $OwnerStarted -le 0) { throw 'OpenLDAC playback requires the launching app.' }
+        $sessionOwner = [Diagnostics.Process]::GetProcessById($Owner)
+        # Keep the native handle so an unrelated process cannot inherit the session on PID reuse.
+        [void]$sessionOwner.Handle
+        if ($sessionOwner.StartTime.ToFileTimeUtc() -ne $OwnerStarted -or -not (Session-Open)) {
+            throw 'The OpenLDAC window closed before the adapter was prepared.'
+        }
+    }
     $null = Get-PnpDevice -PresentOnly -InstanceId $Instance
     Add-Type -Path (Join-Path $PSScriptRoot 'BarrotBinding.cs')
 
@@ -148,19 +189,7 @@ try {
         }
     }
     if ($Action -eq 'restore') {
-        if (-not $saved -and $Instance -match '^USB\\VID_33FA&PID_001[02]\\') {
-            $legacy = Join-Path $local 'adapter.json'
-            if ((Test-Path -LiteralPath $legacy -PathType Leaf) -and (Get-Item -LiteralPath $legacy).Length -le 8192) {
-                $record = Get-Content -LiteralPath $legacy -Raw | ConvertFrom-Json
-                if ($record.Instance -eq $Instance -and $record.Inf -match '^oem[0-9]+\.inf$' -and
-                    $record.Description -eq 'BARROT Bluetooth 5.4 Adapter' -and (Property Service) -in @('WINUSB','BTHUSB')) {
-                    # A legacy record identifies the original installed INF. Registry values
-                    # in the old user-writable record are deliberately ignored.
-                    $saved = @{ Inf = $record.Inf; Description = 'BARROT Bluetooth 5.4 Adapter'; Legacy = $true }
-                }
-            }
-        }
-        if (-not $saved -and $Instance -match '^USB\\VID_33FA&PID_0010\\' -and
+        if (-not $saved -and $Instance -match '^USB\\VID_33FA&PID_001[02]\\' -and
             (Property Service) -eq 'WinUSB') {
             $package = Get-WindowsDriver -Online | Where-Object {
                 $_.Driver -match '^oem[0-9]+\.inf$' -and $_.ClassName -eq 'Bluetooth' -and
@@ -201,8 +230,12 @@ try {
                 throw 'Windows could not verify the driver and its restore model.'
             }
             if ($originalInf -ne 'bth.inf') {
-                $backup = Join-Path $root "driver-backup/$originalInf"
-                New-Item -ItemType Directory -Path $backup -Force | Out-Null
+                $backupRoot = Join-Path $root 'driver-backup'
+                [IO.Directory]::CreateDirectory($backupRoot) | Out-Null
+                Assert-ProtectedDirectory $backupRoot
+                $backup = Join-Path $backupRoot $originalInf
+                [IO.Directory]::CreateDirectory($backup) | Out-Null
+                Assert-ProtectedDirectory $backup
                 & $pnp /export-driver $originalInf $backup | Out-Null
                 if ($LASTEXITCODE -or -not (Get-ChildItem -LiteralPath $backup -Filter '*.inf' -Recurse -File)) {
                     throw 'Windows could not back up the original Bluetooth driver.'
@@ -315,12 +348,18 @@ try {
             }
         }
         try {
-            if ($errorMessage) { Write-State 'error' $errorMessage }
-            else { Write-State 'stopped' 'Windows Bluetooth is ready.' }
+            if ($stateReady) {
+                if ($errorMessage) { Write-State 'error' $errorMessage }
+                else { Write-State 'stopped' 'Windows Bluetooth is ready.' }
+            }
         } finally {
+            if ($null -ne $sessionOwner) { $sessionOwner.Dispose() }
             if ($locked) { $mutex.ReleaseMutex() }
             $mutex.Dispose()
         }
     }
 }
-if ($errorMessage) { exit 1 }
+if ($errorMessage) {
+    if (-not $stateReady) { exit 17 }
+    exit 1
+}

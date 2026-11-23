@@ -15,3 +15,5 @@ jobs:
       - run: cargo build --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-targets
+      - run: ./tools/check-session-safety.ps1
+        shell: powershell

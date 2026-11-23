@@ -545,9 +545,14 @@ internal sealed class Dashboard {
             if (peer != null) File.WriteAllText(preferences, peer.Id);
             WriteAudioSettings();
             var script = Path.Combine(runtime.DirectoryPath, "Session.ps1");
+            string owner;
+            using (var process = Process.GetCurrentProcess()) {
+                owner = process.Id.ToString(CultureInfo.InvariantCulture) + " -OwnerStarted "
+                    + process.StartTime.ToFileTimeUtc().ToString(CultureInfo.InvariantCulture);
+            }
             var arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File " + Quote(script)
                 + " -Action " + nextAction + " -Instance " + Quote(instance) + " -Session " + id
-                + " -Owner " + Process.GetCurrentProcess().Id + " -Bitrate " + Bitrate
+                + " -Owner " + owner + " -Bitrate " + Bitrate
                 + " -Codec " + SelectedCodec
                 + " -OwnerSid " + WindowsIdentity.GetCurrent().User.Value;
             if (peer != null) arguments += " -Address " + peer.Id;
@@ -602,6 +607,7 @@ internal sealed class Dashboard {
             bool restart = restartPending && restored && !closePending;
             restartPending = false;
             if (exit == 13) Present("Use your Windows account", "Approve the Windows admin prompt using the account that opened OpenLDAC.");
+            else if (exit == 17) Present("Playback setup needs attention", "OpenLDAC could not verify its protected driver files or session storage.");
             else if (state.Length > 0 && state[0] == "error") Present("Session ended", UserError(state[1]));
             else if (state.Length > 0 && state[0] == "installed") Present("Driver installed", state[1]);
             else if (state.Length > 0 && state[0] == "stopped") Present("Ready to connect", state[1]);
