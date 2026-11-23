@@ -1,5 +1,15 @@
 # Build status
 
+## Windows-native profile feasibility
+
+The latest USB fallback test successfully waited for the WH-1000XM5 at 660 kbps, kept the same approved session through a headset power cycle, and restored the Barrot Windows driver when stopped. A later manual 990 kbps session submitted 988–996 kbps of codec payload. See the [bitrate report](BITRATE_REPORT.md).
+
+Read-only PnP inspection on Windows 11 build 26200 identified the Sony Audio Sink profile child as `BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0DF0`. It uses the `MEDIA` setup class and Microsoft’s `microsoft_bluetooth_a2dp_src.inf` with service `BthA2dp`. The test INF matches this Sony Audio Sink child. The UGREEN radio and the headset’s other profile drivers stay on their existing bindings.
+
+For experiment E5, build the x64 probe with `driver/windows/build-probe.ps1`. Sign and bind the diagnostic package to the XM5 Audio Sink child in a disposable Windows VM with Bluetooth USB passthrough and a snapshot. After pairing in Windows, run `read-probe.ps1` elevated on the VM. Record the Discover reply and both MTUs. Then switch the same child back to its Microsoft driver and confirm that the normal audio endpoint returns. The probe has no render endpoint of its own.
+
+There was no accessible test VM for this update. The probe is built separately from the desktop app and has not run against the live Windows Bluetooth stack. The kernel bridge for playback, WaveRT endpoint, service, signed installer, boot-to-play acceptance check, and sustained hardware tests remain open.
+
 22 November 2026 · Windows 11 build 26200 · Target Sony WH-1000XM5
 
 | Experiment | Result |

@@ -22,6 +22,9 @@ _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacChannel *channel);
 
 _IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS OpenLdacGetLocalAddress(OpenLdacChannel *channel, _Out_ BTH_ADDR *address);
+
+_IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacWritePacket(OpenLdacChannel *channel, _In_reads_bytes_(length) void *packet, ULONG length);
 
 _IRQL_requires_(PASSIVE_LEVEL)

@@ -66,6 +66,17 @@ NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacChannel *channel) {
     return STATUS_SUCCESS;
 }
 
+NTSTATUS OpenLdacGetLocalAddress(OpenLdacChannel *channel, BTH_ADDR *address) {
+    if (channel->Handle == NULL) return STATUS_INVALID_DEVICE_STATE;
+    struct _BRB_GET_LOCAL_BD_ADDR request = {0};
+    channel->Bluetooth.BthInitializeBrb((PBRB)&request, BRB_HCI_GET_LOCAL_BD_ADDR);
+    NTSTATUS status = Submit(channel->Target, &request, sizeof(request));
+    if (!NT_SUCCESS(status)) return status;
+    if (request.BtAddress == 0) return STATUS_DEVICE_PROTOCOL_ERROR;
+    *address = request.BtAddress;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS Transfer(OpenLdacChannel *channel, void *packet, ULONG length, ULONG flags, ULONG *transferred) {
     if (channel->Handle == NULL) return STATUS_INVALID_DEVICE_STATE;
 

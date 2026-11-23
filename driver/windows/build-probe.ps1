@@ -36,4 +36,5 @@ $output = Join-Path $OutputDirectory 'OpenLdacProfileProbe.sys'
 $linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamicbase', '/nxcompat', "/out:$output")
 & $Zig lld-link @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
+Copy-Item -LiteralPath "$PSScriptRoot/OpenLdacProfileProbe.inf", "$PSScriptRoot/read-probe.ps1" -Destination $OutputDirectory
 Get-Item -LiteralPath $output

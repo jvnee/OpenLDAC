@@ -6,6 +6,18 @@ static const GUID probeInterface = {
 
 #define IOCTL_OPENLDAC_DISCOVER CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_READ_ACCESS)
 
+typedef struct DiscoveryReply {
+    ULONG Version;
+    ULONG ResponseLength;
+    BTH_ADDR LocalAddress;
+    BTH_ADDR PeerAddress;
+    USHORT SendMtu;
+    USHORT ReceiveMtu;
+    ULONG Reserved;
+} DiscoveryReply;
+
+C_ASSERT(sizeof(DiscoveryReply) == 32);
+
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD OpenLdacAddDevice;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL OpenLdacProbe;
@@ -44,25 +56,33 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
         WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
         return;
     }
-    if (outLength < L2CAP_DEFAULT_MTU) {
+    const size_t replyCapacity = sizeof(DiscoveryReply) + L2CAP_DEFAULT_MTU;
+    if (outLength < replyCapacity) {
         WdfRequestComplete(request, STATUS_BUFFER_TOO_SMALL);
         return;
     }
 
-    UCHAR *response = NULL;
-    NTSTATUS status = WdfRequestRetrieveOutputBuffer(request, L2CAP_DEFAULT_MTU, (void **)&response, NULL);
+    DiscoveryReply *reply = NULL;
+    NTSTATUS status = WdfRequestRetrieveOutputBuffer(request, replyCapacity, (void **)&reply, NULL);
     if (!NT_SUCCESS(status)) {
         WdfRequestComplete(request, status);
         return;
     }
 
     OpenLdacChannel channel = {0};
+    RtlZeroMemory(reply, sizeof(*reply));
+    UCHAR *response = (UCHAR *)(reply + 1);
     ULONG received = 0;
     status = OpenLdacOpenChannel(WdfIoQueueGetDevice(queue), &channel);
     if (NT_SUCCESS(status)) {
+        reply->Version = 1;
+        reply->PeerAddress = channel.Address;
+        reply->SendMtu = channel.SendMtu;
+        reply->ReceiveMtu = channel.ReceiveMtu;
+        status = OpenLdacGetLocalAddress(&channel, &reply->LocalAddress);
         // Transaction 1, single command, AVDTP Discover.
         UCHAR discover[] = {0x10, 0x01};
-        status = OpenLdacWritePacket(&channel, discover, sizeof(discover));
+        if (NT_SUCCESS(status)) status = OpenLdacWritePacket(&channel, discover, sizeof(discover));
         if (NT_SUCCESS(status)) {
             status = OpenLdacReadPacket(&channel, response, L2CAP_DEFAULT_MTU, &received);
             if (NT_SUCCESS(status) &&
@@ -72,5 +92,6 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
         NTSTATUS closed = OpenLdacCloseChannel(&channel);
         if (NT_SUCCESS(status)) status = closed;
     }
-    WdfRequestCompleteWithInformation(request, status, NT_SUCCESS(status) ? received : 0);
+    reply->ResponseLength = received;
+    WdfRequestCompleteWithInformation(request, status, NT_SUCCESS(status) ? sizeof(*reply) + received : 0);
 }
