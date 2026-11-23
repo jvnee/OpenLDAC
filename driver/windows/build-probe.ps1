@@ -1,0 +1,39 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $Wdk,
+    [Parameter(Mandatory)][string] $Sdk,
+    [Parameter(Mandatory)][string] $Zig,
+    [string] $OutputDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$Wdk = (Resolve-Path -LiteralPath $Wdk).Path
+$Sdk = (Resolve-Path -LiteralPath $Sdk).Path
+$Zig = (Resolve-Path -LiteralPath $Zig).Path
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot '../../target/windows-profile' }
+$OutputDirectory = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+$kit = '10.0.26100.0'
+$kmdf = '1.15'
+$km = Join-Path $Wdk "Include/$kit/km"
+$libs = Join-Path $Wdk "Lib/$kit/km/x64"
+$framework = Join-Path $Wdk "Lib/wdf/kmdf/x64/$kmdf"
+$headers = @($km, "$km/crt", "$Sdk/Include/$kit/shared", "$Wdk/Include/wdf/kmdf/$kmdf",
+    (Join-Path (Split-Path -Parent $Zig) 'lib/include'))
+$flags = @('-target', 'x86_64-windows-msvc', '-nostdlib', '-nostdinc', '-ffreestanding',
+    '-fms-extensions', '-fms-compatibility-version=19.40', '-mno-red-zone', '-O2',
+    '-D_AMD64_=1', '-DAMD64=1', '-DNTDDI_VERSION=0x0A000000', '-D_WIN32_WINNT=0x0A00',
+    '-DWINVER=0x0A00', '-Wall', '-Wextra', '-Werror')
+foreach ($header in $headers) { $flags += @('-isystem', $header) }
+
+$objects = foreach ($source in 'avdtp_transport', 'profile_probe') {
+    $object = Join-Path $OutputDirectory "$source.obj"
+    & $Zig cc @flags -c (Join-Path $PSScriptRoot "$source.c") -o $object
+    if ($LASTEXITCODE) { throw "Could not compile $source." }
+    $object
+}
+
+$output = Join-Path $OutputDirectory 'OpenLdacProfileProbe.sys'
+$linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamicbase', '/nxcompat', "/out:$output")
+& $Zig lld-link @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
+if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
+Get-Item -LiteralPath $output

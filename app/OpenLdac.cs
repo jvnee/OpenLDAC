@@ -340,7 +340,8 @@ internal sealed class Dashboard {
             disconnectedSamples = 0;
             if (connectedSamples < 2 || !runtimeReady || automaticPair == null || SelectedPair != automaticPair || autoAttempted || RecoveryAdapter() != null) return;
             autoAttempted = true;
-            if (Devices.HasOpenLdacBond(runtime.StatePath, id) || Devices.HasOpenLdacBond(OpenLdac.Data, id)) Begin("play");
+            if (Devices.HasOpenLdacBond(runtime.StatePath, id) || Devices.HasOpenLdacBond(OpenLdac.Data, id))
+                Present("Connected in Windows", "Disconnect these headphones in Windows Bluetooth settings, then start OpenLDAC playback.");
             else Present("Pair once in OpenLDAC", "Use Pair and play to set up automatic playback for these headphones.");
         } catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -447,13 +448,29 @@ internal sealed class Dashboard {
         UpdateButtons();
     }
 
-    private void Begin(string nextAction) {
-        if (worker != null) return;
+    private async void Begin(string nextAction) {
+        if (worker != null || scanning) return;
         if (WindowsManaged && nextAction != "restore") return;
         var radio = adapter.SelectedItem as Choice;
         var peer = headphones.SelectedItem as Choice;
         var instance = nextAction == "restore" ? RecoveryAdapter() : radio == null ? null : radio.Id;
         if (instance == null || (nextAction != "restore" && peer == null)) return;
+        if (nextAction != "restore") {
+            scanning = true;
+            UpdateButtons();
+            bool connected;
+            try { connected = await Task.Run(() => Devices.Status(peer.Id, false).Connected); }
+            catch (Exception error) {
+                if (!closed) Present("Could not check Bluetooth", error.Message);
+                return;
+            }
+            finally { scanning = false; UpdateButtons(); }
+            if (closed) return;
+            if (connected) {
+                Present("Connected in Windows", "Disconnect these headphones in Windows Bluetooth settings, then retry OpenLDAC playback.");
+                return;
+            }
+        }
         runtimeReady = runtime.Ready;
         if (!runtimeReady) {
             restoreAfterSetup = nextAction == "restore";
@@ -547,8 +564,14 @@ internal sealed class Dashboard {
             else if (restored && action == "restore") await Discover();
             return;
         }
-        if (stopping || (state.Length > 0 && state[0] == "restoring")) {
+        if (state.Length > 0 && state[0] == "restoring") {
+            stopping = true;
             Present("Restoring Bluetooth", "Stopping playback and returning the adapter to Windows.");
+            UpdateButtons();
+            return;
+        }
+        if (stopping) {
+            Present("Stopping playback", "Waiting for the audio stream to close.");
             return;
         }
         var lines = Tail(log);
@@ -583,7 +606,7 @@ internal sealed class Dashboard {
         if (state.Length > 0 && state[0] == "reconnecting") {
             Present("Reconnecting", "Waiting for your headphones to come back in range.");
             UpdateButtons();
-        } else if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Waiting for the headphones to accept the audio connection.");
+        } else if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Turn on the headphones if they are off. OpenLDAC will connect directly.");
     }
 
     private static string UserError(string message) {
@@ -669,8 +692,8 @@ internal sealed class Dashboard {
         Text("Explanation", message);
         var peer = headphones.SelectedItem as Choice;
         Text("Destination", (worker != null ? activeHeadset : peer == null ? null : peer.Name) ?? "Bluetooth audio");
-        Text("Rate", active ? measured : !WindowsManaged && HasLdacSettings ? Bitrate.ToString() : "—");
-        Text("Format", WindowsManaged ? "Playback managed by Windows" : active ? "3-second send rate / " + configured + " kbps mode" : HasLdacSettings ? "Target LDAC bitrate" : "Bitrate set on connection");
+        Text("Rate", active ? measured : !stopping && !WindowsManaged && HasLdacSettings ? Bitrate.ToString() : "—");
+        Text("Format", WindowsManaged ? "Playback managed by Windows" : active ? "3-second send rate / " + configured + " kbps mode" : stopping ? "" : HasLdacSettings ? "Target LDAC bitrate" : "Bitrate set on connection");
         Text("Codec", active ? liveCodec : "—");
         Text("SampleRate", active ? "48 kHz" : "—");
         Text("Channels", active ? "Stereo" : "—");

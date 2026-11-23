@@ -299,8 +299,8 @@
           <Label Grid.Row="2" Target="{Binding ElementName=Adapter}" Foreground="{StaticResource Muted}" Padding="0" VerticalAlignment="Center" Content="_Adapter"/>
           <ComboBox Grid.Row="2" Grid.Column="1" x:Name="Adapter" DisplayMemberPath="Name" AutomationProperties.Name="Adapter"/>
         </Grid>
-        <CheckBox x:Name="AutoConnect" Content="Start on Windows _connection" Style="{StaticResource QuietSwitch}" Margin="94,10,0,3"
-                  ToolTip="Requires an existing OpenLDAC pairing and a working Windows pairing. Windows asks before handing the adapter over."/>
+        <CheckBox x:Name="AutoConnect" Content="Prompt on Windows _connection" Style="{StaticResource QuietSwitch}" Margin="94,10,0,3"
+                  ToolTip="Reminds you how to move playback to OpenLDAC when Windows connects to these headphones."/>
         <Expander x:Name="DriverOptions" Header="D_river options" Margin="85,4,0,1">
           <StackPanel Margin="9,0,0,0">
             <TextBlock x:Name="DriverHint" Text="Set up protected playback files."

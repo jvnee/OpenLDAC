@@ -43,14 +43,15 @@ function Property([string]$name) {
     (Get-PnpDeviceProperty -InstanceId $Instance -KeyName "DEVPKEY_Device_$name").Data
 }
 
+function Test-Driver([string]$inf, [string]$service) {
+    try { return (Property DriverInfPath) -eq $inf -and (Property Service) -eq $service -and (Property ProblemCode) -eq 0 }
+    catch { return $false }
+}
+
 function Wait-Driver([string]$inf, [string]$service) {
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
     do {
-        try {
-            if ((Property DriverInfPath) -eq $inf -and (Property Service) -eq $service -and (Property ProblemCode) -eq 0) {
-                return
-            }
-        } catch {}
+        if (Test-Driver $inf $service) { return }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Windows did not start the adapter with $inf."
@@ -59,10 +60,11 @@ function Wait-Driver([string]$inf, [string]$service) {
 function Install-Model($inf, $description, $class) {
     $result = [BarrotBinding]::Select($Instance, (Join-Path $infRoot $inf), $description, $class, $true)
     if (-not $result) { throw "Windows could not select the driver model in $inf." }
-    if ($result -match 'restart=True$') {
+    $service = if ($inf -eq 'winusb.inf') { 'WinUSB' } else { 'BTHUSB' }
+    if ($result -match 'restart=True$' -and -not (Test-Driver $inf $service)) {
         & $pnp /restart-device $Instance | Out-Null
-        if ($LASTEXITCODE) { throw 'Windows could not restart the Bluetooth adapter.' }
     }
+    Wait-Driver $inf $service
 }
 
 function Initialize-State {
@@ -99,7 +101,7 @@ function Restore-Adapter($saved) {
     if ((Property Service) -ne 'BTHUSB' -or (Property DriverInfPath) -ne $saved.Inf) {
         Install-Model $saved.Inf $saved.Description $bluetoothClass
     }
-    Wait-Driver $saved.Inf 'BTHUSB'
+    else { Wait-Driver $saved.Inf 'BTHUSB' }
     $key = Open-DeviceParameters
     try {
         if ($saved.Legacy) {
@@ -209,11 +211,12 @@ try {
                 $restore = $true
                 $key.SetValue('DeviceInterfaceGUIDs', [string[]]@($before + $interfaceGuid | Select-Object -Unique), [Microsoft.Win32.RegistryValueKind]::MultiString)
             } finally { $key.Dispose() }
-            Install-Model 'winusb.inf' 'WinUsb Device' $usbClass
+            try { Install-Model 'winusb.inf' 'WinUsb Device' $usbClass }
+            catch { throw "Windows could not switch the adapter to OpenLDAC. Disconnect Bluetooth audio devices in Windows and try again. $($_.Exception.Message)" }
         } else {
             $restore = $true
+            Wait-Driver 'winusb.inf' 'WINUSB'
         }
-        Wait-Driver 'winusb.inf' 'WINUSB'
         $lines = & $pnp /enum-devices /instanceid $Instance /interfaces
         $path = foreach ($line in $lines) {
             if ($line -match '(\\\\\?\\USB#[^\r\n]+#\{f6a2782c-9474-47ff-9798-df1d9e95a6b7\})') { $Matches[1]; break }
@@ -275,7 +278,10 @@ try {
         if ($restore -and $saved) {
             try { Write-State 'restoring' 'Restoring Windows Bluetooth…' } catch {}
             try { Restore-Adapter $saved }
-            catch { $errorMessage = "Windows Bluetooth needs recovery. $($_.Exception.Message)" }
+            catch {
+                $recoveryError = "Windows Bluetooth needs recovery. $($_.Exception.Message)"
+                $errorMessage = if ($errorMessage) { "$errorMessage $recoveryError" } else { $recoveryError }
+            }
         }
         try {
             if ($errorMessage) { Write-State 'error' $errorMessage }
