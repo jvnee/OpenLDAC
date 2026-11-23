@@ -538,6 +538,20 @@ pub fn probe(
     }
     let pipe = usb.event_pipe()?;
     let mut events = UsbEvents::new(identity, pipe.packet_size);
+    if identity.vendor == 0x8087 && matches!(identity.product, 0x0026 | 0x0029 | 0x0032 | 0x0033) {
+        // These radios need their operational firmware. The Windows driver normally loads
+        // it before handoff, but some machines reset to a bootloader when the driver changes.
+        let firmware_error = "Intel Bluetooth firmware is not ready after handoff. Use Windows Bluetooth for this adapter.";
+        let bytes = usb
+            .command(&pipe, Command::ReadLocalVersion, &mut events)
+            .map_err(|_| firmware_error.to_owned())?;
+        let version = parse_command_complete(&bytes)
+            .and_then(|reply| reply.local_version())
+            .map_err(|_| firmware_error.to_owned())?;
+        if version.manufacturer != 0x0002 || version.hci_version < 0x09 {
+            return Err(firmware_error.into());
+        }
+    }
     let mut extended_supported = false;
     let mut acl_limits = None;
     for command in [

@@ -73,10 +73,13 @@ fn run() -> Result<(), String> {
                         bitrate_file = Some(std::path::PathBuf::from(args.next().ok_or("Provide a path after --bitrate-file.")?));
                     } else if option == "--codec" && codec.is_none() {
                         codec = Some(match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+                            Some("auto") => winusb::CodecChoice::Auto,
                             Some("ldac") => winusb::CodecChoice::Ldac,
                             Some("sbc") => winusb::CodecChoice::Sbc,
                             Some("sbc-xq") => winusb::CodecChoice::SbcXq,
-                            _ => return Err("Use --codec ldac, sbc, or sbc-xq.".into()),
+                            Some("aptx") => winusb::CodecChoice::Aptx,
+                            Some("aptx-hd") => winusb::CodecChoice::AptxHd,
+                            _ => return Err("Use --codec auto, ldac, sbc, sbc-xq, aptx, or aptx-hd.".into()),
                         });
                     } else {
                         return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <330|660|990>. Only --pair takes --yes.".into());

@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use audio_io::{PcmDepth, loopback::Loopback};
-use bt_avdtp::a2dp::SbcConfig;
+use bt_avdtp::a2dp::FixedCodec;
 use ldac_core::{
     Rate,
     encode::{Quality, Stereo48},
@@ -63,7 +63,7 @@ impl EncodedQueue {
 }
 
 pub(super) fn produce(
-    (mut quality, sbc): (Quality, Option<SbcConfig>),
+    (mut quality, fixed): (Quality, Option<FixedCodec>),
     payload_limit: usize,
     bitrate_file: Option<&std::path::Path>,
     radio_limit: &AtomicU32,
@@ -75,9 +75,12 @@ pub(super) fn produce(
         println!("OPENLDAC_PCM {:?}", capture.pcm_format());
     }
     let mut encoder = Stereo48::new(quality);
-    let mut sbc_encoder = sbc.map(sbc_encoder::SbcEncoder::new).transpose()?;
+    let mut fixed_encoder = fixed.map(sbc_encoder::FixedEncoder::new).transpose()?;
     let mut ceiling = quality;
-    let mut depth = None;
+    let mut depth = fixed.map(|codec| match codec {
+        FixedCodec::Aptx { hd: true } => PcmDepth::Bits24,
+        _ => PcmDepth::Bits16,
+    });
     let mut adaptive = false;
     let mut samples = VecDeque::new();
     let mut origin = Instant::now() + Duration::from_millis(32);
@@ -94,7 +97,7 @@ pub(super) fn produce(
             origin += delay;
         }
         std::thread::sleep((origin + offset).saturating_duration_since(now));
-        if sbc.is_none() && now >= next_setting {
+        if fixed.is_none() && now >= next_setting {
             next_setting = now + Duration::from_millis(250);
             if let Some(value) = bitrate_file.and_then(read_settings) {
                 let mut fields = value.split_whitespace();
@@ -128,7 +131,7 @@ pub(super) fn produce(
             quality = requested;
             encoder.set_quality(quality);
         }
-        let frame_bytes = sbc.map_or_else(|| quality.frame_bytes(), SbcConfig::frame_bytes);
+        let frame_bytes = fixed.map_or_else(|| quality.frame_bytes(), FixedCodec::frame_bytes);
         let frames_per_packet = (payload_limit / frame_bytes).min(15);
         let measure = Instant::now();
         capture.drain(&mut samples)?;
@@ -148,8 +151,8 @@ pub(super) fn produce(
                     None => frame,
                 };
             }
-            if let Some(sbc) = &mut sbc_encoder {
-                sbc.append(left, right, &mut encoded)?;
+            if let Some(encoder) = &mut fixed_encoder {
+                encoder.append(left, right, &mut encoded)?;
             } else {
                 encoded.extend(
                     encoder
@@ -164,11 +167,7 @@ pub(super) fn produce(
             bytes: encoded,
             samples: batch_samples,
             quality,
-            depth: if sbc.is_some() {
-                Some(PcmDepth::Bits16)
-            } else {
-                depth
-            },
+            depth,
             adaptive,
         }) {
             Ok(()) => (),

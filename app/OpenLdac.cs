@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -21,7 +22,8 @@ using System.Windows.Threading;
 internal sealed class Choice {
     public string Id { get; private set; }
     public string Name { get; private set; }
-    public Choice(string id, string name) { Id = id; Name = name; }
+    public string Family { get; private set; }
+    public Choice(string id, string name, string family = null) { Id = id; Name = name; Family = family; }
 }
 
 internal static class OpenLdac {
@@ -106,12 +108,18 @@ internal sealed class Dashboard {
         adapter = View<ComboBox>("Adapter");
         headphones = View<ComboBox>("Headphones");
         codecPicker = View<ComboBox>("CodecPicker");
-        var codecs = new List<Choice> { new Choice("ldac", "LDAC") };
-        if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-sbc.dll"))) {
-            codecs.Add(new Choice("sbc", "SBC"));
-            codecs.Add(new Choice("sbc-xq", "SBC XQ"));
+        var codecs = new List<Choice> { new Choice("auto", "Auto (prefer LDAC)", "Automatic"), new Choice("ldac", "LDAC", "Sony") };
+        if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-aptx.dll"))) {
+            codecs.Add(new Choice("aptx", "aptX", "aptX family"));
+            codecs.Add(new Choice("aptx-hd", "aptX HD", "aptX family"));
         }
-        codecPicker.ItemsSource = codecs;
+        if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-sbc.dll"))) {
+            codecs.Add(new Choice("sbc", "SBC", "SBC family"));
+            codecs.Add(new Choice("sbc-xq", "SBC XQ", "SBC family"));
+        }
+        var groupedCodecs = new ListCollectionView(codecs);
+        groupedCodecs.GroupDescriptions.Add(new PropertyGroupDescription("Family"));
+        codecPicker.ItemsSource = groupedCodecs;
         codecPicker.SelectedIndex = 0;
         compact = View<RadioButton>("Quality330");
         standard = View<RadioButton>("Quality660");
@@ -234,7 +242,8 @@ internal sealed class Dashboard {
         var badge = View<Border>("BatteryBadge");
         badge.ToolTip = detail;
         System.Windows.Automation.AutomationProperties.SetName(badge, detail);
-        UpdateBadge("BatteryStatus", reportedBattery.HasValue ? reportedBattery + "%" : "—");
+        View<Border>("BatteryFill").Width = (reportedBattery ?? 0) * .35;
+        UpdateBadge("BatteryStatus", reportedBattery.HasValue ? reportedBattery.Value.ToString() : "—");
     }
     private int Bitrate {
         get {
@@ -251,6 +260,7 @@ internal sealed class Dashboard {
     }
 
     private string SelectedCodec { get { return ((Choice)codecPicker.SelectedItem).Id; } }
+    private bool HasLdacSettings { get { return SelectedCodec == "ldac" || (SelectedCodec == "auto" && (!active || liveCodec == "LDAC")); } }
     private bool WindowsManaged { get { var choice = adapter.SelectedItem as Choice; return choice != null && choice.Id == WindowsOutput; } }
 
     private void LaunchSettings(string uri) {
@@ -346,7 +356,10 @@ internal sealed class Dashboard {
             var peers = await Task.Run(() => Devices.Headphones(OpenLdac.Data, runtime.StatePath));
             if (peer.Length == 0 && automaticPair != null) {
                 var savedPair = automaticPair.Split('\n');
-                if (savedPair.Length == 2) peer = savedPair[1];
+                if (savedPair.Length == 2) {
+                    peer = savedPair[1];
+                    if (device.Length == 0) device = savedPair[0];
+                }
             }
             if (peer.Length == 0 && File.Exists(preferences)) peer = File.ReadAllText(preferences).Trim();
             recoveryAdapter = RecoveryAdapter();
@@ -384,7 +397,7 @@ internal sealed class Dashboard {
                 using (var reader = new StreamReader(file)) {
                     var entry = Regex.Match(reader.ReadToEnd(), "\"Instance\"\\s*:\\s*\"([^\"]+)\"");
                     var id = entry.Groups[1].Value.Replace(@"\\", @"\");
-                    return Regex.IsMatch(id, @"^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\[A-Za-z0-9&_.-]+$", RegexOptions.IgnoreCase) ? id : null;
+                    return Devices.SupportedUsb(id) ? id : null;
                 }
             }
         } catch (IOException) { return null; }
@@ -517,7 +530,7 @@ internal sealed class Dashboard {
             }
         }
         for (int i = lines.Length - 1; i >= 0; i--) {
-            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
+            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
             liveCodec = stream.Groups[1].Value.Replace('-', ' ');
             maxBitrate = int.Parse(stream.Groups[3].Value);
@@ -531,7 +544,10 @@ internal sealed class Dashboard {
             UpdateButtons();
             return;
         }
-        if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Waiting for the headphones to accept the audio connection.");
+        if (state.Length > 0 && state[0] == "reconnecting") {
+            Present("Reconnecting", "Waiting for your headphones to come back in range.");
+            UpdateButtons();
+        } else if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Waiting for the headphones to accept the audio connection.");
     }
 
     private static string UserError(string message) {
@@ -604,7 +620,7 @@ internal sealed class Dashboard {
             catch (IOException) { audioSettingsError = "Could not change audio settings. Try another preset."; }
             catch (UnauthorizedAccessException) { audioSettingsError = "Windows blocked the audio settings change."; }
         } else if (!active) {
-            Text("Rate", SelectedCodec == "ldac" ? Bitrate.ToString() : "—");
+            Text("Rate", HasLdacSettings ? Bitrate.ToString() : "—");
         }
         ShowAudioSettingsHint();
     }
@@ -617,8 +633,8 @@ internal sealed class Dashboard {
         Text("Explanation", message);
         var peer = headphones.SelectedItem as Choice;
         Text("Destination", (worker != null ? activeHeadset : peer == null ? null : peer.Name) ?? "Bluetooth audio");
-        Text("Rate", active ? measured : !WindowsManaged && SelectedCodec == "ldac" ? Bitrate.ToString() : "—");
-        Text("Format", WindowsManaged ? "Playback managed by Windows" : active ? "3-second send rate / " + configured + " kbps mode" : SelectedCodec == "ldac" ? "Target bitrate" : "Bitrate set on connection");
+        Text("Rate", active ? measured : !WindowsManaged && HasLdacSettings ? Bitrate.ToString() : "—");
+        Text("Format", WindowsManaged ? "Playback managed by Windows" : active ? "3-second send rate / " + configured + " kbps mode" : HasLdacSettings ? "Target LDAC bitrate" : "Bitrate set on connection");
         Text("Codec", active ? liveCodec : "—");
         Text("SampleRate", active ? "48 kHz" : "—");
         Text("Channels", active ? "Stereo" : "—");
@@ -642,9 +658,10 @@ internal sealed class Dashboard {
             Text("SetupHint", "Windows selects the codec supported by your adapter and headphones.");
             return;
         }
-        if (SelectedCodec != "ldac") {
-            Text("SetupHint", SelectedCodec == "sbc-xq" ? "16-bit PCM. Headphones must accept the higher SBC bitpool."
-                : "16-bit PCM. Bitrate is negotiated when playback starts.");
+        if (!HasLdacSettings) {
+            string mode = active ? liveCodec : ((Choice)codecPicker.SelectedItem).Name;
+            Text("SetupHint", mode == "SBC XQ" ? "16-bit PCM. Headphones must accept the higher SBC bitpool."
+                : mode == "aptX HD" ? "24-bit PCM at 48 kHz." : "16-bit PCM at 48 kHz.");
             return;
         }
         string hint = "PCM bit depth applies before LDAC encoding.";
@@ -679,7 +696,7 @@ internal sealed class Dashboard {
         View<DockPanel>("CodecSettings").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
         View<StackPanel>("RatePanel").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
         View<Grid>("StreamDetails").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
-        View<StackPanel>("LdacSettings").Visibility = !native && SelectedCodec == "ldac" ? Visibility.Visible : Visibility.Collapsed;
+        View<StackPanel>("LdacSettings").Visibility = !native && HasLdacSettings ? Visibility.Visible : Visibility.Collapsed;
         driverOptions.Visibility = native && !prepared ? Visibility.Collapsed : Visibility.Visible;
         install.IsEnabled = !busy && !scanning && !runtimeReady && !native;
         restore.IsEnabled = !busy && !scanning && prepared;
@@ -700,7 +717,7 @@ internal sealed class Dashboard {
         autoConnect.IsEnabled = !native && !busy && !scanning && selected && hasPeer;
         autoConnect.IsChecked = automaticPair != null && SelectedPair == automaticPair;
         View<Button>("Defaults").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
-        View<Button>("Defaults").IsEnabled = canSetBitrate && (!busy || SelectedCodec == "ldac");
+        View<Button>("Defaults").IsEnabled = canSetBitrate && (!busy || HasLdacSettings);
     }
 
     private void ShowDriverAction(bool prepared, bool busy) {
@@ -769,6 +786,10 @@ internal sealed class Dashboard {
 }
 
 internal static partial class Devices {
+    internal static bool SupportedUsb(string id) {
+        return id != null && Regex.IsMatch(id, @"^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001|VID_8087&PID_00(?:26|29|32|33))\\[A-Za-z0-9&_.-]+$", RegexOptions.IgnoreCase);
+    }
+
     internal static List<Choice> Adapters() {
         var result = new List<Choice>();
         using (var search = new ManagementObjectSearcher("SELECT Name, PNPDeviceID, Present FROM Win32_PnPEntity WHERE Present = TRUE"))
@@ -776,9 +797,9 @@ internal static partial class Devices {
             foreach (ManagementObject device in devices) {
                 using (device) {
                     var id = device["PNPDeviceID"] as string;
-                    if (id == null || !Regex.IsMatch(id, @"^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\", RegexOptions.IgnoreCase)) continue;
+                    if (!SupportedUsb(id)) continue;
                     var name = device["Name"] as string ?? "USB Bluetooth adapter";
-                    if (id.StartsWith(@"USB\VID_0A12", StringComparison.OrdinalIgnoreCase)) name += " (experimental)";
+                    if (!id.StartsWith(@"USB\VID_33FA", StringComparison.OrdinalIgnoreCase)) name += " (experimental)";
                     result.Add(new Choice(id, name));
                 }
             }

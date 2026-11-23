@@ -1,0 +1,5 @@
+LIBRARY openldac-aptx
+EXPORTS
+    aptx_init
+    aptx_finish
+    aptx_encode

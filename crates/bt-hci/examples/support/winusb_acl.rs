@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bt_avdtp::{
     Source,
-    a2dp::{LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig, ldac_stereo},
+    a2dp::{FixedCodec, LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig, ldac_stereo},
 };
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::adaptive::AdaptiveBitrate;
@@ -32,9 +32,12 @@ const MEDIA_POLL_MS: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub enum CodecChoice {
+    Auto,
     Ldac,
     Sbc,
     SbcXq,
+    Aptx,
+    AptxHd,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +53,12 @@ pub enum Playback<'a> {
 }
 
 impl Playback<'_> {
+    fn codec(self) -> CodecChoice {
+        match self {
+            Self::Clip(_) => CodecChoice::Ldac,
+            Self::Loopback { codec, .. } => codec,
+        }
+    }
     fn rate(self) -> u32 {
         match self {
             Self::Clip(clip) => clip.rate().hertz(),
@@ -107,6 +116,14 @@ impl Session<'_> {
             "AVDTP discovered {} free audio sink endpoint(s).",
             sinks.len()
         );
+        let bundle = std::env::current_exe().ok();
+        let has_sbc = bundle
+            .as_ref()
+            .is_some_and(|path| path.with_file_name("openldac-sbc.dll").is_file());
+        let has_aptx = bundle
+            .as_ref()
+            .is_some_and(|path| path.with_file_name("openldac-aptx.dll").is_file());
+        let mut fallback = None;
         for sink in sinks {
             let request = source
                 .get_capabilities(sink)
@@ -123,32 +140,81 @@ impl Session<'_> {
                 println!("Audio sink {sink} advertises LDAC stereo at {ldac_rates:?} Hz.");
             }
             if let Some(playback) = playback {
-                let selected = match playback {
-                    Playback::Loopback {
-                        codec: CodecChoice::Sbc,
-                        ..
-                    } => SbcConfig::select(&caps, false)
-                        .ok()
-                        .map(|sbc| (sbc.capability().to_vec(), Some(sbc))),
-                    Playback::Loopback {
-                        codec: CodecChoice::SbcXq,
-                        ..
-                    } => SbcConfig::select(&caps, true)
-                        .ok()
-                        .map(|sbc| (sbc.capability().to_vec(), Some(sbc))),
-                    _ => ldac_stereo(&caps, playback.rate())
-                        .ok()
-                        .map(|ldac| (ldac.to_vec(), None)),
+                let selected = match playback.codec() {
+                    CodecChoice::Sbc | CodecChoice::SbcXq => {
+                        SbcConfig::select(&caps, matches!(playback.codec(), CodecChoice::SbcXq))
+                            .ok()
+                            .map(FixedCodec::Sbc)
+                    }
+                    CodecChoice::Aptx | CodecChoice::AptxHd => FixedCodec::select_aptx(
+                        &caps,
+                        matches!(playback.codec(), CodecChoice::AptxHd),
+                    )
+                    .ok(),
+                    CodecChoice::Ldac | CodecChoice::Auto => {
+                        if let Ok(codec) = ldac_stereo(&caps, playback.rate()) {
+                            let configure = source
+                                .set_configuration(sink, &codec)
+                                .map_err(description("Build LDAC configuration"))?;
+                            return self.play(
+                                &mut source,
+                                &mut channel,
+                                &configure,
+                                (playback, None),
+                            );
+                        }
+                        if matches!(playback.codec(), CodecChoice::Auto) {
+                            let candidates = [
+                                has_aptx
+                                    .then(|| FixedCodec::select_aptx(&caps, true).ok())
+                                    .flatten(),
+                                has_aptx
+                                    .then(|| FixedCodec::select_aptx(&caps, false).ok())
+                                    .flatten(),
+                                has_sbc
+                                    .then(|| {
+                                        SbcConfig::select(&caps, false).ok().map(FixedCodec::Sbc)
+                                    })
+                                    .flatten(),
+                            ];
+                            if let Some((rank, Some(codec))) = candidates
+                                .into_iter()
+                                .enumerate()
+                                .find(|(_, codec)| codec.is_some())
+                            {
+                                if fallback.as_ref().is_none_or(|(old, _, _)| rank < *old) {
+                                    fallback = Some((rank, sink, codec));
+                                }
+                            }
+                        }
+                        None
+                    }
                 };
-                if let Some((codec, sbc)) = selected {
+                if let Some(codec) = selected {
                     let configure = source
-                        .set_configuration(sink, &codec)
+                        .set_configuration(sink, &codec.capability())
                         .map_err(description("Build AVDTP Set Configuration"))?;
-                    return self.play(&mut source, &mut channel, &configure, (playback, sbc));
+                    return self.play(
+                        &mut source,
+                        &mut channel,
+                        &configure,
+                        (playback, Some(codec)),
+                    );
                 }
             }
         }
         if let Some(playback) = playback {
+            if let Some((_, sink, codec)) = fallback {
+                let configure = source
+                    .set_configuration(sink, &codec.capability())
+                    .map_err(description("Build fallback codec configuration"))?;
+                return self.play(
+                    &mut source,
+                    &mut channel,
+                    &configure,
+                    (playback, Some(codec)),
+                );
+            }
             return Err(format!(
                 "No free sink advertised the selected codec at {} Hz.",
                 playback.rate()
@@ -163,7 +229,7 @@ impl Session<'_> {
         source: &mut Source,
         control: &mut Channel,
         configure: &[u8],
-        (playback, sbc): (Playback<'_>, Option<SbcConfig>),
+        (playback, sbc): (Playback<'_>, Option<FixedCodec>),
     ) -> Result<(), String> {
         let _stop = if matches!(
             playback,
@@ -272,12 +338,12 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         mtu: u16,
-        (quality, bitrate_file, sbc): (Quality, Option<&std::path::Path>, Option<SbcConfig>),
+        (quality, bitrate_file, sbc): (Quality, Option<&std::path::Path>, Option<FixedCodec>),
         stop: (Option<Duration>, Option<&std::path::Path>),
     ) -> Result<(), String> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
         if sbc.is_some_and(|codec| codec.frame_bytes() > payload_limit) {
-            return Err("The media channel is too small for the selected SBC format.".into());
+            return Err("The media channel is too small for the selected codec.".into());
         }
         let quality = if sbc.is_some() || quality.frame_bytes() <= payload_limit {
             quality
@@ -336,7 +402,7 @@ impl Session<'_> {
         &mut self,
         control: &mut Channel,
         media: &mut Channel,
-        (mtu, sbc): (u16, Option<SbcConfig>),
+        (mtu, sbc): (u16, Option<FixedCodec>),
         (limit, stop_file): (Option<Duration>, Option<&std::path::Path>),
         mut packets: live_audio::EncodedQueue,
         radio: &RadioControl<'_>,
@@ -379,7 +445,7 @@ impl Session<'_> {
                 }
                 std::thread::sleep((origin + offset).saturating_duration_since(now));
                 let payload = match sbc {
-                    Some(codec) => rtp.sbc_transport_packet(&batch.bytes, codec.frame_bytes(), mtu),
+                    Some(codec) => rtp.fixed_packet(codec, &batch.bytes, batch.samples as u32, mtu),
                     None => rtp.ldac_transport_packet(
                         &batch.bytes,
                         Rate::Hz48000,
@@ -424,7 +490,7 @@ impl Session<'_> {
                     measured_bytes = 0;
                 }
                 if settings_changed || measured {
-                    let codec = sbc.map_or("LDAC", SbcConfig::name);
+                    let codec = sbc.map_or("LDAC", FixedCodec::name);
                     let preset =
                         sbc.map_or(batch.quality.frame_bytes() * 3, |sbc| sbc.frame_bytes() * 3);
                     let depth = batch.depth.map_or(0, audio_io::PcmDepth::bits);

@@ -27,8 +27,14 @@ if ($zig) {
     & $zig cc -target x86_64-windows-gnu -shared -O2 "-I$sbc" "$sbc/openldac.c" "$sbc/sbc.c" "$sbc/bits.c" -o "$bundle/openldac-sbc.dll"
     if ($LASTEXITCODE) { throw 'The SBC encoder build failed.' }
     Copy-Item -LiteralPath "$sbc/LICENSE" -Destination "$bundle/LICENSE-sbc.txt"
+    $aptx = Join-Path $root 'vendor/aptx'
+    & $zig cc -target x86_64-windows-gnu -shared -O2 "-I$aptx" "$aptx/freeaptx.c" "$aptx/exports.def" -o "$bundle/openldac-aptx.dll"
+    if ($LASTEXITCODE) { throw 'The aptX encoder build failed.' }
+    $aptxSource = Join-Path $bundle 'source/aptx'
+    New-Item -ItemType Directory -Path $aptxSource -Force | Out-Null
+    Copy-Item -LiteralPath "$aptx/COPYING", "$aptx/README.md", "$aptx/freeaptx.c", "$aptx/freeaptx.h", "$aptx/exports.def" -Destination $aptxSource
 } else {
-    Write-Warning 'Install Zig to build the optional SBC encoder.'
+    Write-Warning 'Install Zig to build the optional SBC and aptX encoders.'
 }
 
 $framework = Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'

@@ -8,6 +8,57 @@ use ldac_core::{Channels, Frame, Rate};
 pub const RTP_AND_LDAC_HEADER_LEN: usize = 13;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FixedCodec {
+    Sbc(SbcConfig),
+    Aptx { hd: bool },
+}
+
+impl FixedCodec {
+    pub fn select_aptx(capabilities: &[Capability<'_>], hd: bool) -> Result<Self, Error> {
+        let codec = Self::Aptx { hd };
+        let config = codec.capability();
+        if capabilities
+            .iter()
+            .any(|cap| cap.category == MEDIA_TRANSPORT && cap.bytes.is_empty())
+            && capabilities.iter().any(|cap| {
+                cap.category == MEDIA_CODEC
+                    && cap.bytes.len() == config.len()
+                    && cap.bytes.starts_with(&config[..8])
+                    && cap.bytes[8] & 0x12 == 0x12
+            })
+        {
+            Ok(codec)
+        } else {
+            Err(Error::UnsupportedCodec)
+        }
+    }
+
+    pub fn capability(self) -> Vec<u8> {
+        match self {
+            Self::Sbc(config) => config.capability().to_vec(),
+            Self::Aptx { hd: false } => vec![0, 0xff, 0x4f, 0, 0, 0, 1, 0, 0x12],
+            Self::Aptx { hd: true } => vec![0, 0xff, 0xd7, 0, 0, 0, 0x24, 0, 0x12, 0, 0, 0, 0],
+        }
+    }
+
+    pub fn frame_bytes(self) -> usize {
+        match self {
+            Self::Sbc(config) => config.frame_bytes(),
+            Self::Aptx { hd: false } => 128,
+            Self::Aptx { hd: true } => 192,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sbc(config) => config.name(),
+            Self::Aptx { hd: false } => "aptX",
+            Self::Aptx { hd: true } => "aptX-HD",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SbcConfig {
     mode: u8,
     bitpool: u8,
@@ -205,6 +256,43 @@ pub struct RtpStream {
 }
 
 impl RtpStream {
+    pub fn fixed_packet(
+        &mut self,
+        codec: FixedCodec,
+        frames: &[u8],
+        samples: u32,
+        mtu: u16,
+    ) -> Result<Vec<u8>, MediaError> {
+        if let FixedCodec::Sbc(config) = codec {
+            return self.sbc_transport_packet(frames, config.frame_bytes(), mtu);
+        }
+        let header = if matches!(codec, FixedCodec::Aptx { hd: true }) {
+            12
+        } else {
+            0
+        };
+        if frames.is_empty() || frames.len() % codec.frame_bytes() != 0 {
+            return Err(MediaError::Frames);
+        }
+        if frames.len() + header > usize::from(mtu) {
+            return Err(MediaError::Mtu);
+        }
+        let mut packet = Vec::with_capacity(header + frames.len());
+        if header != 0 {
+            self.write_header(&mut packet);
+            self.sequence = self.sequence.wrapping_add(1);
+            self.timestamp = self.timestamp.wrapping_add(samples);
+        }
+        packet.extend_from_slice(frames);
+        Ok(packet)
+    }
+
+    fn write_header(&self, packet: &mut Vec<u8>) {
+        packet.extend_from_slice(&[0x80, 96]);
+        packet.extend_from_slice(&self.sequence.to_be_bytes());
+        packet.extend_from_slice(&self.timestamp.to_be_bytes());
+        packet.extend_from_slice(&self.ssrc.to_be_bytes());
+    }
     pub fn new(sequence: u16, timestamp: u32, ssrc: u32) -> Self {
         Self {
             sequence,
@@ -285,10 +373,7 @@ impl RtpStream {
             .filter(|size| *size <= usize::from(mtu))
             .ok_or(MediaError::Mtu)?;
         let mut packet = Vec::with_capacity(size);
-        packet.extend_from_slice(&[0x80, 96]); // RTP version 2, dynamic payload type.
-        packet.extend_from_slice(&self.sequence.to_be_bytes());
-        packet.extend_from_slice(&self.timestamp.to_be_bytes());
-        packet.extend_from_slice(&self.ssrc.to_be_bytes());
+        self.write_header(&mut packet);
         packet.push(frames.len() as u8); // Whole frames, no fragmentation flags.
         for frame in frames {
             packet.extend_from_slice(frame);

@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string] $Session,
     [ValidatePattern('^[A-Fa-f0-9]{12}$')][string] $Address,
     [ValidateSet(330,660,990)][int] $Bitrate = 990,
-    [ValidateSet('ldac','sbc','sbc-xq')][string] $Codec = 'ldac',
+    [ValidateSet('auto','ldac','sbc','sbc-xq','aptx','aptx-hd')][string] $Codec = 'auto',
     [int] $Owner,
     [Parameter(Mandatory)][ValidatePattern('^S-[0-9-]+$')][string] $OwnerSid
 )
@@ -118,7 +118,7 @@ function Restore-Adapter($saved) {
 try {
     Initialize-State
     New-Item -ItemType Directory -Path $run -Force | Out-Null
-    if ($Instance -notmatch '^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\[A-Za-z0-9&_.-]+$') {
+    if ($Instance -notmatch '^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001|VID_8087&PID_00(?:26|29|32|33))\\[A-Za-z0-9&_.-]+$') {
         throw 'Select a supported Bluetooth USB adapter.'
     }
     try { $locked = $mutex.WaitOne(0) }
@@ -154,8 +154,11 @@ try {
             throw 'Select headphones and rebuild the application bundle if the audio engine is missing.'
         }
         if ($Action -in @('play','pair')) {
-            if ($Codec -ne 'ldac' -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openldac-sbc.dll'))) {
+            if ($Codec -in @('sbc','sbc-xq') -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openldac-sbc.dll'))) {
                 throw 'The Windows bundle is missing the SBC encoder.'
+            }
+            if ($Codec -in @('aptx','aptx-hd') -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openldac-aptx.dll'))) {
+                throw 'The Windows bundle is missing the aptX encoder.'
             }
             $mix = & $engine --audio-format
             if ($LASTEXITCODE -or $mix -notlike '*supported (*') {
@@ -206,11 +209,15 @@ try {
         }
         if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
         $quote = { param($s) '"' + $s + '"' }
+        $options = @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
         $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes') } else { @((&$quote $path),'--avdtp',$Address) }
-        $arguments += @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
-        if (-not (Test-Path -LiteralPath $stop) -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
-            Write-State 'connecting' 'Connecting to the selected headphones…'
-            $player = Start-Process -FilePath $engine -WorkingDirectory $PSScriptRoot -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $run 'audio.log') -RedirectStandardError (Join-Path $run 'error.log')
+        $audioLog = Join-Path $run 'audio.log'
+        $errorLog = Join-Path $run 'error.log'
+        $retries = 0
+        while (-not (Test-Path -LiteralPath $stop) -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
+            if ($retries -gt 0) { Write-State 'reconnecting' 'The headset disconnected. Waiting for it to come back…' }
+            else { Write-State 'connecting' 'Connecting to the selected headphones…' }
+            $player = Start-Process -FilePath $engine -WorkingDirectory $PSScriptRoot -ArgumentList ($arguments + $options) -WindowStyle Hidden -PassThru -RedirectStandardOutput $audioLog -RedirectStandardError $errorLog
             $stopAt = $null
             while (-not $player.WaitForExit(250)) {
                 if ((Test-Path -LiteralPath $stop) -or -not (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
@@ -221,11 +228,22 @@ try {
                     if ([DateTime]::UtcNow -ge $stopAt) { $player.Kill(); $player.WaitForExit(); break }
                 }
             }
-            if ($player.ExitCode -and -not $stopAt) {
-                $message = Get-Content -LiteralPath (Join-Path $run 'error.log') -Tail 1
+            $engineExit = $player.ExitCode
+            $player.Dispose()
+            $player = $null
+            if (-not $engineExit -or $stopAt) { break }
+            $message = Get-Content -LiteralPath $errorLog -Tail 1
+            $streamed = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_STREAM ' -Quiet
+            $linkLost = $message -match 'Classic link disconnected|controller ACL transmit credit'
+            if ($retries -ge 3 -or ($streamed -and -not $linkLost) -or ($retries -eq 0 -and -not $streamed)) {
                 if ($message) { throw $message }
-                throw "The audio engine stopped with error $($player.ExitCode)."
+                throw "The audio engine stopped with error $engineExit."
             }
+            $retries += 1
+            $arguments = @((&$quote $path),'--avdtp',$Address)
+            Clear-Content -LiteralPath $audioLog
+            Write-State 'reconnecting' 'The headset disconnected. Waiting for it to come back…'
+            Start-Sleep -Milliseconds 750
         }
     }
 } catch {
