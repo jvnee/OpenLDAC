@@ -231,7 +231,7 @@ try {
         $path = Find-WinUsbInterface
         if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
         $quote = { param($s) '"' + $s + '"' }
-        $options = @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
+        $options = @('--loopback', $Bitrate, '--codec', $Codec, '--diag', '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
         $arguments = if ($Action -eq 'pair') { @('--pair',$Address,'--yes','--replace-bond') } else { @('--avdtp',$Address) }
         $audioLog = Join-Path $run 'audio.log'
         $errorLog = Join-Path $run 'error.log'

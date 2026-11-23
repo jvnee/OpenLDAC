@@ -15,6 +15,13 @@ internal sealed class PeerStatus {
 }
 
 internal static partial class Devices {
+    private static readonly DeviceProperty WindowsBatteryLife = new DeviceProperty {
+        Format = new Guid("49cd1f76-5626-4b17-a4e8-18b4aa1a2213"), Id = 10
+    };
+    private static readonly DeviceProperty BluetoothBatteryLife = new DeviceProperty {
+        Format = new Guid("104ea319-6ee2-4701-bd47-8ddbf425bbe5"), Id = 2
+    };
+
     internal static PeerStatus Status(string id, bool readBattery) {
         ulong address;
         if (!ulong.TryParse(id, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out address))
@@ -29,26 +36,26 @@ internal static partial class Devices {
                 bool connected;
                 try { connected = BluetoothGetDeviceInfo(radio, ref info) == 0 && info.Connected; }
                 finally { CloseHandle(radio); }
-                if (connected) return new PeerStatus(true, readBattery ? Battery(id) : null);
+                if (connected) return new PeerStatus(true, readBattery ? BatteryFromWindows(id) : null);
             } while (BluetoothFindNextRadio(search, out radio));
         } finally { BluetoothFindRadioClose(search); }
         return new PeerStatus(false, null);
     }
 
-    private static int? Battery(string id) {
+    internal static int? BatteryFromWindows(string id, bool includeSavedDevices = false) {
         try {
             var nodes = new List<uint>();
             var containers = new HashSet<Guid>();
-            using (var search = new ManagementObjectSearcher("SELECT PNPDeviceID FROM Win32_PnPEntity WHERE PNPClass = 'Bluetooth'"))
+            string query = "SELECT PNPDeviceID FROM Win32_PnPEntity WHERE (PNPClass = 'Bluetooth' OR PNPClass = 'AudioEndpoint' OR PNPClass = 'Media')";
+            if (!includeSavedDevices) query += " AND Present = TRUE";
+            using (var search = new ManagementObjectSearcher(query))
             using (var devices = search.Get()) {
                 foreach (ManagementObject device in devices) {
                     using (device) {
                         var instance = device["PNPDeviceID"] as string;
-                        if (instance == null || (!instance.StartsWith(@"BTHENUM\", StringComparison.OrdinalIgnoreCase)
-                            && !instance.StartsWith(@"BTHLE\", StringComparison.OrdinalIgnoreCase)
-                            && !instance.StartsWith(@"BTHLEDEVICE\", StringComparison.OrdinalIgnoreCase))) continue;
+                        if (instance == null) continue;
                         uint node;
-                        if (CM_Locate_DevNode(out node, instance, 0) != 0) continue;
+                        if (CM_Locate_DevNode(out node, instance, includeSavedDevices ? 1u : 0u) != 0) continue;
                         nodes.Add(node);
                         if (!instance.StartsWith(@"BTHENUM\DEV_" + id + @"\", StringComparison.OrdinalIgnoreCase)
                             && !instance.StartsWith(@"BTHLE\DEV_" + id + @"\", StringComparison.OrdinalIgnoreCase)) continue;
@@ -70,7 +77,10 @@ internal static partial class Devices {
     }
 
     private static int? NodeBattery(uint node) {
-        var key = new DeviceProperty { Format = new Guid("104ea319-6ee2-4701-bd47-8ddbf425bbe5"), Id = 2 };
+        return NodeBattery(node, WindowsBatteryLife) ?? NodeBattery(node, BluetoothBatteryLife);
+    }
+
+    private static int? NodeBattery(uint node, DeviceProperty key) {
         var bytes = new byte[sizeof(uint)];
         uint size = (uint)bytes.Length, type;
         if (CM_Get_DevNode_Property(node, ref key, out type, bytes, ref size, 0) != 0) return null;

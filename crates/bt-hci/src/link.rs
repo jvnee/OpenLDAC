@@ -2,6 +2,8 @@
 
 use crate::{EventError, inquiry::Address};
 
+pub const MEDIA_PACKET_TYPES: u16 = 0xcc18;
+
 pub struct CreateConnection(pub Address);
 
 impl CreateConnection {
@@ -12,7 +14,7 @@ impl CreateConnection {
 
     pub fn media_packet(&self) -> [u8; 16] {
         // Enable every BR ACL type and leave the inverted EDR exclusion bits clear.
-        self.with_packet_types(0xcc18)
+        self.with_packet_types(MEDIA_PACKET_TYPES)
     }
 
     fn with_packet_types(&self, packet_types: u16) -> [u8; 16] {

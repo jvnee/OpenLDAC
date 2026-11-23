@@ -15,6 +15,8 @@ Keep the files in `target/OpenLDAC` together. Select an adapter and a headset. O
 
 OpenLDAC captures the default Windows playback output and follows its volume and mute controls. The stream panel reports the codec, sample rate, channel mode, PCM bit depth and a three-second average of encoded audio sent to the controller. It shows controller link quality during playback. The battery icon displays the percentage Windows last reported, when available.
 
+The [bitrate report](docs/BITRATE_REPORT.md) distinguishes the requested preset, active codec mode and measured send rate. The [native driver status](docs/STATUS.md#windows-native-profile-feasibility) describes the Windows-owned-radio path and its current test requirements.
+
 **Start playback** prepares the selected adapter after one Windows approval per listening session. With a saved OpenLDAC pairing, you can start with the headphones off. Leave OpenLDAC open and turn them on when you want to listen. If the link drops, the app waits and reconnects in the same session. Stop playback or close the app to return the adapter to Windows. If Windows already has the headphones connected, disconnect them in Windows or turn them off before starting. Some headsets keep just one bond for a radio address, so Windows and OpenLDAC pairings may require separate radios.
 
 LDAC runs at 48 kHz stereo. Choose 330, 660 or 990 kbps and 16-, 24- or 32-bit input precision. Both settings can change during playback. If you turn on **Auto bitrate**, the selected bitrate becomes the ceiling. OpenLDAC steps down when the signal stays weak or packets back up, then steps back up as the link clears. Windows controls the format of the source mix.

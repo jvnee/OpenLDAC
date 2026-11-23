@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Management;
@@ -97,6 +98,7 @@ internal sealed class Dashboard {
     private string automaticPair, watchedPeer;
     private DateTime nextDeviceCheck, nextBatteryCheck;
     private int? reportedBattery;
+    private DateTime reportedBatteryAt, lastBatterySave;
     private int connectedSamples, disconnectedSamples;
     private bool watching, autoAttempted, closed, windowsConnected;
     private bool runtimeReady;
@@ -239,13 +241,54 @@ internal sealed class Dashboard {
     }
 
     private void ShowBattery(bool cached) {
-        string detail = reportedBattery.HasValue ? (cached ? "Last battery reading: " : "Headphone battery: ") + reportedBattery + "%"
-            : "Battery percentage unavailable. The headphones must report it through Windows.";
+        string detail = "No battery reading from Windows yet.";
+        if (reportedBattery.HasValue) {
+            detail = "Headphone battery: " + reportedBattery + "%";
+            if (cached && reportedBatteryAt != DateTime.MinValue)
+                detail = "Last battery reading: " + reportedBattery + "% · " + reportedBatteryAt.ToLocalTime().ToString("g");
+        }
         var badge = View<Border>("BatteryBadge");
         badge.ToolTip = detail;
         System.Windows.Automation.AutomationProperties.SetName(badge, detail);
         View<Border>("BatteryFill").Width = (reportedBattery ?? 0) * .35;
         UpdateBadge("BatteryStatus", reportedBattery.HasValue ? reportedBattery.Value.ToString() : "—");
+    }
+
+    private static string BatteryFile(string id) {
+        return id != null && Regex.IsMatch(id, "^[0-9a-fA-F]{12}$")
+            ? Path.Combine(OpenLdac.Data, "battery-" + id.ToUpperInvariant() + ".txt") : null;
+    }
+
+    private void LoadBatteryReading(string id) {
+        reportedBattery = null;
+        reportedBatteryAt = lastBatterySave = DateTime.MinValue;
+        string path = BatteryFile(id);
+        if (path == null) return;
+        try {
+            if (!File.Exists(path) || new FileInfo(path).Length > 64) return;
+            var fields = File.ReadAllText(path).Split(' ');
+            int level;
+            DateTime time;
+            if (fields.Length == 2 && int.TryParse(fields[0], out level) && level >= 0 && level <= 100
+                && DateTime.TryParseExact(fields[1], "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out time)
+                && time <= DateTime.UtcNow) {
+                reportedBattery = level;
+                reportedBatteryAt = lastBatterySave = time;
+            }
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private void RecordBatteryReading(string id, int level, DateTime time) {
+        bool save = reportedBattery != level || time - lastBatterySave >= TimeSpan.FromMinutes(15);
+        reportedBattery = level;
+        reportedBatteryAt = time;
+        string path = BatteryFile(id);
+        if (!save || path == null) return;
+        try {
+            Directory.CreateDirectory(OpenLdac.Data);
+            File.WriteAllText(path, level.ToString(CultureInfo.InvariantCulture) + " " + time.ToString("O", CultureInfo.InvariantCulture));
+            lastBatterySave = time;
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
     private int Bitrate {
         get {
@@ -295,17 +338,23 @@ internal sealed class Dashboard {
         UpdateButtons();
     }
 
-    private void SetWatchedPeer() {
+    private async void SetWatchedPeer() {
         var peer = headphones.SelectedItem as Choice;
         string id = peer == null ? null : peer.Id;
         if (id == watchedPeer) return;
         watchedPeer = id;
-        reportedBattery = null;
+        LoadBatteryReading(id);
         windowsConnected = false;
         autoAttempted = false;
         connectedSamples = disconnectedSamples = 0;
         nextDeviceCheck = nextBatteryCheck = DateTime.MinValue;
-        ShowBattery(false);
+        ShowBattery(true);
+        if (id == null || reportedBattery.HasValue) return;
+        var cached = await Task.Run(() => Devices.BatteryFromWindows(id, true));
+        if (!closed && watchedPeer == id && !reportedBattery.HasValue && cached.HasValue) {
+            RecordBatteryReading(id, cached.Value, DateTime.UtcNow);
+            ShowBattery(true);
+        }
     }
 
     private async void WatchWindowsConnection() {
@@ -325,18 +374,17 @@ internal sealed class Dashboard {
                     if (windowsConnected) Text("Status", "Disconnected");
                     windowsConnected = false;
                     autoAttempted = false;
-                    reportedBattery = null;
                     nextBatteryCheck = DateTime.MinValue;
-                    ShowBattery(false);
+                    ShowBattery(true);
                 }
                 return;
             }
             if (!windowsConnected && RecoveryAdapter() == null) Text("Status", "Connected in Windows");
             windowsConnected = true;
             connectedSamples = Math.Min(connectedSamples + 1, 2);
-            if (status.Battery.HasValue) reportedBattery = status.Battery;
+            if (status.Battery.HasValue) RecordBatteryReading(id, status.Battery.Value, now);
             if (readBattery && status.Connected) nextBatteryCheck = now.AddSeconds(20);
-            ShowBattery(false);
+            ShowBattery(!status.Battery.HasValue);
             disconnectedSamples = 0;
             if (connectedSamples < 2 || !runtimeReady || automaticPair == null || SelectedPair != automaticPair || autoAttempted || RecoveryAdapter() != null) return;
             autoAttempted = true;
@@ -593,10 +641,6 @@ internal sealed class Dashboard {
             if (!stream.Success) continue;
             liveCodec = stream.Groups[1].Value.Replace('-', ' ');
             maxBitrate = int.Parse(stream.Groups[3].Value);
-            if (liveCodec == "LDAC" && Bitrate > maxBitrate) {
-                if (maxBitrate == 660) standard.IsChecked = true;
-                else compact.IsChecked = true;
-            }
             var value = stream.Groups[5].Success ? stream.Groups[5].Value : "—";
             Present("Streaming", "Sending the Windows default audio output to your headphones.", stream.Groups[2].Value, value,
                 int.Parse(stream.Groups[4].Value));
@@ -730,12 +774,14 @@ internal sealed class Dashboard {
         }
         string hint = "PCM bit depth applies before LDAC encoding.";
         bool adaptive = autoBitrate.IsChecked == true;
-        bool ratePending = active && (adaptive ? int.Parse(livePreset) > Bitrate : livePreset != Bitrate.ToString());
+        int supportedPreset = Math.Min(Bitrate, maxBitrate);
+        bool ratePending = active && (adaptive ? int.Parse(livePreset) > supportedPreset : livePreset != supportedPreset.ToString());
         bool depthPending = active && liveDepth != BitDepth;
         if (ratePending && depthPending) hint = "Applying bitrate and PCM bit depth…";
-        else if (ratePending) hint = "Switching to " + Bitrate + " kbps…";
+        else if (ratePending) hint = "Switching to " + supportedPreset + " kbps…";
         else if (depthPending) hint = "Switching to " + BitDepth + "-bit PCM…";
-        else if (active && adaptive && int.Parse(livePreset) < Bitrate) hint = "Auto bitrate is using " + livePreset + " kbps.";
+        else if (active && adaptive && int.Parse(livePreset) < supportedPreset) hint = "Auto bitrate is using " + livePreset + " kbps.";
+        else if (active && maxBitrate < Bitrate) hint = "The " + Bitrate + " kbps preset is limited to " + maxBitrate + " kbps on this connection.";
         else if (active && adaptive && linkState == "congestion-only") hint = "Auto bitrate is monitoring transmit congestion.";
         else if (adaptive) hint = "Auto bitrate uses your selected preset as the maximum.";
         else if (active && maxBitrate < 990) hint = "This connection supports up to " + maxBitrate + " kbps.";

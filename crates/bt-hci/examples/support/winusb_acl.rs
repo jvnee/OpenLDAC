@@ -12,7 +12,7 @@ use bt_avdtp::{
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::adaptive::AdaptiveBitrate;
 use bt_hci::inquiry::Address;
-use bt_hci::link::ReadRssi;
+use bt_hci::link::{MEDIA_PACKET_TYPES, ReadRssi};
 use bt_hci::pairing::{Action, LinkKey, Pairing};
 use bt_hci::{BufferSize, EventError, UsbEvents};
 use bt_l2cap::{AVDTP_PSM, Channel, Frame};
@@ -49,6 +49,7 @@ pub enum Playback<'a> {
         stop_file: Option<&'a std::path::Path>,
         bitrate_file: Option<&'a std::path::Path>,
         codec: CodecChoice,
+        diagnostics: bool,
     },
 }
 
@@ -255,10 +256,8 @@ impl Session<'_> {
         source
             .media_connected()
             .map_err(description("Register AVDTP media channel"))?;
-        let mtu = media
-            .remote_mtu()
-            .ok_or("Missing peer media MTU.")?
-            .min(675);
+        let peer_mtu = media.remote_mtu().ok_or("Missing peer media MTU.")?;
+        let mtu = peer_mtu.min(675);
         match playback {
             Playback::Clip(clip) => self.play_clip(source, control, &mut media, mtu, clip)?,
             Playback::Loopback {
@@ -266,8 +265,14 @@ impl Session<'_> {
                 limit,
                 stop_file,
                 bitrate_file,
+                diagnostics,
                 ..
             } => {
+                if diagnostics {
+                    println!(
+                        "OPENLDAC_DIAG media peer_mtu={peer_mtu} used_mtu={mtu} requested_acl_packet_mask=0x{MEDIA_PACKET_TYPES:04x} actual_packet_types=unavailable retransmissions=unavailable"
+                    );
+                }
                 let result = (|| {
                     self.usb.set_timeout(self.interrupt.id, MEDIA_POLL_MS)?;
                     self.usb.set_timeout(self.bulk_in, MEDIA_POLL_MS)?;
@@ -277,7 +282,7 @@ impl Session<'_> {
                         &mut media,
                         mtu,
                         (quality, bitrate_file, sbc),
-                        (limit, stop_file),
+                        (limit, stop_file, diagnostics),
                     )
                 })();
                 let restore_event = self.usb.set_timeout(self.interrupt.id, POLL_MS);
@@ -339,7 +344,7 @@ impl Session<'_> {
         media: &mut Channel,
         mtu: u16,
         (quality, bitrate_file, sbc): (Quality, Option<&std::path::Path>, Option<FixedCodec>),
-        stop: (Option<Duration>, Option<&std::path::Path>),
+        stop: (Option<Duration>, Option<&std::path::Path>, bool),
     ) -> Result<(), String> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
         if sbc.is_some_and(|codec| codec.frame_bytes() > payload_limit) {
@@ -379,7 +384,8 @@ impl Session<'_> {
                 limit,
                 request,
                 submissions,
-                report_signal: bitrate_file.is_some(),
+                report_signal: bitrate_file.is_some() || stop.2,
+                diagnostics: stop.2,
             };
             let result = (|| {
                 let packets = live_audio::EncodedQueue::prime(receiver)?;
@@ -403,7 +409,7 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         (mtu, sbc): (u16, Option<FixedCodec>),
-        (limit, stop_file): (Option<Duration>, Option<&std::path::Path>),
+        (limit, stop_file, _): (Option<Duration>, Option<&std::path::Path>, bool),
         mut packets: live_audio::EncodedQueue,
         radio: &RadioControl<'_>,
     ) -> Result<(), String> {
@@ -426,6 +432,7 @@ impl Session<'_> {
         );
         let mut monitor = LinkMonitor::default();
         let mut next_radio_check = started;
+        let mut windows = [(1, started, 0_usize), (10, started, 0_usize)];
         let result = (|| {
             while !STOP_PLAYBACK.load(Ordering::Relaxed) {
                 if sent % 4 == 0 && stop_file.is_some_and(std::path::Path::exists) {
@@ -474,6 +481,27 @@ impl Session<'_> {
                 }
                 let format = (batch.quality, batch.depth);
                 let settings_changed = active_format != Some(format);
+                if radio.diagnostics {
+                    let nominal = sbc.map_or(batch.quality.frame_bytes() * 3, |codec| {
+                        codec.frame_bytes() * 3
+                    });
+                    for (seconds, since, bytes) in &mut windows {
+                        *bytes += batch.bytes.len();
+                        let elapsed = now.duration_since(*since).as_secs_f64();
+                        if elapsed >= f64::from(*seconds) {
+                            let send_rate = *bytes as f64 * 0.008 / elapsed;
+                            println!(
+                                "OPENLDAC_DIAG rate window_s={seconds} nominal_kbps={nominal} sent_kbps={send_rate:.1} frames_per_packet={} acl_credits={} acl_completed={} flush_events={}",
+                                batch.samples / 128,
+                                self.credits.available(),
+                                self.credits.completed(),
+                                self.flush_events
+                            );
+                            *since = now;
+                            *bytes = 0;
+                        }
+                    }
+                }
                 if active_format.map(|(quality, _)| quality) != Some(batch.quality) {
                     measure_at = now;
                     measured_bytes = 0;
@@ -537,6 +565,7 @@ struct RadioControl<'a> {
     request: mpsc::SyncSender<()>,
     submissions: mpsc::Receiver<Result<(), String>>,
     report_signal: bool,
+    diagnostics: bool,
 }
 
 #[derive(Default)]
@@ -555,7 +584,9 @@ impl LinkMonitor {
         now: Instant,
         enabled: bool,
     ) {
-        let stalled = std::mem::take(&mut session.credit_wait) >= Duration::from_millis(150);
+        let credit_wait = std::mem::take(&mut session.credit_wait);
+        let stalled = credit_wait >= Duration::from_millis(150);
+        let previous_ceiling = radio.limit.load(Ordering::Relaxed);
         let signal = session.rssi_report.take();
         if signal.is_some() {
             self.pending = None;
@@ -603,6 +634,24 @@ impl LinkMonitor {
         } else {
             "monitoring"
         };
+        if radio.diagnostics {
+            let limit = radio.limit.load(Ordering::Relaxed);
+            if limit != previous_ceiling {
+                let reason = if !enabled {
+                    "manual"
+                } else if stalled {
+                    "acl_credit_wait"
+                } else if weak {
+                    "rssi_below_golden_range"
+                } else {
+                    "clear_windows"
+                };
+                println!(
+                    "OPENLDAC_DIAG abr previous_kbps={previous_ceiling} limit_kbps={limit} reason={reason} credit_wait_ms={}",
+                    credit_wait.as_millis()
+                );
+            }
+        }
         println!("OPENLDAC_LINK {state}");
     }
 }
@@ -668,6 +717,7 @@ pub(super) struct Session<'a> {
     credits: AclCredits,
     rssi_report: Option<Result<i8, EventError>>,
     credit_wait: Duration,
+    flush_events: u64,
 }
 
 impl<'a> Session<'a> {
@@ -709,6 +759,7 @@ impl<'a> Session<'a> {
                 .map_err(description("Initialize ACL flow control"))?,
             rssi_report: None,
             credit_wait: Duration::ZERO,
+            flush_events: 0,
         };
         usb.set_timeout(interrupt.id, POLL_MS)?;
         Ok(session)
@@ -739,6 +790,7 @@ impl<'a> Session<'a> {
                         self.rssi_report = Some(report);
                     }
                 }
+                Some(0x11) if event[2..] == self.handle.to_le_bytes() => self.flush_events += 1,
                 _ => self
                     .credits
                     .on_event(event)

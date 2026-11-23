@@ -42,6 +42,7 @@ fn run() -> Result<(), String> {
     let mut stop_file = None;
     let mut bitrate_file = None;
     let mut codec = None;
+    let mut diagnostics = false;
     let check = match flag.as_deref().and_then(std::ffi::OsStr::to_str) {
         None if flag.is_none() => winusb::HeadsetCheck::None,
         Some("--inquiry") => winusb::HeadsetCheck::Inquiry,
@@ -58,6 +59,8 @@ fn run() -> Result<(), String> {
                         approved = true;
                     } else if option == "--replace-bond" && operation == "--pair" && !replace_existing {
                         replace_existing = true;
+                    } else if option == "--diag" && !diagnostics {
+                        diagnostics = true;
                     } else if option == "--clip" && fixture.is_none() && quality.is_none() {
                         fixture = Some(args.next().ok_or("Provide an LDAC file after --clip.")?);
                     } else if option == "--loopback" && fixture.is_none() && quality.is_none() {
@@ -106,7 +109,11 @@ fn run() -> Result<(), String> {
     {
         return Err("Provide one USB device interface path from PnPUtil.".into());
     }
-    if (limit.is_some() || stop_file.is_some() || bitrate_file.is_some() || codec.is_some())
+    if (limit.is_some()
+        || stop_file.is_some()
+        || bitrate_file.is_some()
+        || codec.is_some()
+        || diagnostics)
         && quality.is_none()
     {
         return Err("Playback control options require --loopback.".into());
@@ -141,6 +148,7 @@ fn run() -> Result<(), String> {
             stop_file: stop_file.as_deref(),
             bitrate_file: bitrate_file.as_deref(),
             codec: codec.unwrap_or(winusb::CodecChoice::Ldac),
+            diagnostics,
         })
     });
     winusb::probe(&path, check, playback)

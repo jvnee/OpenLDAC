@@ -147,6 +147,7 @@ pub struct AclCredits {
     handle: u16,
     window: u16,
     pending: u16,
+    completed: u64,
 }
 
 impl AclCredits {
@@ -161,11 +162,16 @@ impl AclCredits {
             handle,
             window,
             pending: 0,
+            completed: 0,
         })
     }
 
     pub fn available(&self) -> u16 {
         self.window - self.pending
+    }
+
+    pub fn completed(&self) -> u64 {
+        self.completed
     }
 
     pub fn sent(&mut self) -> Result<(), Error> {
@@ -197,6 +203,7 @@ impl AclCredits {
             return Err(Error::Credits);
         }
         self.pending -= completed as u16;
+        self.completed += u64::from(completed);
         Ok(())
     }
 }
