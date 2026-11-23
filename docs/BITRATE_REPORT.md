@@ -8,8 +8,9 @@ Local playback on November 23, 2026 used the Barrot controller and the WH-1000XM
 | --- | ---: | ---: | ---: |
 | Reconnect test | 660 kbps, manual | 660 kbps | 660–665 kbps |
 | Subsequent app session | 990 kbps, manual | 990 kbps | 988–996 kbps |
+| Power-on and reconnect test | 990 kbps, manual | 990 kbps | 990.0 kbps over 10 seconds |
 
-The reconnect test intentionally used 660 kbps. The subsequent 990 kbps run demonstrates that this link can transmit the top LDAC mode. It was neither an RF stress test nor an over-the-air capture. `OPENLDAC_STREAM` reports the active nominal mode, the ceiling derived from the media MTU, PCM input precision, and the optional three-second measurement of codec bytes submitted successfully to the controller. RTP and USB headers are excluded. That measurement cannot establish Bluetooth retransmission rates or how much data the headset ultimately rendered.
+The listener confirmed that music started on power-on and resumed after turning the headset off for ten seconds, all within the same 990 kbps session. `OPENLDAC_STREAM` reports the active nominal mode, the ceiling derived from the media MTU, PCM input precision, and the optional three-second measurement of codec bytes submitted successfully to the controller. RTP and USB headers are excluded. That measurement cannot establish Bluetooth retransmission rates or how much data the headset ultimately rendered.
 
 Sony specifies 990 kbps at 48 and 96 kHz and 909 kbps at 44.1 and 88.2 kHz. The live encoder in the current USB build uses 48 kHz. [Sony WH-1000XM5 help guide](https://helpguide.sony.net/mdr/wh1000xm5/v1/en/print.pdf)
 

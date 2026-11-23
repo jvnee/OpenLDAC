@@ -2,7 +2,7 @@
 
 ## Windows-native profile feasibility
 
-The latest USB fallback test successfully waited for the WH-1000XM5 at 660 kbps, kept the same approved session through a headset power cycle, and restored the Barrot Windows driver when stopped. A later manual 990 kbps session submitted 988–996 kbps of codec payload. See the [bitrate report](BITRATE_REPORT.md).
+The latest USB fallback test waited for the WH-1000XM5 at 990 kbps. The listener confirmed that music started on power-on and resumed after a headset power cycle within the same approved session. The controller accepted 990.0 kbps of codec payload over a ten-second window. Stopping the session restored the Barrot Windows driver. See the [bitrate report](BITRATE_REPORT.md).
 
 Read-only PnP inspection on Windows 11 build 26200 identified the Sony Audio Sink profile child as `BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0DF0`. It uses the `MEDIA` setup class and Microsoft’s `microsoft_bluetooth_a2dp_src.inf` with service `BthA2dp`. The test INF matches this Sony Audio Sink child. The UGREEN radio and the headset’s other profile drivers stay on their existing bindings.
 
@@ -12,7 +12,7 @@ There was no accessible test VM for this update. The profile builds separately f
 
 The test profile now opens separate authenticated signalling and media channels for the Rust client through the [bridge ABI](DRIVER_IOCTL.md). Unit tests exercise the LDAC negotiation, MTU rejection and RTP timestamps with a simulated headset. For an isolated VM run after E5, build the Rust binaries with `cargo build --locked --release -p native-profile`. Run `profile-tone 2 660` against the bound test profile for a quiet two-second tone. A third argument chooses 44.1, 48, 88.2 or 96 kHz.
 
-`profile-service --service-lab` is a Windows Service Control Manager entry point for the VM. When registered as `OpenLDACNativeLab`, it waits for a single bound profile and retries after disconnection. It uses the default Windows stereo render mix as a temporary source at 44.1, 48, 88.2 or 96 kHz. It starts on audible input, suspends after three seconds of silence, and resumes on the next audio. The source output can still play locally. The product endpoint and installer must remain separate from this lab path. No service, driver, boot setting, or pairing was changed on the development PC.
+`profile-service --service-lab` is a Windows Service Control Manager entry point for the VM. When registered as `OpenLDACNativeLab`, it listens for arrival and removal of the bound profile. It retries after disconnection even if Windows keeps the profile present. It uses the default Windows stereo render mix as a temporary source at 44.1, 48, 88.2 or 96 kHz. It starts on audible input, suspends after three seconds of silence, and resumes on the next audio. The source output can still play locally. The product endpoint and installer must remain separate from this lab path. The native driver and service were never installed on the development PC.
 
 The service now also responds to headset-initiated AVDTP Start and Suspend on the existing signalling channel. Native test builds can include the driver and both Rust clients in one directory by passing `-Cargo <path-to-cargo.exe>` to `driver/windows/build-probe.ps1`.
 

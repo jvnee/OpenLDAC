@@ -1,8 +1,12 @@
 use std::{
-    ffi::OsString,
+    ffi::{OsString, c_void},
     fs::{File, OpenOptions},
     io,
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::PathBuf,
     ptr::{null, null_mut},
 };
@@ -11,9 +15,17 @@ use windows_sys::{
     Win32::{
         Devices::DeviceAndDriverInstallation::{
             CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
-            CM_Get_Device_Interface_ListW, CR_BUFFER_SMALL, CR_SUCCESS,
+            CM_Get_Device_Interface_ListW, CM_NOTIFY_ACTION,
+            CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL,
+            CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            CM_Register_Notification, CM_Unregister_Notification, CR_BUFFER_SMALL, CR_SUCCESS,
+            HCMNOTIFICATION,
         },
-        System::IO::DeviceIoControl,
+        Foundation::{ERROR_SUCCESS, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::{
+            IO::DeviceIoControl,
+            Threading::{CreateEventW, SetEvent, WaitForSingleObject},
+        },
     },
     core::GUID,
 };
@@ -27,6 +39,84 @@ const SEND: u32 = 0x22e008;
 const RECEIVE: u32 = 0x22e00c;
 const CLOSE: u32 = 0x22e010;
 const POLL: u32 = 0x22e014;
+
+pub struct ProfileChanges {
+    registration: HCMNOTIFICATION,
+    event: Option<OwnedHandle>,
+}
+
+impl ProfileChanges {
+    pub fn subscribe() -> io::Result<Self> {
+        // The unnamed auto-reset event coalesces arrivals when several updates are pending.
+        let handle = unsafe { CreateEventW(null(), 0, 0, null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // CreateEventW returns a handle owned by the caller.
+        let event = unsafe { OwnedHandle::from_raw_handle(handle) };
+        // The remaining fields and unused part of the union are reserved and must be zero.
+        let mut filter: CM_NOTIFY_FILTER = unsafe { std::mem::zeroed() };
+        filter.cbSize = size_of::<CM_NOTIFY_FILTER>() as u32;
+        filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+        filter.u.DeviceInterface.ClassGuid = INTERFACE;
+        let mut registration = null_mut();
+        // The event outlives every callback, including one delivered during registration.
+        let result = unsafe {
+            CM_Register_Notification(
+                &filter,
+                handle.cast_const(),
+                Some(profile_changed),
+                &mut registration,
+            )
+        };
+        if result != CR_SUCCESS {
+            return Err(io::Error::other(format!(
+                "Bluetooth notification registration failed ({result:#x})"
+            )));
+        }
+        Ok(Self {
+            registration,
+            event: Some(event),
+        })
+    }
+
+    pub fn wait(&self, milliseconds: u32) -> io::Result<bool> {
+        let event = self.event.as_ref().expect("registration owns its event");
+        // The event remains open until the registration is dropped.
+        match unsafe { WaitForSingleObject(event.as_raw_handle(), milliseconds) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+impl Drop for ProfileChanges {
+    fn drop(&mut self) {
+        // Unregister on the service thread so Windows can drain outstanding callbacks.
+        if unsafe { CM_Unregister_Notification(self.registration) } != CR_SUCCESS {
+            // A callback may still use this handle. Let process exit close it.
+            std::mem::forget(self.event.take());
+        }
+    }
+}
+
+unsafe extern "system" fn profile_changed(
+    _: HCMNOTIFICATION,
+    context: *const c_void,
+    action: CM_NOTIFY_ACTION,
+    _: *const CM_NOTIFY_EVENT_DATA,
+    _: u32,
+) -> u32 {
+    if matches!(
+        action,
+        CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL | CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL
+    ) {
+        // The context is the event handle passed to CM_Register_Notification.
+        unsafe { SetEvent(context.cast_mut()) };
+    }
+    ERROR_SUCCESS
+}
 
 pub struct WindowsLink(File);
 
@@ -186,4 +276,33 @@ fn interfaces() -> io::Result<Vec<PathBuf>> {
             .collect());
     }
     Err(io::Error::other("native profile interfaces kept changing"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_NOTIFY_ACTION_DEVICEQUERYREMOVE;
+
+    #[test]
+    fn profile_notifications_wake_the_service_once_per_change() {
+        let changes = ProfileChanges::subscribe().unwrap();
+        let context = changes.event.as_ref().unwrap().as_raw_handle().cast_const();
+        let notify = |action| {
+            // The subscription keeps its callback context live during this simulated event.
+            assert_eq!(
+                unsafe { profile_changed(changes.registration, context, action, null(), 0) },
+                ERROR_SUCCESS
+            );
+        };
+        notify(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+        assert!(!changes.wait(0).unwrap());
+        for action in [
+            CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL,
+            CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL,
+        ] {
+            notify(action);
+            assert!(changes.wait(0).unwrap());
+            assert!(!changes.wait(0).unwrap());
+        }
+    }
 }

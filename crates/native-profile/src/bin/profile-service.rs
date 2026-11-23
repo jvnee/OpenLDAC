@@ -12,7 +12,10 @@ mod lab {
 
     use audio_io::loopback::Loopback;
     use ldac_core::{Rate, encode::Quality};
-    use native_profile::{LdacSession, windows::WindowsLink};
+    use native_profile::{
+        LdacSession,
+        windows::{ProfileChanges, WindowsLink},
+    };
     use windows_sys::{
         Win32::System::EventLog::{
             DeregisterEventSource, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
@@ -97,6 +100,14 @@ mod lab {
     }
 
     fn supervise() {
+        // Subscribe before enumerating so a profile arriving during lookup wakes the next attempt.
+        let mut changes = match ProfileChanges::subscribe() {
+            Ok(changes) => Some(changes),
+            Err(error) => {
+                log(EVENTLOG_WARNING_TYPE, &error.to_string());
+                None
+            }
+        };
         let mut last_error = None;
         while !STOP.load(Ordering::Acquire) {
             let result = match WindowsLink::connect() {
@@ -114,6 +125,16 @@ mod lab {
             for _ in 0..20 {
                 if STOP.load(Ordering::Acquire) {
                     return;
+                }
+                if let Some(subscription) = &changes {
+                    match subscription.wait(100) {
+                        Ok(true) => break,
+                        Ok(false) => continue,
+                        Err(error) => {
+                            log(EVENTLOG_WARNING_TYPE, &error.to_string());
+                            changes = None;
+                        }
+                    }
                 }
                 thread::sleep(Duration::from_millis(100));
             }

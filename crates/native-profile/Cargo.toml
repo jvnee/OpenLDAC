@@ -11,4 +11,4 @@ ldac-core = { path = "../ldac-core" }
 
 [target.'cfg(windows)'.dependencies]
 audio-io = { path = "../audio-io" }
-windows-sys = { version = "0.59", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Security", "Win32_System_EventLog", "Win32_System_IO", "Win32_System_Services"] }
+windows-sys = { version = "0.59", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Security", "Win32_System_EventLog", "Win32_System_IO", "Win32_System_Services", "Win32_System_Threading"] }
