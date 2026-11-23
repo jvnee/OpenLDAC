@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::io::Read;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
@@ -95,7 +96,7 @@ pub(super) fn produce(
         std::thread::sleep((origin + offset).saturating_duration_since(now));
         if sbc.is_none() && now >= next_setting {
             next_setting = now + Duration::from_millis(250);
-            if let Some(value) = bitrate_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+            if let Some(value) = bitrate_file.and_then(read_settings) {
                 let mut fields = value.split_whitespace();
                 if let Some(requested) = fields
                     .next()
@@ -182,6 +183,16 @@ pub(super) fn produce(
         max_encode.as_secs_f64() * 1000.0
     );
     Ok(())
+}
+
+fn read_settings(path: &std::path::Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut value = String::new();
+    file.take(65).read_to_string(&mut value).ok()?;
+    (value.len() <= 64).then_some(value)
 }
 
 pub(super) struct AudioPriority(HANDLE);

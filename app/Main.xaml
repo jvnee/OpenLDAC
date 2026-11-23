@@ -219,11 +219,17 @@
             <StackPanel Orientation="Horizontal" Margin="0,0,0,11">
               <Ellipse x:Name="Activity" Width="7" Height="7" Fill="#9E9E9E" VerticalAlignment="Center" Margin="0,0,8,0"/>
               <TextBlock x:Name="Status" Text="Checking devices" Style="{StaticResource Label}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-              <Border Background="#2D2D2D" CornerRadius="11" Padding="8,3" Margin="11,0,0,0" ToolTip="Headphone battery last reported by Windows">
-                <TextBlock x:Name="BatteryStatus" Text="Battery —" Style="{StaticResource Label}" FontSize="12"/>
+              <Border x:Name="BatteryBadge" Background="#2D2D2D" CornerRadius="11" Padding="8,3" Margin="11,0,0,0" ToolTip="Battery percentage unavailable">
+                <StackPanel Orientation="Horizontal">
+                  <Path Data="M 1,3 L 12,3 Q 13,3 13,4 L 13,9 Q 13,10 12,10 L 1,10 Q 0,10 0,9 L 0,4 Q 0,3 1,3 M 15,5 L 15,8" Stroke="{StaticResource Muted}" StrokeThickness="1.2" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                  <TextBlock x:Name="BatteryStatus" Text="—" Style="{StaticResource Label}" FontSize="12"/>
+                </StackPanel>
               </Border>
-              <Border Background="#2D2D2D" CornerRadius="11" Padding="8,3" Margin="5,0,0,0" ToolTip="Link quality while OpenLDAC is streaming">
-                <TextBlock x:Name="SignalStatus" Text="Signal —" Style="{StaticResource Label}" FontSize="12"/>
+              <Border x:Name="SignalBadge" Background="#2D2D2D" CornerRadius="11" Padding="8,3" Margin="5,0,0,0" ToolTip="Link quality unavailable">
+                <StackPanel Orientation="Horizontal">
+                  <Path Data="M 1,9 L 1,12 M 5,6 L 5,12 M 9,3 L 9,12 M 13,0 L 13,12" Stroke="{StaticResource Muted}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                  <TextBlock x:Name="SignalStatus" Text="—" Style="{StaticResource Label}" FontSize="12"/>
+                </StackPanel>
               </Border>
             </StackPanel>
             <TextBlock x:Name="Destination" Text="Bluetooth audio" FontSize="32" FontWeight="SemiBold"
@@ -236,7 +242,8 @@
               <Button x:Name="Reconnect" Content="Re_connect" Visibility="Collapsed" Margin="8,0,0,0"/>
             </StackPanel>
           </StackPanel>
-          <StackPanel Grid.Column="1" MinWidth="190" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <StackPanel x:Name="RatePanel" Grid.Column="1" MinWidth="190" HorizontalAlignment="Right" VerticalAlignment="Center"
+                      ToolTip="Encoded audio bytes sent to the Bluetooth controller, averaged over three seconds.">
             <TextBlock x:Name="Format" Text="Target bitrate" HorizontalAlignment="Right" Style="{StaticResource Label}"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,-4,0,0">
               <TextBlock x:Name="Rate" Text="990" FontSize="76" FontWeight="Light" Typography.NumeralAlignment="Tabular"/>
@@ -244,7 +251,7 @@
             </StackPanel>
           </StackPanel>
         </Grid>
-        <Grid Grid.Row="1" Margin="0,19,0,0">
+        <Grid x:Name="StreamDetails" Grid.Row="1" Margin="0,19,0,0">
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
           <Border Grid.ColumnSpan="4" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
           <StackPanel Margin="0,12,10,0">
@@ -284,13 +291,13 @@
           <ComboBox Grid.Row="2" Grid.Column="1" x:Name="Adapter" DisplayMemberPath="Name" AutomationProperties.Name="Adapter"/>
         </Grid>
         <CheckBox x:Name="AutoConnect" Content="Start on Windows _connection" Style="{StaticResource QuietCheck}" Margin="94,10,0,3"
-                  ToolTip="Start OpenLDAC when these headphones connect in Windows. OpenLDAC must be open and Windows will ask for driver approval."/>
+                  ToolTip="Requires an existing OpenLDAC pairing and a working Windows pairing. Windows asks before handing the adapter over."/>
         <Expander x:Name="DriverOptions" Header="D_river options" Margin="85,4,0,1">
           <StackPanel Margin="9,0,0,0">
-            <TextBlock x:Name="DriverHint" Text="Playback sets up WinUSB automatically."
+            <TextBlock x:Name="DriverHint" Text="Set up protected playback files."
                        Style="{StaticResource Label}" Margin="0,0,0,7"/>
             <StackPanel Orientation="Horizontal">
-              <Button x:Name="Install" Content="_Install driver" Padding="10,6"/>
+              <Button x:Name="Install" Content="Set _up playback" Padding="10,6"/>
               <Button x:Name="Restore" Content="Restore _Windows Bluetooth" Visibility="Collapsed" Padding="10,6"/>
             </StackPanel>
           </StackPanel>
@@ -302,7 +309,7 @@
           <Button x:Name="Defaults" Content="Use _default" Padding="10,6" DockPanel.Dock="Right"/>
           <TextBlock Text="Audio settings" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
-        <DockPanel Margin="0,0,0,12">
+        <DockPanel x:Name="CodecSettings" Margin="0,0,0,12">
           <Label Target="{Binding ElementName=CodecPicker}" Content="Code_c" Foreground="{StaticResource Muted}" Padding="0"
                  VerticalAlignment="Center" DockPanel.Dock="Left" Width="70"/>
           <ComboBox x:Name="CodecPicker" DisplayMemberPath="Name" AutomationProperties.Name="Codec"/>

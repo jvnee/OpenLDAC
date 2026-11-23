@@ -17,25 +17,36 @@ const MAX_PROTECTED_KEY: u64 = 4096;
 
 pub(super) struct BondStore {
     path: PathBuf,
+    legacy: Option<PathBuf>,
     context: String,
 }
 
 impl BondStore {
     pub(super) fn new(controller: Address, peer: Address) -> Result<Self, String> {
-        let root = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?;
         let name = format!("{}-{}", controller.to_hex(), peer.to_hex());
-        let path = PathBuf::from(root)
+        let file = format!("{name}.key");
+        let root = match std::env::var_os("OPENLDAC_BOND_ROOT") {
+            Some(root) => PathBuf::from(root),
+            None => PathBuf::from(
+                std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?,
+            )
             .join("OpenLDAC")
-            .join("bonds")
-            .join(format!("{name}.key"));
+            .join("bonds"),
+        };
         Ok(Self {
-            path,
+            path: root.join(&file),
+            legacy: std::env::var_os("OPENLDAC_LEGACY_BONDS")
+                .map(|legacy| PathBuf::from(legacy).join(&file)),
             context: format!("OpenLDAC BR/EDR link key v1 {name}"),
         })
     }
 
     pub(super) fn load(&self) -> Result<Option<LinkKey>, String> {
-        let file = match File::open(&self.path) {
+        let file = File::open(&self.path).or_else(|error| match &self.legacy {
+            Some(legacy) if error.kind() == io::ErrorKind::NotFound => File::open(legacy),
+            _ => Err(error),
+        });
+        let file = match file {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("Open OpenLDAC bond: {error}")),

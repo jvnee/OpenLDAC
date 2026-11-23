@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -36,27 +37,54 @@ internal static partial class Devices {
 
     private static int? Battery(string id) {
         try {
+            var nodes = new List<uint>();
+            var containers = new HashSet<Guid>();
             using (var search = new ManagementObjectSearcher("SELECT PNPDeviceID FROM Win32_PnPEntity WHERE PNPClass = 'Bluetooth'"))
             using (var devices = search.Get()) {
                 foreach (ManagementObject device in devices) {
                     using (device) {
                         var instance = device["PNPDeviceID"] as string;
-                        if (instance == null || (!instance.StartsWith(@"BTHENUM\DEV_" + id + @"\", StringComparison.OrdinalIgnoreCase)
-                            && !instance.StartsWith(@"BTHLE\DEV_" + id + @"\", StringComparison.OrdinalIgnoreCase))) continue;
+                        if (instance == null || (!instance.StartsWith(@"BTHENUM\", StringComparison.OrdinalIgnoreCase)
+                            && !instance.StartsWith(@"BTHLE\", StringComparison.OrdinalIgnoreCase)
+                            && !instance.StartsWith(@"BTHLEDEVICE\", StringComparison.OrdinalIgnoreCase))) continue;
                         uint node;
                         if (CM_Locate_DevNode(out node, instance, 0) != 0) continue;
-                        var key = new DeviceProperty { Format = new Guid("104ea319-6ee2-4701-bd47-8ddbf425bbe5"), Id = 2 };
-                        var bytes = new byte[sizeof(uint)];
-                        uint size = (uint)bytes.Length, type;
-                        if (CM_Get_DevNode_Property(node, ref key, out type, bytes, ref size, 0) != 0) continue;
-                        if (type == 0x03 && size == 1 && bytes[0] <= 100) return bytes[0];
-                        if (type == 0x07 && size == 4 && BitConverter.ToUInt32(bytes, 0) <= 100) return bytes[0];
+                        nodes.Add(node);
+                        if (!instance.StartsWith(@"BTHENUM\DEV_" + id + @"\", StringComparison.OrdinalIgnoreCase)
+                            && !instance.StartsWith(@"BTHLE\DEV_" + id + @"\", StringComparison.OrdinalIgnoreCase)) continue;
+                        var value = NodeBattery(node);
+                        if (value.HasValue) return value;
+                        var container = Container(node);
+                        if (container != Guid.Empty) containers.Add(container);
                     }
                 }
+            }
+            foreach (var node in nodes) {
+                if (!containers.Contains(Container(node))) continue;
+                var value = NodeBattery(node);
+                if (value.HasValue) return value;
             }
         } catch (ManagementException) { }
         catch (UnauthorizedAccessException) { }
         return null;
+    }
+
+    private static int? NodeBattery(uint node) {
+        var key = new DeviceProperty { Format = new Guid("104ea319-6ee2-4701-bd47-8ddbf425bbe5"), Id = 2 };
+        var bytes = new byte[sizeof(uint)];
+        uint size = (uint)bytes.Length, type;
+        if (CM_Get_DevNode_Property(node, ref key, out type, bytes, ref size, 0) != 0) return null;
+        if (type == 0x03 && size == 1 && bytes[0] <= 100) return bytes[0];
+        if (type == 0x07 && size == 4 && BitConverter.ToUInt32(bytes, 0) <= 100) return bytes[0];
+        return null;
+    }
+
+    private static Guid Container(uint node) {
+        var key = new DeviceProperty { Format = new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), Id = 2 };
+        var bytes = new byte[16];
+        uint size = (uint)bytes.Length, type;
+        return CM_Get_DevNode_Property(node, ref key, out type, bytes, ref size, 0) == 0 && type == 0x0d && size == 16
+            ? new Guid(bytes) : Guid.Empty;
     }
 
     [StructLayout(LayoutKind.Sequential)]

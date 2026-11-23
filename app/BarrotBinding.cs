@@ -56,13 +56,16 @@ public static class BarrotBinding {
     public static string Select(string instance, string inf, string description, Guid targetClass, bool apply) {
         var set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
         Check(set != new IntPtr(-1), "Create device information set");
+        var device = new Device { Size = Marshal.SizeOf(typeof(Device)) };
+        Guid originalClass = Guid.Empty;
+        bool changedClass = false, installed = false;
         try {
-            var device = new Device { Size = Marshal.SizeOf(typeof(Device)) };
-            Check(SetupDiOpenDeviceInfoW(set, instance, IntPtr.Zero, 0, ref device), "Open Barrot device instance");
+            Check(SetupDiOpenDeviceInfoW(set, instance, IntPtr.Zero, 0, ref device), "Open USB Bluetooth device instance");
+            originalClass = device.Class;
             var driver = Find(set, ref device, inf, description);
             if (!driver.HasValue && device.Class != targetClass && apply) {
-                byte[] clsid = Encoding.Unicode.GetBytes(targetClass.ToString("B") + "\0");
-                Check(SetupDiSetDeviceRegistryPropertyW(set, ref device, 8, clsid, (uint)clsid.Length), "Set driver setup class");
+                Check(SetClass(set, ref device, targetClass), "Set driver setup class");
+                changedClass = true;
                 device.Class = targetClass;
                 driver = Find(set, ref device, inf, description);
             }
@@ -72,8 +75,17 @@ public static class BarrotBinding {
             Check(SetupDiSetSelectedDriverW(set, ref device, ref selected), "Select driver model");
             bool restart;
             Check(DiInstallDevice(IntPtr.Zero, set, ref device, ref selected, 2, out restart), "Install selected driver model");
+            installed = true;
             return selected.Description + " [" + selected.Provider + "] restart=" + restart;
-        } finally { SetupDiDestroyDeviceInfoList(set); }
+        } finally {
+            if (changedClass && !installed) SetClass(set, ref device, originalClass);
+            SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+
+    static bool SetClass(IntPtr set, ref Device device, Guid value) {
+        byte[] clsid = Encoding.Unicode.GetBytes(value.ToString("B") + "\0");
+        return SetupDiSetDeviceRegistryPropertyW(set, ref device, 8, clsid, (uint)clsid.Length);
     }
 
     static Driver? Find(IntPtr set, ref Device device, string inf, string description) {

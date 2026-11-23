@@ -409,17 +409,18 @@ impl Session<'_> {
                 let format = (batch.quality, batch.depth);
                 let settings_changed = active_format != Some(format);
                 if active_format.map(|(quality, _)| quality) != Some(batch.quality) {
-                    measure_at = Instant::now();
+                    measure_at = now;
                     measured_bytes = 0;
                     measured_kbps = None;
+                } else {
+                    measured_bytes += batch.bytes.len();
                 }
                 active_format = Some(format);
-                measured_bytes += batch.bytes.len();
-                let interval = measure_at.elapsed().as_secs_f64();
-                let measured = interval >= 1.0;
+                let interval = now.duration_since(measure_at).as_secs_f64();
+                let measured = interval >= 3.0;
                 if measured {
                     measured_kbps = Some((measured_bytes as f64 * 0.008 / interval).round() as u32);
-                    measure_at = Instant::now();
+                    measure_at = now;
                     measured_bytes = 0;
                 }
                 if settings_changed || measured {

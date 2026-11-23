@@ -40,7 +40,7 @@ internal static class OpenLdac {
                 window.Icon = BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             MatchCaption(window);
             var controller = new Dashboard(window);
-            if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream" || args[0] == "--snapshot-driver")) {
+            if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream" || args[0] == "--snapshot-driver" || args[0] == "--snapshot-windows")) {
                 controller.Snapshot(args[1], args[0]);
                 return 0;
             }
@@ -75,10 +75,11 @@ internal sealed class Dashboard {
     private readonly Expander driverOptions;
     private readonly DispatcherTimer timer;
     private readonly string preferences = Path.Combine(OpenLdac.Data, "headset.txt");
-    private readonly string journal = Path.Combine(OpenLdac.Data, "adapter.json");
+    private readonly PlaybackRuntime runtime;
+    private readonly string journal, legacyJournal = Path.Combine(OpenLdac.Data, "adapter.json");
     private readonly string autoPreference = Path.Combine(OpenLdac.Data, "auto-connect.txt");
     private Process worker;
-    private string session, action, activeHeadset, log;
+    private string session, brokerSession, action, activeHeadset, log;
     private string pcmFormat;
     private string livePreset;
     private string liveCodec = "LDAC";
@@ -92,11 +93,16 @@ internal sealed class Dashboard {
     private string automaticPair, watchedPeer;
     private DateTime nextDeviceCheck, nextBatteryCheck;
     private int? reportedBattery;
-    private int disconnectedSamples;
+    private int connectedSamples, disconnectedSamples;
     private bool watching, autoAttempted, closed, windowsConnected;
+    private bool runtimeReady;
+    private const string WindowsOutput = "windows-bluetooth";
 
     internal Dashboard(Window window) {
         this.window = window;
+        runtime = new PlaybackRuntime(OpenLdac.Bundle);
+        runtimeReady = runtime.Ready;
+        journal = Path.Combine(runtime.StatePath, "adapter.json");
         adapter = View<ComboBox>("Adapter");
         headphones = View<ComboBox>("Headphones");
         codecPicker = View<ComboBox>("CodecPicker");
@@ -139,10 +145,10 @@ internal sealed class Dashboard {
         window.Closing += OnClosing;
         refresh.Click += async delegate { await Discover(); };
         autoConnect.Click += delegate { SaveAutoConnect(); };
-        install.Click += delegate { Begin("prepare"); };
+        install.Click += delegate { InstallRuntime(); };
         restore.Click += delegate { Begin("restore"); };
-        play.Click += delegate { if (worker == null) Begin("play"); else Stop(); };
-        pair.Click += delegate { Begin("pair"); };
+        play.Click += delegate { if (WindowsManaged) LaunchSettings("ms-settings:sound"); else if (worker == null) Begin("play"); else Stop(); };
+        pair.Click += delegate { if (WindowsManaged) LaunchSettings("ms-settings:bluetooth"); else Begin("pair"); };
         reconnect.Click += delegate {
             if (!active || stopping) return;
             restartPending = true;
@@ -158,7 +164,13 @@ internal sealed class Dashboard {
         };
         View<Button>("Logs").Click += delegate { ShowLog(); };
         codecPicker.SelectionChanged += delegate { AudioSettingsChanged(); UpdateButtons(); };
-        adapter.SelectionChanged += delegate { UpdateButtons(); };
+        adapter.SelectionChanged += delegate {
+            if (!scanning && worker == null) {
+                if (WindowsManaged) Present("Windows Bluetooth", "Choose your headphones in Windows Sound settings.");
+                else if (adapter.SelectedItem != null) Present("Ready to connect", "Turn on your headphones, then start playback.");
+            }
+            UpdateButtons();
+        };
         headphones.SelectionChanged += delegate {
             SetWatchedPeer();
             UpdateButtons();
@@ -215,6 +227,15 @@ internal sealed class Dashboard {
         label.Text = value;
         if (label.IsLoaded) Animate(label, UIElement.OpacityProperty, Math.Min(label.Opacity, .72), 1, 140);
     }
+
+    private void ShowBattery(bool cached) {
+        string detail = reportedBattery.HasValue ? (cached ? "Last battery reading: " : "Headphone battery: ") + reportedBattery + "%"
+            : "Battery percentage unavailable. The headphones must report it through Windows.";
+        var badge = View<Border>("BatteryBadge");
+        badge.ToolTip = detail;
+        System.Windows.Automation.AutomationProperties.SetName(badge, detail);
+        UpdateBadge("BatteryStatus", reportedBattery.HasValue ? reportedBattery + "%" : "—");
+    }
     private int Bitrate {
         get {
             if (compact.IsChecked == true) return 330;
@@ -230,6 +251,12 @@ internal sealed class Dashboard {
     }
 
     private string SelectedCodec { get { return ((Choice)codecPicker.SelectedItem).Id; } }
+    private bool WindowsManaged { get { var choice = adapter.SelectedItem as Choice; return choice != null && choice.Id == WindowsOutput; } }
+
+    private void LaunchSettings(string uri) {
+        try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); }
+        catch (Win32Exception error) { Text("Footer", error.Message); }
+    }
 
     private string SelectedPair {
         get {
@@ -264,9 +291,9 @@ internal sealed class Dashboard {
         reportedBattery = null;
         windowsConnected = false;
         autoAttempted = false;
-        disconnectedSamples = 0;
+        connectedSamples = disconnectedSamples = 0;
         nextDeviceCheck = nextBatteryCheck = DateTime.MinValue;
-        UpdateBadge("BatteryStatus", "Battery —");
+        ShowBattery(false);
     }
 
     private async void WatchWindowsConnection() {
@@ -279,21 +306,29 @@ internal sealed class Dashboard {
         try {
             var status = await Task.Run(() => Devices.Status(id, readBattery));
             if (closed || watchedPeer != id || worker != null) return;
-            if (windowsConnected && !status.Connected) Text("Status", "Disconnected");
-            if (!windowsConnected && status.Connected) Text("Status", "Connected in Windows");
-            windowsConnected = status.Connected;
-            if (status.Battery.HasValue) reportedBattery = status.Battery;
-            if (readBattery && status.Connected) nextBatteryCheck = now.AddSeconds(20);
-            UpdateBadge("BatteryStatus", status.Connected && reportedBattery.HasValue ? "Battery " + reportedBattery + "%" : "Battery —");
             if (!status.Connected) {
-                disconnectedSamples = Math.Min(disconnectedSamples + 1, 2);
-                if (disconnectedSamples == 2) { autoAttempted = false; reportedBattery = null; }
+                connectedSamples = 0;
+                disconnectedSamples = Math.Min(disconnectedSamples + 1, 3);
+                if (disconnectedSamples == 3) {
+                    if (windowsConnected) Text("Status", "Disconnected");
+                    windowsConnected = false;
+                    autoAttempted = false;
+                    reportedBattery = null;
+                    nextBatteryCheck = DateTime.MinValue;
+                    ShowBattery(false);
+                }
                 return;
             }
+            if (!windowsConnected && RecoveryAdapter() == null) Text("Status", "Connected in Windows");
+            windowsConnected = true;
+            connectedSamples = Math.Min(connectedSamples + 1, 2);
+            if (status.Battery.HasValue) reportedBattery = status.Battery;
+            if (readBattery && status.Connected) nextBatteryCheck = now.AddSeconds(20);
+            ShowBattery(false);
             disconnectedSamples = 0;
-            if (automaticPair == null || SelectedPair != automaticPair || autoAttempted || File.Exists(journal)) return;
+            if (connectedSamples < 2 || !runtimeReady || automaticPair == null || SelectedPair != automaticPair || autoAttempted || RecoveryAdapter() != null) return;
             autoAttempted = true;
-            if (Devices.HasOpenLdacBond(OpenLdac.Data, id)) Begin("play");
+            if (Devices.HasOpenLdacBond(runtime.StatePath, id) || Devices.HasOpenLdacBond(OpenLdac.Data, id)) Begin("play");
             else Present("Pair once in OpenLDAC", "Use Pair and play to set up automatic playback for these headphones.");
         } catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -308,7 +343,7 @@ internal sealed class Dashboard {
             string device = (adapter.SelectedItem as Choice ?? new Choice("", "")).Id;
             string peer = (headphones.SelectedItem as Choice ?? new Choice("", "")).Id;
             var adapters = await Task.Run(() => Devices.Adapters());
-            var peers = await Task.Run(() => Devices.Headphones(OpenLdac.Data));
+            var peers = await Task.Run(() => Devices.Headphones(OpenLdac.Data, runtime.StatePath));
             if (peer.Length == 0 && automaticPair != null) {
                 var savedPair = automaticPair.Split('\n');
                 if (savedPair.Length == 2) peer = savedPair[1];
@@ -317,6 +352,8 @@ internal sealed class Dashboard {
             recoveryAdapter = RecoveryAdapter();
             if (recoveryAdapter != null) {
                 adapters = adapters.Where(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, recoveryAdapter)).ToList();
+            } else {
+                adapters.Add(new Choice(WindowsOutput, "Windows Bluetooth (built-in or USB)"));
             }
             adapter.ItemsSource = adapters;
             headphones.ItemsSource = peers;
@@ -327,8 +364,9 @@ internal sealed class Dashboard {
                 ?? peers.FirstOrDefault();
             if (adapters.Count == 0 && recoveryAdapter != null) Present("Restore pending", "Reconnect the adapter to its original USB port and refresh devices.");
             else if (adapters.Count == 0) Present("Adapter unavailable", "Plug in a compatible USB Bluetooth adapter.");
+            else if (recoveryAdapter != null) Present("Restore pending", "Restore the adapter to Windows Bluetooth in Driver options.");
+            else if (WindowsManaged) Present("Windows Bluetooth", "Choose your headphones in Windows Sound settings.");
             else if (peers.Count == 0) Present("Choose headphones", "Pair your headphones in Windows Bluetooth settings, then refresh devices.");
-            else if (File.Exists(journal)) Present("Driver installed", "WinUSB is ready. Start playback or restore normal Windows Bluetooth.");
             else Present("Ready to connect", "Turn on your headphones, then start playback.");
         } catch (Exception error) {
             Present("Device check failed", error.Message);
@@ -339,16 +377,45 @@ internal sealed class Dashboard {
     }
 
     private string RecoveryAdapter() {
-        if (!File.Exists(journal)) return null;
-        var entry = Regex.Match(File.ReadAllText(journal), "\"Instance\"\\s*:\\s*\"([^\"]+)\"");
-        return entry.Success ? entry.Groups[1].Value.Replace(@"\\", @"\") : "";
+        var path = File.Exists(journal) ? journal : legacyJournal;
+        try {
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                if (file.Length > 8192) return null;
+                using (var reader = new StreamReader(file)) {
+                    var entry = Regex.Match(reader.ReadToEnd(), "\"Instance\"\\s*:\\s*\"([^\"]+)\"");
+                    var id = entry.Groups[1].Value.Replace(@"\\", @"\");
+                    return Regex.IsMatch(id, @"^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\[A-Za-z0-9&_.-]+$", RegexOptions.IgnoreCase) ? id : null;
+                }
+            }
+        } catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private void InstallRuntime() {
+        if (worker != null) return;
+        try {
+            action = "install";
+            brokerSession = null;
+            worker = runtime.Install();
+            if (worker == null) throw new InvalidOperationException("Windows did not start playback setup.");
+            Present("Setting up playback", "Approve Windows setup to install the protected playback files.");
+        } catch (Win32Exception error) {
+            Present("Setup stopped", error.NativeErrorCode == 1223 ? "Windows approval was cancelled." : error.Message);
+        } catch (Exception error) {
+            Present("Setup stopped", error.Message);
+        }
+        UpdateButtons();
     }
 
     private void Begin(string nextAction) {
         if (worker != null) return;
+        if (WindowsManaged && nextAction != "restore") return;
         var radio = adapter.SelectedItem as Choice;
         var peer = headphones.SelectedItem as Choice;
-        if (radio == null || ((nextAction == "pair" || nextAction == "play") && peer == null)) return;
+        var instance = nextAction == "restore" ? RecoveryAdapter() : radio == null ? null : radio.Id;
+        if (instance == null || (nextAction != "restore" && peer == null)) return;
+        runtimeReady = runtime.Ready;
+        if (!runtimeReady) { InstallRuntime(); return; }
         if (nextAction == "pair" && MessageBox.Show(window,
                 "Put your headphones in Bluetooth pairing mode. OpenLDAC will create its own pairing, which can replace the headset’s Windows pairing. Continue?",
                 "Pair headphones", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
@@ -357,18 +424,19 @@ internal sealed class Dashboard {
         try {
             var id = Guid.NewGuid().ToString("N");
             session = Path.Combine(OpenLdac.Data, "sessions", id);
+            brokerSession = Path.Combine(runtime.StatePath, "sessions", id);
             pcmFormat = null;
             audioSettingsError = null;
             linkState = null;
             Directory.CreateDirectory(session);
-            log = Path.Combine(session, "audio.log");
+            log = Path.Combine(brokerSession, "audio.log");
             action = nextAction;
             activeHeadset = peer == null ? null : peer.Name;
             if (peer != null) File.WriteAllText(preferences, peer.Id);
             WriteAudioSettings();
-            var script = Path.Combine(OpenLdac.Bundle, "Session.ps1");
+            var script = Path.Combine(runtime.DirectoryPath, "Session.ps1");
             var arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File " + Quote(script)
-                + " -Action " + nextAction + " -Instance " + Quote(radio.Id) + " -Session " + id
+                + " -Action " + nextAction + " -Instance " + Quote(instance) + " -Session " + id
                 + " -Owner " + Process.GetCurrentProcess().Id + " -Bitrate " + Bitrate
                 + " -Codec " + SelectedCodec
                 + " -OwnerSid " + WindowsIdentity.GetCurrent().User.Value;
@@ -392,6 +460,19 @@ internal sealed class Dashboard {
 
     private void Tick() {
         if (worker == null) { WatchWindowsConnection(); return; }
+        if (action == "install") {
+            if (!worker.HasExited) return;
+            int setupExit = worker.ExitCode;
+            worker.Dispose();
+            worker = null;
+            runtimeReady = setupExit == 0 && runtime.Ready;
+            Present(runtimeReady ? "Playback setup ready" : "Playback setup failed", runtimeReady
+                ? "Choose Restore Windows Bluetooth or start playback when ready."
+                : "Windows could not install or verify the protected playback files.");
+            UpdateButtons();
+            if (closePending) window.Close();
+            return;
+        }
         var state = ReadStatus();
         if (worker.HasExited) {
             int exit = worker.ExitCode;
@@ -402,6 +483,9 @@ internal sealed class Dashboard {
             nextDeviceCheck = DateTime.UtcNow.AddSeconds(8);
             nextBatteryCheck = DateTime.MinValue;
             bool restored = state.Length > 0 && state[0] == "stopped" && exit == 0;
+            if (restored && action == "restore" && !File.Exists(journal)) {
+                try { File.Delete(legacyJournal); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
             bool restart = restartPending && restored && !closePending;
             restartPending = false;
             if (exit == 13) Present("Use your Windows account", "Approve the Windows admin prompt using the account that opened OpenLDAC.");
@@ -461,7 +545,7 @@ internal sealed class Dashboard {
     private string[] ReadStatus() {
         try {
             string[] lines;
-            using (var file = new FileStream(Path.Combine(session, "status.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var file = new FileStream(Path.Combine(brokerSession, "status.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var reader = new StreamReader(file))
                 lines = reader.ReadToEnd().Split('\n');
             return lines.Length < 2 ? new string[0] : lines;
@@ -482,7 +566,7 @@ internal sealed class Dashboard {
     }
 
     private void Stop() {
-        if (stopping || worker == null) return;
+        if (stopping || worker == null || action == "install") return;
         try {
             File.WriteAllText(Path.Combine(session, "stop"), "");
             stopping = true;
@@ -533,15 +617,20 @@ internal sealed class Dashboard {
         Text("Explanation", message);
         var peer = headphones.SelectedItem as Choice;
         Text("Destination", (worker != null ? activeHeadset : peer == null ? null : peer.Name) ?? "Bluetooth audio");
-        Text("Rate", active ? measured : SelectedCodec == "ldac" ? Bitrate.ToString() : "—");
-        Text("Format", active ? "Live bitrate / " + configured + " kbps mode" : SelectedCodec == "ldac" ? "Target bitrate" : "Bitrate set on connection");
+        Text("Rate", active ? measured : !WindowsManaged && SelectedCodec == "ldac" ? Bitrate.ToString() : "—");
+        Text("Format", WindowsManaged ? "Playback managed by Windows" : active ? "3-second send rate / " + configured + " kbps mode" : SelectedCodec == "ldac" ? "Target bitrate" : "Bitrate set on connection");
         Text("Codec", active ? liveCodec : "—");
         Text("SampleRate", active ? "48 kHz" : "—");
         Text("Channels", active ? "Stereo" : "—");
         Text("ActivePcmDepth", active && liveDepth != 0 ? liveDepth + "-bit" : "—");
-        UpdateBadge("SignalStatus", !active ? "Signal —" : linkState == "good" ? "Good signal"
-            : linkState == "weak" ? "Weak signal" : linkState == "congested" ? "Link congested" : "Signal unavailable");
-        if (active) UpdateBadge("BatteryStatus", reportedBattery.HasValue ? "Last battery " + reportedBattery + "%" : "Battery —");
+        string signal = !active ? "—" : linkState == "good" ? "Good"
+            : linkState == "weak" ? "Weak" : linkState == "congested" ? "Congested" : "—";
+        var signalBadge = View<Border>("SignalBadge");
+        string signalDetail = signal == "—" ? "Bluetooth link quality unavailable" : "Bluetooth link quality: " + signal;
+        signalBadge.ToolTip = signalDetail;
+        System.Windows.Automation.AutomationProperties.SetName(signalBadge, signalDetail);
+        UpdateBadge("SignalStatus", signal);
+        if (active) ShowBattery(true);
         Text("Footer", active && pcmFormat != null ? "Windows default audio / " + pcmFormat : "Windows default audio");
         ShowAudioSettingsHint();
         View<System.Windows.Shapes.Ellipse>("Activity").Fill = new SolidColorBrush(active
@@ -549,6 +638,10 @@ internal sealed class Dashboard {
     }
 
     private void ShowAudioSettingsHint() {
+        if (WindowsManaged) {
+            Text("SetupHint", "Windows selects the codec supported by your adapter and headphones.");
+            return;
+        }
         if (SelectedCodec != "ldac") {
             Text("SetupHint", SelectedCodec == "sbc-xq" ? "16-bit PCM. Headphones must accept the higher SBC bitpool."
                 : "16-bit PCM. Bitrate is negotiated when playback starts.");
@@ -572,7 +665,8 @@ internal sealed class Dashboard {
         bool busy = worker != null;
         bool selected = adapter.SelectedItem != null;
         bool hasPeer = headphones.SelectedItem != null;
-        bool prepared = File.Exists(journal);
+        bool prepared = RecoveryAdapter() != null;
+        bool native = WindowsManaged;
         if (!busy) {
             if (prepared && !recoveryWasAvailable) driverOptions.IsExpanded = true;
             recoveryWasAvailable = prepared;
@@ -582,37 +676,44 @@ internal sealed class Dashboard {
         headphones.IsEnabled = !busy && !scanning;
         refresh.IsEnabled = !busy && !scanning;
         codecPicker.IsEnabled = !busy && !scanning;
-        View<StackPanel>("LdacSettings").Visibility = SelectedCodec == "ldac" ? Visibility.Visible : Visibility.Collapsed;
-        install.IsEnabled = !busy && !scanning && selected && !prepared;
-        restore.IsEnabled = !busy && !scanning && selected && prepared;
-        pair.IsEnabled = !busy && !scanning && selected && hasPeer;
+        View<DockPanel>("CodecSettings").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
+        View<StackPanel>("RatePanel").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
+        View<Grid>("StreamDetails").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
+        View<StackPanel>("LdacSettings").Visibility = !native && SelectedCodec == "ldac" ? Visibility.Visible : Visibility.Collapsed;
+        driverOptions.Visibility = native && !prepared ? Visibility.Collapsed : Visibility.Visible;
+        install.IsEnabled = !busy && !scanning && !runtimeReady && !native;
+        restore.IsEnabled = !busy && !scanning && prepared;
+        pair.IsEnabled = !busy && !scanning && (native || (selected && hasPeer && !prepared));
+        pair.Content = native ? "Bluetooth _settings" : "_Pair and play";
         pair.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         reconnect.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         reconnect.IsEnabled = active && !stopping;
-        play.Content = busy ? (stopping ? "Disconnecting…" : "_Disconnect") : "_Start playback";
-        play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && selected && hasPeer);
+        play.Content = native ? "Windows _sound" : busy ? (stopping ? "Disconnecting…" : "_Disconnect") : "_Start playback";
+        play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && (native || (selected && hasPeer && !prepared)));
         bool canSetBitrate = !busy || (!stopping && (action == "play" || action == "pair"));
         compact.IsEnabled = canSetBitrate;
         standard.IsEnabled = canSetBitrate && (!active || maxBitrate >= 660);
         high.IsEnabled = canSetBitrate && (!active || maxBitrate >= 990);
         depth16.IsEnabled = depth24.IsEnabled = depth32.IsEnabled = canSetBitrate;
         autoBitrate.IsEnabled = canSetBitrate;
-        autoConnect.IsEnabled = !busy && !scanning && selected && hasPeer;
+        autoConnect.Visibility = native ? Visibility.Collapsed : Visibility.Visible;
+        autoConnect.IsEnabled = !native && !busy && !scanning && selected && hasPeer;
         autoConnect.IsChecked = automaticPair != null && SelectedPair == automaticPair;
+        View<Button>("Defaults").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
         View<Button>("Defaults").IsEnabled = canSetBitrate && (!busy || SelectedCodec == "ldac");
     }
 
     private void ShowDriverAction(bool prepared, bool busy) {
-        install.Visibility = prepared ? Visibility.Collapsed : Visibility.Visible;
+        install.Visibility = prepared || runtimeReady ? Visibility.Collapsed : Visibility.Visible;
         restore.Visibility = prepared ? Visibility.Visible : Visibility.Collapsed;
         Text("DriverHint", busy ? "Stop playback to change the driver."
             : prepared ? "Restore the adapter for Windows Bluetooth."
-            : "Playback sets up WinUSB automatically.");
+            : runtimeReady ? "WinUSB is used only while playback is active." : "Set up the protected playback files. This leaves the driver in place.");
     }
 
     private void ShowLog() {
         string audio = string.Join(Environment.NewLine, Tail(log ?? ""));
-        string errors = session == null ? "" : string.Join(Environment.NewLine, Tail(Path.Combine(session, "error.log")));
+        string errors = brokerSession == null ? "" : string.Join(Environment.NewLine, Tail(Path.Combine(brokerSession, "error.log")));
         var contents = string.Join(Environment.NewLine, new[] { audio, errors }.Where(text => text.Length != 0));
         if (contents.Length == 0) contents = "Start a session to see driver and audio diagnostics.";
         var display = new TextBox { Text = contents, IsReadOnly = true, Padding = new Thickness(12), FontFamily = new FontFamily("Consolas"),
@@ -625,7 +726,8 @@ internal sealed class Dashboard {
     }
 
     internal void Snapshot(string file, string mode) {
-        adapter.ItemsSource = new[] { new Choice("fixture", "UGREEN Bluetooth 5.4 · Barrot") };
+        adapter.ItemsSource = mode == "--snapshot-windows" ? new[] { new Choice(WindowsOutput, "Windows Bluetooth (built-in or USB)") }
+            : new[] { new Choice("fixture", "UGREEN Bluetooth 5.4 · Barrot") };
         headphones.ItemsSource = new[] { new Choice("fixture", "Sony WH-1000XM5") };
         adapter.SelectedIndex = headphones.SelectedIndex = 0;
         if (mode == "--snapshot-stream") {
@@ -640,11 +742,16 @@ internal sealed class Dashboard {
             adapter.IsEnabled = headphones.IsEnabled = codecPicker.IsEnabled = autoConnect.IsEnabled = false;
             reconnect.Visibility = Visibility.Visible;
             reconnect.IsEnabled = true;
+        } else if (mode == "--snapshot-windows") {
+            Present("Connected in Windows", "Choose your headphones in Windows Sound settings.");
         } else {
             Present("Ready to connect", "Turn on your headphones, then start playback.");
             if (mode == "--snapshot-driver") {
+                Present("Restore pending", "Restore the adapter to Windows Bluetooth in Driver options.");
+                play.IsEnabled = pair.IsEnabled = false;
                 driverOptions.IsExpanded = true;
-                ShowDriverAction(false, false);
+                ShowDriverAction(true, false);
+                restore.IsEnabled = true;
             }
         }
         var content = (FrameworkElement)window.Content;
@@ -679,7 +786,7 @@ internal static partial class Devices {
         return result;
     }
 
-    internal static List<Choice> Headphones(string root) {
+    internal static List<Choice> Headphones(params string[] roots) {
         var choices = new Dictionary<string, Choice>(StringComparer.OrdinalIgnoreCase);
         var search = new BluetoothSearch { Size = Marshal.SizeOf(typeof(BluetoothSearch)), Remembered = true, Authenticated = true, Connected = true };
         var info = new BluetoothDevice { Size = Marshal.SizeOf(typeof(BluetoothDevice)) };
@@ -693,8 +800,9 @@ internal static partial class Devices {
                 } while (BluetoothFindNextDevice(handle, ref info));
             } finally { BluetoothFindDeviceClose(handle); }
         }
-        var bonds = Path.Combine(root, "bonds");
-        if (Directory.Exists(bonds)) {
+        foreach (var root in roots) {
+            var bonds = Path.Combine(root, "bonds");
+            if (!Directory.Exists(bonds)) continue;
             foreach (var path in Directory.EnumerateFiles(bonds, "*.key")) {
                 var match = Regex.Match(Path.GetFileName(path), @"^[0-9A-Fa-f]{12}-([0-9A-Fa-f]{12})\.key$");
                 if (match.Success && !choices.ContainsKey(match.Groups[1].Value)) {

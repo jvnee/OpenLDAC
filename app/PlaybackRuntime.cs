@@ -1,0 +1,85 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+
+internal sealed class PlaybackRuntime {
+    private static readonly SecurityIdentifier Administrators = new SecurityIdentifier("S-1-5-32-544");
+    private static readonly SecurityIdentifier SystemAccount = new SecurityIdentifier("S-1-5-18");
+    private readonly string source;
+    private readonly string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenLDAC");
+    private readonly SortedDictionary<string, string> hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+    public string DirectoryPath { get; private set; }
+    public string StatePath { get { return Path.Combine(root, "state", WindowsIdentity.GetCurrent().User.Value); } }
+    public bool Ready { get { return Matches(); } }
+
+    public PlaybackRuntime(string bundle) {
+        source = bundle;
+        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "openldac-engine.exe", "openldac-sbc.dll"}) {
+            var path = Path.Combine(bundle, name);
+            if (File.Exists(path)) hashes.Add(name, HashFile(path));
+        }
+        using (var sha = SHA256.Create()) {
+            var content = Encoding.UTF8.GetBytes(string.Join("\n", hashes.Select(item => item.Key + ":" + item.Value)));
+            DirectoryPath = Path.Combine(root, "runtime-" + Hex(sha.ComputeHash(content)).ToLowerInvariant().Substring(0, 32));
+        }
+    }
+
+    private bool Matches() {
+        if (!hashes.ContainsKey("Session.ps1") || !hashes.ContainsKey("BarrotBinding.cs") || !hashes.ContainsKey("openldac-engine.exe")) return false;
+        try {
+            if (!Protected(root) || !Protected(DirectoryPath)) return false;
+            return hashes.All(item => {
+                var path = Path.Combine(DirectoryPath, item.Key);
+                return File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0
+                    && TrustedAcl(File.GetAccessControl(path)) && HashFile(path) == item.Value;
+            });
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private static bool Protected(string path) {
+        if (!Directory.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+        var acl = Directory.GetAccessControl(path);
+        return acl.AreAccessRulesProtected && TrustedAcl(acl);
+    }
+
+    private static bool TrustedAcl(FileSystemSecurity acl) {
+        if (!Administrators.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) return false;
+        const FileSystemRights allowed = FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
+        return acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().All(rule =>
+            rule.AccessControlType == AccessControlType.Deny || Administrators.Equals(rule.IdentityReference)
+            || SystemAccount.Equals(rule.IdentityReference) || (rule.FileSystemRights & ~allowed) == 0);
+    }
+
+    public Process Install() {
+        if (!hashes.ContainsKey("Session.ps1") || !hashes.ContainsKey("BarrotBinding.cs") || !hashes.ContainsKey("openldac-engine.exe"))
+            throw new InvalidOperationException("Extract the full OpenLDAC bundle before setting up playback.");
+        string script;
+        using (var resource = typeof(OpenLdac).Assembly.GetManifestResourceStream("InstallRuntime.ps1"))
+        using (var reader = new StreamReader(resource)) script = reader.ReadToEnd();
+        var source64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(source));
+        var variables = "$source=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + source64 + "'));"
+            + "$runtimeId='" + Path.GetFileName(DirectoryPath) + "';"
+            + "$expected=@{" + string.Join(";", hashes.Select(item => "'" + item.Key + "'='" + item.Value + "'")) + "};\n";
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(variables + script));
+        return Process.Start(new ProcessStartInfo {
+            FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            Arguments = "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + encoded,
+            Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden
+        });
+    }
+
+    private static string HashFile(string path) {
+        using (var file = File.OpenRead(path))
+        using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(file));
+    }
+
+    private static string Hex(byte[] digest) { return BitConverter.ToString(digest).Replace("-", ""); }
+}

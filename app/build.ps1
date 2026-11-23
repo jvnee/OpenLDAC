@@ -39,8 +39,11 @@ $output = Join-Path $bundle 'OpenLDAC.exe'
 $xaml = Join-Path $PSScriptRoot 'Main.xaml'
 $source = Join-Path $PSScriptRoot 'OpenLdac.cs'
 $bluetooth = Join-Path $PSScriptRoot 'WindowsBluetooth.cs'
+$playbackRuntime = Join-Path $PSScriptRoot 'PlaybackRuntime.cs'
+$installer = Join-Path $PSScriptRoot 'InstallRuntime.ps1'
+$manifest = Join-Path $PSScriptRoot 'OpenLDAC.manifest'
 $icon = Join-Path $PSScriptRoot 'OpenLDAC.ico'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/win32icon:$icon" $source $bluetooth
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth $playbackRuntime
 if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
 Copy-Item -LiteralPath "$root/target/release/examples/probe-winusb.exe" -Destination "$bundle/openldac-engine.exe"
 Copy-Item -LiteralPath "$PSScriptRoot/Session.ps1", "$PSScriptRoot/BarrotBinding.cs" -Destination $bundle

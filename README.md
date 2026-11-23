@@ -11,7 +11,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File app/build.ps1
 & .\target\OpenLDAC\OpenLDAC.exe
 ```
 
-Keep the files in `target/OpenLDAC` together. Select an adapter and a headset. Use **Pair and play** the first time. Once paired, use **Start playback**. OpenLDAC captures the default Windows playback output and follows its volume and mute controls. The stream panel reports the codec, sample rate, channel mode, bitrate and PCM bit depth. It also shows link quality during playback and the most recent headset battery reading when Windows provides one.
+Keep the files in `target/OpenLDAC` together. Select an adapter and a headset. On first use, Windows approval installs the playback files under Program Files. Setup leaves the Bluetooth driver alone. Then use **Pair and play** to create an OpenLDAC pairing or **Start playback** if you already have one.
+
+OpenLDAC captures the default Windows playback output and follows its volume and mute controls. The stream panel reports the codec, sample rate, channel mode, PCM bit depth and a three-second average of encoded audio sent to the controller. It shows controller link quality during playback. The battery icon displays the percentage Windows last reported, when available.
 
 **Start on Windows connection** is optional. Leave OpenLDAC open and it will start the handoff when Windows connects to your selected headset. Windows still asks for administrator approval to switch the adapter. This needs a saved OpenLDAC pairing and a working Windows pairing. Some headsets keep just one bond for a radio address, so the two pairings may require separate radios.
 
@@ -19,9 +21,9 @@ LDAC runs at 48 kHz stereo. Choose 330, 660 or 990 kbps and 16-, 24- or 32-bit i
 
 SBC and SBC XQ are experimental. Both use 48 kHz stereo and 16-bit PCM. XQ requires a headset that advertises the required mode and bitpool. Install Zig or set `OPENLDAC_ZIG` to its executable before running the build to include the SBC encoder. Its source and license are in [`vendor/sbc`](vendor/sbc).
 
-OpenLDAC temporarily takes over the selected adapter through WinUSB. **Disconnect** ends playback and restores Windows Bluetooth. You can also install or restore the driver in **Driver options**. Pairing in OpenLDAC can replace a Windows pairing on the same radio.
+OpenLDAC temporarily takes over the selected adapter through WinUSB. **Disconnect** ends playback and restores Windows Bluetooth. If recovery is pending, **Driver options → Restore Windows Bluetooth** uses the saved adapter record even if the adapter is missing from the list. Reconnect an unplugged adapter in its original USB port first. Pairing in OpenLDAC can replace a Windows pairing on the same radio.
 
-The adapter list includes the Barrot `33FA:0010` and `33FA:0012` and experimental support for genuine CSR controllers with USB ID `0A12:0001`. Other radio families, additional codecs, selectable sample rates, LE Audio and Auracast need separate support.
+The OpenLDAC driver path supports Barrot `33FA:0010` and `33FA:0012`, with experimental support for genuine CSR controllers with USB ID `0A12:0001`. Choose **Windows Bluetooth (built-in or USB)** to keep a laptop or other radio on its Windows driver. Windows handles playback and picks the codec in that mode. More OpenLDAC codecs, more radio families, selectable sample rates, direct LE Audio and Auracast remain open.
 
 ## Run the checks
 

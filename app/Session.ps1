@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('prepare','play','pair','restore')][string] $Action,
+    [Parameter(Mandatory)][ValidateSet('play','pair','restore')][string] $Action,
     [Parameter(Mandatory)][string] $Instance,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string] $Session,
     [ValidatePattern('^[A-Fa-f0-9]{12}$')][string] $Address,
@@ -11,18 +11,25 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $OwnerSid) { exit 13 }
-$root = Join-Path $env:LOCALAPPDATA 'OpenLDAC'
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
+$installRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OpenLDAC'
+if ((Split-Path -Parent $PSScriptRoot) -ne $installRoot -or (Split-Path -Leaf $PSScriptRoot) -notmatch '^runtime-[a-f0-9]{32}$') { exit 16 }
+$root = Join-Path $installRoot "state/$OwnerSid"
+$local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenLDAC'
 $run = Join-Path $root "sessions/$Session"
+$control = Join-Path $local "sessions/$Session"
 $journal = Join-Path $root 'adapter.json'
 $status = Join-Path $run 'status.txt'
-$stop = Join-Path $run 'stop'
+$stop = Join-Path $control 'stop'
 $engine = Join-Path $PSScriptRoot 'openldac-engine.exe'
 $interfaceGuid = '{f6a2782c-9474-47ff-9798-df1d9e95a6b7}'
 $bluetoothClass = [guid]'e0cbf06c-cd8b-4647-bb8a-263b43f0f974'
 $usbClass = [guid]'88bae032-5a81-49f0-bc3d-a4ff138216d6'
-$infRoot = Join-Path $env:windir 'INF'
+$windows = [Environment]::GetFolderPath('Windows')
+$pnp = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+$infRoot = Join-Path $windows 'INF'
 $winusb = Join-Path $infRoot 'winusb.inf'
-$mutex = [Threading.Mutex]::new($false, 'Local\OpenLDAC-Barrot')
+$mutex = [Threading.Mutex]::new($false, 'Global\OpenLDAC-UsbDriver')
 $locked = $false
 $restore = $false
 $errorMessage = $null
@@ -53,9 +60,30 @@ function Install-Model($inf, $description, $class) {
     $result = [BarrotBinding]::Select($Instance, (Join-Path $infRoot $inf), $description, $class, $true)
     if (-not $result) { throw "Windows could not select the driver model in $inf." }
     if ($result -match 'restart=True$') {
-        pnputil /restart-device $Instance | Out-Null
+        & $pnp /restart-device $Instance | Out-Null
         if ($LASTEXITCODE) { throw 'Windows could not restart the Bluetooth adapter.' }
     }
+}
+
+function Initialize-State {
+    $parent = Split-Path -Parent $root
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    if (-not [IO.Directory]::Exists($root)) {
+        $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetOwner($admins)
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @(@('S-1-5-32-544','FullControl'), @('S-1-5-18','FullControl'), @($OwnerSid,'ReadAndExecute'), @('S-1-3-4','ReadAndExecute'))) {
+            $sid = [Security.Principal.SecurityIdentifier]::new($rule[0])
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, $rule[1], 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        }
+        [IO.Directory]::CreateDirectory($root, $acl) | Out-Null
+    }
+    $scratch = Join-Path $root 'compiler'
+    [IO.Directory]::CreateDirectory($scratch) | Out-Null
+    $env:TEMP = $env:TMP = $scratch
+    $env:OPENLDAC_BOND_ROOT = Join-Path $root 'bonds'
+    $env:OPENLDAC_LEGACY_BONDS = Join-Path $local 'bonds'
 }
 
 function Open-DeviceParameters {
@@ -66,20 +94,29 @@ function Open-DeviceParameters {
 }
 
 function Restore-Adapter($saved) {
+    # Select the original driver before changing the interface registration. If selecting
+    # the package fails, the WinUSB interface remains available for recovery.
+    if ((Property Service) -ne 'BTHUSB' -or (Property DriverInfPath) -ne $saved.Inf) {
+        Install-Model $saved.Inf $saved.Description $bluetoothClass
+    }
+    Wait-Driver $saved.Inf 'BTHUSB'
     $key = Open-DeviceParameters
     try {
-        if ($saved.HadInterfaces) {
+        if ($saved.Legacy) {
+            $remaining = @($key.GetValue('DeviceInterfaceGUIDs', [string[]]@()) | Where-Object { $_ -ne $interfaceGuid })
+            if ($remaining.Count) { $key.SetValue('DeviceInterfaceGUIDs', [string[]]$remaining, [Microsoft.Win32.RegistryValueKind]::MultiString) }
+            else { $key.DeleteValue('DeviceInterfaceGUIDs', $false) }
+        } elseif ($saved.HadInterfaces) {
             $key.SetValue('DeviceInterfaceGUIDs', [string[]]@($saved.Interfaces), [Microsoft.Win32.RegistryValueKind]::MultiString)
         } else {
             $key.DeleteValue('DeviceInterfaceGUIDs', $false)
         }
     } finally { $key.Dispose() }
-    Install-Model $saved.Inf $saved.Description $bluetoothClass
-    Wait-Driver $saved.Inf 'BTHUSB'
     [IO.File]::Delete($journal)
 }
 
 try {
+    Initialize-State
     New-Item -ItemType Directory -Path $run -Force | Out-Null
     if ($Instance -notmatch '^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001)\\[A-Za-z0-9&_.-]+$') {
         throw 'Select a supported Bluetooth USB adapter.'
@@ -98,13 +135,25 @@ try {
         }
     }
     if ($Action -eq 'restore') {
+        if (-not $saved -and $Instance -match '^USB\\VID_33FA&PID_001[02]\\') {
+            $legacy = Join-Path $local 'adapter.json'
+            if ((Test-Path -LiteralPath $legacy -PathType Leaf) -and (Get-Item -LiteralPath $legacy).Length -le 8192) {
+                $record = Get-Content -LiteralPath $legacy -Raw | ConvertFrom-Json
+                if ($record.Instance -eq $Instance -and $record.Inf -match '^oem[0-9]+\.inf$' -and
+                    $record.Description -eq 'BARROT Bluetooth 5.4 Adapter' -and (Property Service) -in @('WINUSB','BTHUSB')) {
+                    # A legacy record identifies the original installed INF. Registry values
+                    # in the old user-writable record are deliberately ignored.
+                    $saved = @{ Inf = $record.Inf; Description = 'BARROT Bluetooth 5.4 Adapter'; Legacy = $true }
+                }
+            }
+        }
         if (-not $saved) { throw 'There is no OpenLDAC driver installation to restore.' }
         $restore = $true
     } else {
-        if ($Action -ne 'prepare' -and (-not $Address -or -not (Test-Path -LiteralPath $engine))) {
+        if (-not $Address -or -not (Test-Path -LiteralPath $engine)) {
             throw 'Select headphones and rebuild the application bundle if the audio engine is missing.'
         }
-        if ($Action -ne 'prepare') {
+        if ($Action -in @('play','pair')) {
             if ($Codec -ne 'ldac' -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openldac-sbc.dll'))) {
                 throw 'The Windows bundle is missing the SBC encoder.'
             }
@@ -120,14 +169,14 @@ try {
             if ($originalInf -notmatch '^(?:oem[0-9]+|bth)\.inf$' -or (Property Service) -ne 'BTHUSB') {
                 throw 'The adapter needs a restorable Windows Bluetooth driver before OpenLDAC can use it.'
             }
-            if ((Get-AuthenticodeSignature (Join-Path $env:windir 'System32/drivers/winusb.sys')).Status -ne 'Valid' -or
+            if ((Get-AuthenticodeSignature (Join-Path $windows 'System32/drivers/winusb.sys')).Status -ne 'Valid' -or
                 -not [BarrotBinding]::Select($Instance, (Join-Path $infRoot $originalInf), $description, $bluetoothClass, $false)) {
                 throw 'Windows could not verify the driver and its restore model.'
             }
             if ($originalInf -ne 'bth.inf') {
                 $backup = Join-Path $root "driver-backup/$originalInf"
                 New-Item -ItemType Directory -Path $backup -Force | Out-Null
-                pnputil /export-driver $originalInf $backup | Out-Null
+                & $pnp /export-driver $originalInf $backup | Out-Null
                 if ($LASTEXITCODE -or -not (Get-ChildItem -LiteralPath $backup -Filter '*.inf' -Recurse -File)) {
                     throw 'Windows could not back up the original Bluetooth driver.'
                 }
@@ -151,35 +200,31 @@ try {
             $restore = $true
         }
         Wait-Driver 'winusb.inf' 'WINUSB'
-        if ($Action -eq 'prepare') {
-            $restore = (Test-Path -LiteralPath $stop) -or -not (Get-Process -Id $Owner -ErrorAction SilentlyContinue)
-        } else {
-            $lines = pnputil /enum-devices /instanceid $Instance /interfaces
-            $path = foreach ($line in $lines) {
-                if ($line -match '(\\\\\?\\USB#[^\r\n]+#\{f6a2782c-9474-47ff-9798-df1d9e95a6b7\})') { $Matches[1]; break }
-            }
-            if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
-            $quote = { param($s) '"' + $s + '"' }
-            $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes') } else { @((&$quote $path),'--avdtp',$Address) }
-            $arguments += @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $run 'bitrate')))
-            if (-not (Test-Path -LiteralPath $stop) -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
-                Write-State 'connecting' 'Connecting to the selected headphones…'
-                $player = Start-Process -FilePath $engine -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $run 'audio.log') -RedirectStandardError (Join-Path $run 'error.log')
-                $stopAt = $null
-                while (-not $player.WaitForExit(250)) {
-                    if ((Test-Path -LiteralPath $stop) -or -not (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
-                        if (-not $stopAt) {
-                            $stopAt = [DateTime]::UtcNow.AddSeconds(70)
-                            if (-not (Test-Path -LiteralPath $stop)) { [IO.File]::WriteAllText($stop, '') }
-                        }
-                        if ([DateTime]::UtcNow -ge $stopAt) { $player.Kill(); $player.WaitForExit(); break }
+        $lines = & $pnp /enum-devices /instanceid $Instance /interfaces
+        $path = foreach ($line in $lines) {
+            if ($line -match '(\\\\\?\\USB#[^\r\n]+#\{f6a2782c-9474-47ff-9798-df1d9e95a6b7\})') { $Matches[1]; break }
+        }
+        if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
+        $quote = { param($s) '"' + $s + '"' }
+        $arguments = if ($Action -eq 'pair') { @((&$quote $path),'--pair',$Address,'--yes') } else { @((&$quote $path),'--avdtp',$Address) }
+        $arguments += @('--loopback', $Bitrate, '--codec', $Codec, '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
+        if (-not (Test-Path -LiteralPath $stop) -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
+            Write-State 'connecting' 'Connecting to the selected headphones…'
+            $player = Start-Process -FilePath $engine -WorkingDirectory $PSScriptRoot -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $run 'audio.log') -RedirectStandardError (Join-Path $run 'error.log')
+            $stopAt = $null
+            while (-not $player.WaitForExit(250)) {
+                if ((Test-Path -LiteralPath $stop) -or -not (Get-Process -Id $Owner -ErrorAction SilentlyContinue)) {
+                    if (-not $stopAt) {
+                        $seconds = if (Test-Path -LiteralPath $stop) { 35 } else { 3 }
+                        $stopAt = [DateTime]::UtcNow.AddSeconds($seconds)
                     }
+                    if ([DateTime]::UtcNow -ge $stopAt) { $player.Kill(); $player.WaitForExit(); break }
                 }
-                if ($player.ExitCode -and -not $stopAt) {
-                    $message = Get-Content -LiteralPath (Join-Path $run 'error.log') -Tail 1
-                    if ($message) { throw $message }
-                    throw "The audio engine stopped with error $($player.ExitCode)."
-                }
+            }
+            if ($player.ExitCode -and -not $stopAt) {
+                $message = Get-Content -LiteralPath (Join-Path $run 'error.log') -Tail 1
+                if ($message) { throw $message }
+                throw "The audio engine stopped with error $($player.ExitCode)."
             }
         }
     }
@@ -190,10 +235,8 @@ try {
         if ($null -ne $player) {
             try {
                 if (-not $player.HasExited) {
-                    try {
-                        if (-not (Test-Path -LiteralPath $stop)) { [IO.File]::WriteAllText($stop, '') }
-                    } catch {}
-                    if (-not $player.WaitForExit(70000)) { $player.Kill(); $player.WaitForExit() }
+                    $player.Kill()
+                    $player.WaitForExit()
                 }
             } finally { $player.Dispose() }
         }
@@ -207,7 +250,6 @@ try {
         }
         try {
             if ($errorMessage) { Write-State 'error' $errorMessage }
-            elseif ($Action -eq 'prepare' -and -not $restore) { Write-State 'installed' 'WinUSB is installed on the selected adapter.' }
             else { Write-State 'stopped' 'Windows Bluetooth is ready.' }
         } finally {
             if ($locked) { $mutex.ReleaseMutex() }
