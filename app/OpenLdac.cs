@@ -14,6 +14,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -39,8 +40,8 @@ internal static class OpenLdac {
                 window.Icon = BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             MatchCaption(window);
             var controller = new Dashboard(window);
-            if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream")) {
-                controller.Snapshot(args[1], args[0] == "--snapshot-stream");
+            if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream" || args[0] == "--snapshot-driver")) {
+                controller.Snapshot(args[1], args[0]);
                 return 0;
             }
             return application.Run(window);
@@ -69,14 +70,17 @@ internal sealed class Dashboard {
     private readonly Window window;
     private readonly ComboBox adapter, headphones;
     private readonly RadioButton compact, standard, high;
-    private readonly Button play, pair, install, restore, refresh;
+    private readonly Button play, pair, install, restore, refresh, reconnect;
+    private readonly Expander driverOptions;
     private readonly DispatcherTimer timer;
     private readonly string preferences = Path.Combine(OpenLdac.Data, "headset.txt");
     private readonly string journal = Path.Combine(OpenLdac.Data, "adapter.json");
     private Process worker;
     private string session, action, activeHeadset, log;
     private string pcmFormat;
+    private string livePreset;
     private bool scanning, stopping, closePending, active, restartPending;
+    private bool recoveryWasAvailable;
     private int maxBitrate = 990;
     private string recoveryAdapter;
 
@@ -92,6 +96,13 @@ internal sealed class Dashboard {
         install = View<Button>("Install");
         restore = View<Button>("Restore");
         refresh = View<Button>("Refresh");
+        reconnect = View<Button>("Reconnect");
+        driverOptions = View<Expander>("DriverOptions");
+        driverOptions.Expanded += AnimateDriverOptions;
+        driverOptions.Collapsed += AnimateDriverOptions;
+        ObservePreset(compact);
+        ObservePreset(standard);
+        ObservePreset(high);
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         timer.Tick += delegate { Tick(); };
         window.Loaded += async delegate { await Discover(); timer.Start(); };
@@ -101,7 +112,7 @@ internal sealed class Dashboard {
         restore.Click += delegate { Begin("restore"); };
         play.Click += delegate { if (worker == null) Begin("play"); else Stop(); };
         pair.Click += delegate { Begin("pair"); };
-        View<Button>("Reconnect").Click += delegate {
+        reconnect.Click += delegate {
             if (!active || stopping) return;
             restartPending = true;
             Stop();
@@ -118,6 +129,46 @@ internal sealed class Dashboard {
         adapter.SelectionChanged += delegate { UpdateButtons(); };
         headphones.SelectionChanged += delegate { UpdateButtons(); };
         UpdateButtons();
+    }
+
+    private void AnimateDriverOptions(object sender, RoutedEventArgs args) {
+        if (args.Source != driverOptions || !driverOptions.IsLoaded) return;
+        var reveal = (Border)driverOptions.Template.FindName("DriverReveal", driverOptions);
+        if (reveal == null || reveal.ActualWidth <= 0) return;
+        double from = reveal.ActualHeight;
+        double to = 0;
+        if (driverOptions.IsExpanded) {
+            reveal.Child.Measure(new Size(reveal.ActualWidth, double.PositiveInfinity));
+            to = reveal.Child.DesiredSize.Height;
+        }
+        Animate(reveal, FrameworkElement.HeightProperty, from, to, 185);
+    }
+
+    private static void ObservePreset(RadioButton preset) {
+        Border highlight = null;
+        preset.Loaded += delegate {
+            highlight = (Border)preset.Template.FindName("PresetHighlight", preset);
+            if (highlight != null) highlight.Opacity = preset.IsChecked == true ? 1 : 0;
+        };
+        RoutedEventHandler change = delegate {
+            if (highlight == null) return;
+            double from = highlight.Opacity;
+            double to = preset.IsChecked == true ? 1 : 0;
+            highlight.Opacity = to;
+            Animate(highlight, UIElement.OpacityProperty, from, to, 125);
+        };
+        preset.Checked += change;
+        preset.Unchecked += change;
+    }
+
+    private static void Animate(UIElement element, DependencyProperty property, double from, double to, int milliseconds) {
+        if (!SystemParameters.ClientAreaAnimation || Math.Abs(from - to) < 0.01) {
+            element.BeginAnimation(property, null);
+            return;
+        }
+        element.BeginAnimation(property, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(milliseconds)) {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
+        }, HandoffBehavior.SnapshotAndReplace);
     }
 
     private T View<T>(string name) where T : class { return (T)window.FindName(name); }
@@ -321,10 +372,12 @@ internal sealed class Dashboard {
         } else if (!active) {
             Text("Rate", Bitrate.ToString());
         }
+        ShowBitrateHint();
     }
 
     private void Present(string state, string message, string configured = null, string measured = null) {
         active = configured != null;
+        livePreset = configured;
         Text("Status", state);
         Text("Explanation", message);
         var peer = headphones.SelectedItem as Choice;
@@ -335,9 +388,16 @@ internal sealed class Dashboard {
         Text("SampleRate", active ? "48 kHz" : "—");
         Text("Channels", active ? "Stereo" : "—");
         Text("Footer", active && pcmFormat != null ? "Windows default audio / " + pcmFormat : "Windows default audio");
-        Text("SetupHint", active && maxBitrate < 990 ? "This connection supports up to " + maxBitrate + " kbps." : "Bitrate can change during playback.");
+        ShowBitrateHint();
         View<System.Windows.Shapes.Ellipse>("Activity").Fill = new SolidColorBrush(active
             ? Color.FromRgb(232, 232, 232) : Color.FromRgb(158, 158, 158));
+    }
+
+    private void ShowBitrateHint() {
+        string hint = "You can change the bitrate during playback.";
+        if (active && livePreset != Bitrate.ToString()) hint = "Switching to " + Bitrate + " kbps…";
+        else if (active && maxBitrate < 990) hint = "This connection supports up to " + maxBitrate + " kbps.";
+        Text("SetupHint", hint);
     }
 
     private void UpdateButtons() {
@@ -345,12 +405,20 @@ internal sealed class Dashboard {
         bool selected = adapter.SelectedItem != null;
         bool hasPeer = headphones.SelectedItem != null;
         bool prepared = File.Exists(journal);
+        if (!busy) {
+            if (prepared && !recoveryWasAvailable) driverOptions.IsExpanded = true;
+            recoveryWasAvailable = prepared;
+        }
+        ShowDriverAction(prepared, busy);
         adapter.IsEnabled = !busy && !scanning && !prepared;
         headphones.IsEnabled = !busy && !scanning;
         refresh.IsEnabled = !busy && !scanning;
         install.IsEnabled = !busy && !scanning && selected && !prepared;
         restore.IsEnabled = !busy && !scanning && selected && prepared;
         pair.IsEnabled = !busy && !scanning && selected && hasPeer;
+        pair.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
+        reconnect.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        reconnect.IsEnabled = active && !stopping;
         play.Content = busy ? (stopping ? "Stopping…" : "_Stop playback") : "_Start playback";
         play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && selected && hasPeer);
         bool canSetBitrate = !busy || (!stopping && (action == "play" || action == "pair"));
@@ -358,7 +426,14 @@ internal sealed class Dashboard {
         standard.IsEnabled = canSetBitrate && (!active || maxBitrate >= 660);
         high.IsEnabled = canSetBitrate && (!active || maxBitrate >= 990);
         View<Button>("Defaults").IsEnabled = canSetBitrate;
-        View<Button>("Reconnect").IsEnabled = active && !stopping;
+    }
+
+    private void ShowDriverAction(bool prepared, bool busy) {
+        install.Visibility = prepared ? Visibility.Collapsed : Visibility.Visible;
+        restore.Visibility = prepared ? Visibility.Visible : Visibility.Collapsed;
+        Text("DriverHint", busy ? "Stop playback to change the driver."
+            : prepared ? "Restore the adapter for Windows Bluetooth."
+            : "Playback sets up WinUSB automatically.");
     }
 
     private void ShowLog() {
@@ -375,19 +450,25 @@ internal sealed class Dashboard {
         dialog.ShowDialog();
     }
 
-    internal void Snapshot(string file, bool streaming) {
+    internal void Snapshot(string file, string mode) {
         adapter.ItemsSource = new[] { new Choice("fixture", "UGREEN Bluetooth 5.4 · Barrot") };
         headphones.ItemsSource = new[] { new Choice("fixture", "Sony WH-1000XM5") };
         adapter.SelectedIndex = headphones.SelectedIndex = 0;
-        if (streaming) {
+        if (mode == "--snapshot-stream") {
             pcmFormat = "32-bit float";
             Present("Streaming", "Sending the Windows default audio output to your headphones.", "990", "990");
             play.Content = "_Stop playback";
-            pair.IsEnabled = restore.IsEnabled = install.IsEnabled = refresh.IsEnabled = false;
+            pair.Visibility = Visibility.Collapsed;
+            restore.IsEnabled = install.IsEnabled = refresh.IsEnabled = false;
             adapter.IsEnabled = headphones.IsEnabled = false;
-            View<Button>("Reconnect").IsEnabled = true;
+            reconnect.Visibility = Visibility.Visible;
+            reconnect.IsEnabled = true;
         } else {
             Present("Ready to connect", "Turn on your headphones, then start playback.");
+            if (mode == "--snapshot-driver") {
+                driverOptions.IsExpanded = true;
+                ShowDriverAction(false, false);
+            }
         }
         var content = (FrameworkElement)window.Content;
         ((Grid)content).Background = window.Background;

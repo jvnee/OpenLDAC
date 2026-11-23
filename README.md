@@ -11,9 +11,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File app/build.ps1
 & .\target\OpenLDAC\OpenLDAC.exe
 ```
 
-Keep the contents of `target/OpenLDAC` together. Select the Barrot adapter and your headphones, pair once in OpenLDAC, and start playback. The app captures the default Windows playback output. The stream view reports the codec, sampling frequency, channel mode, measured encoded bitrate, and the Windows input format. The 330, 660, and 990 kbps presets can be changed during playback.
+Keep the contents of `target/OpenLDAC` together. Select the Barrot adapter and your headphones, pair once in OpenLDAC, and start playback. The app captures the default Windows playback output. The stream view reports the codec, sampling frequency, channel mode, measured encoded bitrate, and the Windows input format. Under **Change bitrate**, choose Low (330 kbps), Balanced (660 kbps), or High (990 kbps) before or during playback.
 
-OpenLDAC uses WinUSB to take temporary control of the selected USB adapter. The app can install this driver and restore the original Bluetooth driver. Playback and driver changes ask for Windows administrator approval. Stopping playback restores the Windows driver. Pairing with OpenLDAC can replace the headphones’ Windows bond on the same adapter.
+OpenLDAC uses WinUSB to take temporary control of the selected USB adapter. **Driver options** lets you install WinUSB manually or restore the original Bluetooth driver. Playback and driver changes ask for Windows administrator approval. Stopping playback restores the Windows driver. Pairing with OpenLDAC can replace the headphones’ Windows bond on the same adapter.
 
 The engine currently streams LDAC at 48 kHz in stereo. Support for other codecs and sample rates, automatic bitrate adaptation, and integration as a Windows Bluetooth audio driver are outstanding.
 
