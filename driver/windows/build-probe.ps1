@@ -22,7 +22,7 @@ $framework = Join-Path $Wdk "Lib/wdf/kmdf/x64/$kmdf"
 $headers = @($km, "$km/crt", "$Sdk/Include/$kit/shared", "$Wdk/Include/wdf/kmdf/$kmdf",
     (Join-Path (Split-Path -Parent $Zig) 'lib/include'))
 $flags = @('-target', 'x86_64-windows-msvc', '-nostdlib', '-nostdinc', '-ffreestanding',
-    '-fms-extensions', '-fms-compatibility-version=19.40', '-mno-red-zone', '-O2',
+    '-fms-extensions', '-fms-compatibility-version=19.40', '-mno-red-zone', '-O2', '-g', '-gcodeview',
     '-D_AMD64_=1', '-DAMD64=1', '-DNTDDI_VERSION=0x0A000000', '-D_WIN32_WINNT=0x0A00',
     '-DWINVER=0x0A00', '-Wall', '-Wextra', '-Werror')
 foreach ($header in $headers) { $flags += @('-isystem', $header) }
@@ -35,7 +35,8 @@ $objects = foreach ($source in 'avdtp_transport', 'profile_probe') {
 }
 
 $output = Join-Path $OutputDirectory 'OpenLdacProfileProbe.sys'
-$linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamicbase', '/nxcompat', "/out:$output")
+$linkFlags = @('/entry:FxDriverEntry', '/subsystem:native', '/driver', '/dynamicbase', '/nxcompat',
+    '/debug:full', "/pdb:$OutputDirectory/OpenLdacProfileProbe.pdb", "/out:$output")
 & $Zig lld-link @linkFlags @objects "$framework/wdfdriverentry.lib" "$framework/wdfldr.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
 
@@ -44,7 +45,7 @@ $renderDriver = Join-Path $OutputDirectory 'OpenLdacRender.sys'
 $renderFlags = $flags.Where({ $_ -notlike '-DNTDDI_VERSION=*' })
 & $Zig cc @renderFlags -DNTDDI_VERSION=0x0A00000B -Wno-unused-command-line-argument -std=c++20 -fno-exceptions -fno-rtti -c "$PSScriptRoot/render_endpoint.cpp" -o $renderObject
 if ($LASTEXITCODE) { throw 'Could not compile the WaveRT endpoint.' }
-& $Zig lld-link /entry:DriverEntry /subsystem:native /driver /dynamicbase /nxcompat "/out:$renderDriver" $renderObject "$libs/portcls.lib" "$libs/ksguid.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
+& $Zig lld-link /entry:DriverEntry /subsystem:native /driver /dynamicbase /nxcompat /debug:full "/pdb:$OutputDirectory/OpenLdacRender.pdb" "/out:$renderDriver" $renderObject "$libs/portcls.lib" "$libs/ksguid.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Could not link the WaveRT endpoint.' }
 
 Copy-Item -LiteralPath "$PSScriptRoot/OpenLdacProfileProbe.inf", "$PSScriptRoot/OpenLdacRender.inf", "$PSScriptRoot/read-probe.ps1" -Destination $OutputDirectory
