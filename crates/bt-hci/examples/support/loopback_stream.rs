@@ -15,17 +15,23 @@ use windows_sys::Win32::System::Threading::{
 const HOP: usize = Rate::Hz48000.samples_per_channel() as usize;
 const CAPTURE_BUFFER_FRAMES: usize = 48_000 / 8;
 
-pub(super) fn packet_offset(packets: usize, frames_per_packet: usize) -> Duration {
-    Duration::from_secs_f64((packets * frames_per_packet * HOP) as f64 / 48_000.0)
+pub(super) fn sample_offset(samples: u64) -> Duration {
+    Duration::from_secs_f64(samples as f64 / 48_000.0)
+}
+
+pub(super) struct Batch {
+    pub bytes: Vec<u8>,
+    pub samples: u64,
+    pub quality: Quality,
 }
 
 pub(super) struct EncodedQueue {
-    ready: VecDeque<Vec<u8>>,
-    receiver: Receiver<Vec<u8>>,
+    ready: VecDeque<Batch>,
+    receiver: Receiver<Batch>,
 }
 
 impl EncodedQueue {
-    pub(super) fn prime(receiver: Receiver<Vec<u8>>) -> Result<Self, String> {
+    pub(super) fn prime(receiver: Receiver<Batch>) -> Result<Self, String> {
         let mut ready = VecDeque::new();
         for _ in 0..6 {
             ready.push_back(
@@ -37,7 +43,7 @@ impl EncodedQueue {
         Ok(Self { ready, receiver })
     }
 
-    pub(super) fn next(&mut self) -> Result<Vec<u8>, String> {
+    pub(super) fn next(&mut self) -> Result<Batch, String> {
         match self.ready.pop_front() {
             Some(packet) => Ok(packet),
             None => self
@@ -49,27 +55,48 @@ impl EncodedQueue {
 }
 
 pub(super) fn produce(
-    quality: Quality,
-    frames_per_packet: usize,
-    sender: SyncSender<Vec<u8>>,
+    mut quality: Quality,
+    payload_limit: usize,
+    bitrate_file: Option<&std::path::Path>,
+    sender: SyncSender<Batch>,
 ) -> Result<(), String> {
     let _priority = AudioPriority::enter();
     let capture = Loopback::start()?;
+    if bitrate_file.is_some() {
+        println!("OPENLDAC_PCM {:?}", capture.pcm_format());
+    }
     let mut encoder = Stereo48::new(quality);
     let mut samples = VecDeque::new();
     let mut origin = Instant::now() + Duration::from_millis(32);
-    let mut batches = 0;
+    let mut encoded_samples = 0;
+    let mut next_setting = Instant::now();
     let mut dropped = 0;
     let mut max_capture = Duration::ZERO;
     let mut max_encode = Duration::ZERO;
     loop {
         let now = Instant::now();
-        let offset = packet_offset(batches, frames_per_packet);
+        let offset = sample_offset(encoded_samples);
         let delay = now.saturating_duration_since(origin + offset);
         if delay >= Duration::from_millis(32) {
             origin += delay;
         }
         std::thread::sleep((origin + offset).saturating_duration_since(now));
+        if now >= next_setting {
+            next_setting = now + Duration::from_millis(250);
+            if let Some(value) = bitrate_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+                let requested = value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .and_then(Quality::from_kbps)
+                    .unwrap_or(quality);
+                if requested.frame_bytes() <= payload_limit && requested != quality {
+                    quality = requested;
+                    encoder.set_quality(quality);
+                }
+            }
+        }
+        let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
         let measure = Instant::now();
         capture.drain(&mut samples)?;
         let excess = samples.len().saturating_sub(CAPTURE_BUFFER_FRAMES);
@@ -91,12 +118,17 @@ pub(super) fn produce(
             );
         }
         max_encode = max_encode.max(measure.elapsed());
-        match sender.try_send(encoded) {
+        let batch_samples = (frames_per_packet * HOP) as u64;
+        match sender.try_send(Batch {
+            bytes: encoded,
+            samples: batch_samples,
+            quality,
+        }) {
             Ok(()) => (),
             Err(TrySendError::Full(_)) => dropped += 1,
             Err(TrySendError::Disconnected(_)) => break,
         }
-        batches += 1;
+        encoded_samples += batch_samples;
     }
     println!(
         "Capture used a bounded queue. Dropped {dropped} full batches. Longest capture and encode steps: {:.1} and {:.1} ms.",

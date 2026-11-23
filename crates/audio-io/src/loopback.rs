@@ -26,6 +26,10 @@ pub struct Loopback {
 }
 
 impl Loopback {
+    pub fn pcm_format(&self) -> PcmFormat {
+        self.format
+    }
+
     pub fn start() -> Result<Self, String> {
         let endpoint = default_client()?;
         let format = mix_format(&endpoint.audio)?;

@@ -1,0 +1,242 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="OpenLDAC" Width="960" Height="665" MinWidth="800" MinHeight="620"
+        WindowStartupLocation="CenterScreen" Background="#151515" Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable, Segoe UI" UseLayoutRounding="True">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Paper" Color="#F2F2F2"/>
+    <SolidColorBrush x:Key="Muted" Color="#A7A7A7"/>
+    <SolidColorBrush x:Key="Line" Color="#393939"/>
+    <Style TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Paper}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#212121"/>
+      <Setter Property="Foreground" Value="{StaticResource Paper}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="13,8"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" CornerRadius="9" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".83"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".67"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#AFAFAF"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".48"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#EFEFEF"/>
+      <Setter Property="BorderBrush" Value="#EFEFEF"/>
+      <Setter Property="Foreground" Value="#151515"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Paper}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Selection" CornerRadius="9" Padding="9,8" BorderThickness="1"
+                    BorderBrush="Transparent" Background="Transparent">
+              <ContentPresenter HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Selection" Property="Background" Value="#292929"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Selection" Property="BorderBrush" Value="#5C5C5C"/><Setter TargetName="Selection" Property="Background" Value="#414141"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Selection" Property="BorderBrush" Value="White"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Selection" Property="Opacity" Value=".48"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{StaticResource Paper}"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Item" Background="Transparent" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#353535"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="#414141"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="MinHeight" Value="38"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{StaticResource Paper}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton x:Name="Picker" Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Field" Background="#1E1E1E" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="9">
+                      <Path Data="M 0,0 L 4,4 L 8,0" Stroke="#B9B9B9" StrokeThickness="1.3"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="Background" Value="#292929"/></Trigger>
+                      <Trigger Property="IsChecked" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#858585"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Margin="11,0,25,0" VerticalAlignment="Center" IsHitTestVisible="False" ClipToBounds="True"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+              <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                     IsOpen="{TemplateBinding IsDropDownOpen}">
+                <Border Background="#252525" BorderBrush="#555555" BorderThickness="1" CornerRadius="9" Margin="0,3,0,0"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                  <ScrollViewer MaxHeight="215"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Picker" Property="Opacity" Value=".85"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="37,0">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="76"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="53"/>
+    </Grid.RowDefinitions>
+
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Border Background="#292929" Width="36" Height="36" CornerRadius="11" Margin="0,0,11,0">
+          <Path x:Name="AppMark" Data="M 6,12 L 6,18 M 11,8 L 11,22 M 16,4 L 16,26 M 21,10 L 21,20 M 26,12 L 26,18"
+                Stroke="{StaticResource Paper}" StrokeThickness="2.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                Width="22" Height="23" Stretch="Uniform" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+        </Border>
+        <TextBlock Text="OpenLDAC" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </StackPanel>
+      <Button x:Name="Refresh" Grid.Column="1" Content="_Refresh devices" VerticalAlignment="Center"/>
+    </Grid>
+
+    <Border Grid.Row="1" Background="#202020" BorderBrush="#333333" BorderThickness="1" CornerRadius="22" Padding="26,21,26,16">
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel Margin="0,3,24,0">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,11">
+              <Ellipse x:Name="Activity" Width="7" Height="7" Fill="#9E9E9E" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock x:Name="Status" Text="Checking devices" Style="{StaticResource Label}" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+            <TextBlock x:Name="Destination" Text="Bluetooth audio" FontSize="32" FontWeight="SemiBold"
+                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="Explanation" Text="Checking Windows for your adapter and headphones." Style="{StaticResource Label}"
+                       MaxHeight="39" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/>
+            <StackPanel Orientation="Horizontal" Margin="0,19,0,0">
+              <Button x:Name="Play" Content="_Start playback" MinWidth="136" Style="{StaticResource Primary}"/>
+              <Button x:Name="Pair" Content="_Pair and play" Margin="8,0,0,0"/>
+            </StackPanel>
+          </StackPanel>
+          <StackPanel Grid.Column="1" MinWidth="190" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <TextBlock x:Name="Format" Text="Target bitrate" HorizontalAlignment="Right" Style="{StaticResource Label}"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,-4,0,0">
+              <TextBlock x:Name="Rate" Text="990" FontSize="76" FontWeight="Light" Typography.NumeralAlignment="Tabular"/>
+              <TextBlock Text="kbps" FontSize="17" Foreground="{StaticResource Muted}" Margin="8,0,0,15" VerticalAlignment="Bottom"/>
+            </StackPanel>
+          </StackPanel>
+        </Grid>
+        <Grid Grid.Row="1" Margin="0,19,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Border Grid.ColumnSpan="3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+          <StackPanel Margin="0,12,10,0">
+            <TextBlock Text="Codec" Style="{StaticResource Label}"/>
+            <TextBlock x:Name="Codec" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Margin="0,12,10,0">
+            <TextBlock Text="Sample rate" Style="{StaticResource Label}"/>
+            <TextBlock x:Name="SampleRate" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Margin="0,12,0,0">
+            <TextBlock Text="Channel mode" Style="{StaticResource Label}"/>
+            <TextBlock x:Name="Channels" Text="—" FontSize="16" FontWeight="SemiBold" Margin="0,2,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="2" Margin="4,26,4,14" VerticalAlignment="Top">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel>
+        <TextBlock Text="Devices" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,13"/>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="94"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="12"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Label Target="{Binding ElementName=Headphones}" Foreground="{StaticResource Muted}" Padding="0" VerticalAlignment="Center" Content="_Headphones"/>
+          <ComboBox Grid.Column="1" x:Name="Headphones" DisplayMemberPath="Name" AutomationProperties.Name="Headphones"/>
+          <Label Grid.Row="2" Target="{Binding ElementName=Adapter}" Foreground="{StaticResource Muted}" Padding="0" VerticalAlignment="Center" Content="_Adapter"/>
+          <ComboBox Grid.Row="2" Grid.Column="1" x:Name="Adapter" DisplayMemberPath="Name" AutomationProperties.Name="Adapter"/>
+        </Grid>
+        <StackPanel Orientation="Horizontal" Margin="94,10,0,0">
+          <Button x:Name="Install" Content="_Install driver" Padding="10,6" Margin="0,0,7,0"/>
+          <Button x:Name="Restore" Content="_Restore driver" Padding="10,6"/>
+        </StackPanel>
+      </StackPanel>
+
+      <StackPanel Grid.Column="2">
+        <DockPanel Margin="0,0,0,13">
+          <Button x:Name="Defaults" Content="Use _default" Padding="10,6" DockPanel.Dock="Right"/>
+          <TextBlock Text="Codec settings" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
+        <TextBlock Text="LDAC at 48 kHz in stereo" Style="{StaticResource Label}" Margin="0,0,0,9"/>
+        <Border Background="#232323" CornerRadius="11" Padding="3">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="3"/><ColumnDefinition/><ColumnDefinition Width="3"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <RadioButton x:Name="Quality330" GroupName="Bitrate" Content="330 kbps" AutomationProperties.Name="330 kbps"/>
+            <RadioButton x:Name="Quality660" Grid.Column="2" GroupName="Bitrate" Content="660 kbps" AutomationProperties.Name="660 kbps"/>
+            <RadioButton x:Name="Quality990" Grid.Column="4" GroupName="Bitrate" IsChecked="True" Content="990 kbps" AutomationProperties.Name="990 kbps"/>
+          </Grid>
+        </Border>
+        <TextBlock x:Name="SetupHint" Text="Bitrate can change during playback." Style="{StaticResource Label}" Margin="0,9,0,0"/>
+      </StackPanel>
+    </Grid>
+
+    <Border Grid.Row="3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+      <DockPanel>
+        <Button x:Name="Logs" Content="Session _log" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0"/>
+        <Button x:Name="Reconnect" Content="Re_connect" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0"/>
+        <TextBlock x:Name="Footer" Text="Windows default audio" Style="{StaticResource Label}" VerticalAlignment="Center"
+                   AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

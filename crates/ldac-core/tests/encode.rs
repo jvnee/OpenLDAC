@@ -35,3 +35,31 @@ fn invalid_pcm_never_advances_one_channel() {
         clean.encode(&[0.0; 128], &signal)
     );
 }
+
+#[test]
+fn changing_quality_preserves_the_lapped_sample_history() {
+    let mut changed = Stereo48::new(Quality::Kbps660);
+    let mut constant = Stereo48::new(Quality::Kbps990);
+    let mut signal = [0.0; 128];
+    signal[31] = 0.25;
+    let silent = [0.0; 128];
+    changed.encode(&signal, &silent).unwrap();
+    constant.encode(&signal, &silent).unwrap();
+    changed.set_quality(Quality::Kbps990);
+    let switched = changed.encode(&silent, &silent).unwrap();
+    assert_eq!(switched.len(), 330);
+    assert_eq!(switched, constant.encode(&silent, &silent).unwrap());
+}
+
+#[test]
+fn mobile_profile_fits_its_frame_even_at_full_scale() {
+    let mut encoder = Stereo48::new(Quality::Kbps330);
+    let pcm: [f64; 128] = std::array::from_fn(|index| if index % 3 == 0 { -1.0 } else { 1.0 });
+    for _ in 0..2 {
+        let bytes = encoder.encode(&pcm, &pcm).unwrap();
+        let (frame, rest) = Frame::read(&bytes).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(bytes.len(), 110);
+        assert_eq!(frame.payload[0] >> 4, 8); // Ten coded bands.
+    }
+}

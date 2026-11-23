@@ -38,6 +38,8 @@ fn run() -> Result<(), String> {
     let mut fixture = None;
     let mut quality = None;
     let mut limit = None;
+    let mut stop_file = None;
+    let mut bitrate_file = None;
     let check = match flag.as_deref().and_then(std::ffi::OsStr::to_str) {
         None if flag.is_none() => winusb::HeadsetCheck::None,
         Some("--inquiry") => winusb::HeadsetCheck::Inquiry,
@@ -55,19 +57,21 @@ fn run() -> Result<(), String> {
                     } else if option == "--clip" && fixture.is_none() && quality.is_none() {
                         fixture = Some(args.next().ok_or("Provide an LDAC file after --clip.")?);
                     } else if option == "--loopback" && fixture.is_none() && quality.is_none() {
-                        quality = Some(match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
-                            Some("660") => ldac_core::encode::Quality::Kbps660,
-                            Some("990") => ldac_core::encode::Quality::Kbps990,
-                            _ => return Err("Use --loopback 660 or --loopback 990.".into()),
-                        });
+                        quality = Some(args.next().as_deref().and_then(std::ffi::OsStr::to_str)
+                            .and_then(|value| value.parse().ok()).and_then(ldac_core::encode::Quality::from_kbps)
+                            .ok_or("Use --loopback with 330, 660, or 990 kbps.")?);
                     } else if option == "--seconds" && limit.is_none() {
                         let seconds = args.next().as_deref().and_then(std::ffi::OsStr::to_str)
                             .and_then(|value| value.parse::<u32>().ok())
                             .filter(|&value| value > 0)
                             .ok_or("Pass a positive number of seconds after --seconds.")?;
                         limit = Some(std::time::Duration::from_secs(u64::from(seconds)));
+                    } else if option == "--stop-file" && stop_file.is_none() {
+                        stop_file = Some(std::path::PathBuf::from(args.next().ok_or("Provide a path after --stop-file.")?));
+                    } else if option == "--bitrate-file" && bitrate_file.is_none() {
+                        bitrate_file = Some(std::path::PathBuf::from(args.next().ok_or("Provide a path after --bitrate-file.")?));
                     } else {
-                        return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <660|990>. Only --pair takes --yes.".into());
+                        return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <330|660|990>. Only --pair takes --yes.".into());
                     }
                 }
             }
@@ -88,8 +92,8 @@ fn run() -> Result<(), String> {
     {
         return Err("Provide one USB device interface path from PnPUtil.".into());
     }
-    if limit.is_some() && quality.is_none() {
-        return Err("--seconds only applies to --loopback.".into());
+    if (limit.is_some() || stop_file.is_some() || bitrate_file.is_some()) && quality.is_none() {
+        return Err("Playback control options require --loopback.".into());
     }
     let mut bytes = Vec::new();
     let clip = if let Some(path) = fixture {
@@ -114,10 +118,14 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
-    let playback = clip
-        .as_ref()
-        .map(winusb::Playback::Clip)
-        .or_else(|| quality.map(|quality| winusb::Playback::Loopback { quality, limit }));
+    let playback = clip.as_ref().map(winusb::Playback::Clip).or_else(|| {
+        quality.map(|quality| winusb::Playback::Loopback {
+            quality,
+            limit,
+            stop_file: stop_file.as_deref(),
+            bitrate_file: bitrate_file.as_deref(),
+        })
+    });
     winusb::probe(&path, check, playback)
 }
 

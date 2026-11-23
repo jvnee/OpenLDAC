@@ -34,6 +34,8 @@ pub enum Playback<'a> {
     Loopback {
         quality: Quality,
         limit: Option<Duration>,
+        stop_file: Option<&'a std::path::Path>,
+        bitrate_file: Option<&'a std::path::Path>,
     },
 }
 
@@ -136,7 +138,13 @@ impl Session<'_> {
         configure: &[u8],
         playback: Playback<'_>,
     ) -> Result<(), String> {
-        let _stop = if matches!(playback, Playback::Loopback { .. }) {
+        let _stop = if matches!(
+            playback,
+            Playback::Loopback {
+                stop_file: None,
+                ..
+            }
+        ) {
             Some(ConsoleStop::install()?)
         } else {
             None
@@ -160,11 +168,23 @@ impl Session<'_> {
             .min(675);
         match playback {
             Playback::Clip(clip) => self.play_clip(source, control, &mut media, mtu, clip)?,
-            Playback::Loopback { quality, limit } => {
+            Playback::Loopback {
+                quality,
+                limit,
+                stop_file,
+                bitrate_file,
+            } => {
                 let result = (|| {
                     self.usb.set_timeout(self.interrupt.id, MEDIA_POLL_MS)?;
                     self.usb.set_timeout(self.bulk_in, MEDIA_POLL_MS)?;
-                    self.play_loopback(source, control, &mut media, mtu, quality, limit)
+                    self.play_loopback(
+                        source,
+                        control,
+                        &mut media,
+                        mtu,
+                        (quality, bitrate_file),
+                        (limit, stop_file),
+                    )
                 })();
                 let restore_event = self.usb.set_timeout(self.interrupt.id, POLL_MS);
                 let restore_bulk = self.usb.set_timeout(self.bulk_in, POLL_MS);
@@ -224,8 +244,8 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         mtu: u16,
-        quality: Quality,
-        limit: Option<Duration>,
+        (quality, bitrate_file): (Quality, Option<&std::path::Path>),
+        stop: (Option<Duration>, Option<&std::path::Path>),
     ) -> Result<(), String> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
         let frames_per_packet = (payload_limit / quality.frame_bytes()).min(15);
@@ -235,14 +255,14 @@ impl Session<'_> {
 
         std::thread::scope(|scope| {
             let (sender, receiver) = mpsc::sync_channel(10);
-            let worker =
-                scope.spawn(move || live_audio::produce(quality, frames_per_packet, sender));
+            let worker = scope
+                .spawn(move || live_audio::produce(quality, payload_limit, bitrate_file, sender));
             let result = (|| {
                 let packets = live_audio::EncodedQueue::prime(receiver)?;
                 self.start_stream(source, control, media)?;
                 let kbps = quality.frame_bytes() * 3;
                 println!("Streaming 48 kHz Windows audio at {kbps} kbps. Press Ctrl+C to stop.");
-                self.transmit_loopback(control, media, mtu, frames_per_packet, limit, packets)
+                self.transmit_loopback(control, media, mtu, stop, packets)
             })();
             let capture = worker
                 .join()
@@ -256,26 +276,37 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         mtu: u16,
-        frames_per_packet: usize,
-        limit: Option<Duration>,
+        (limit, stop_file): (Option<Duration>, Option<&std::path::Path>),
         mut packets: live_audio::EncodedQueue,
     ) -> Result<(), String> {
         let _priority = live_audio::AudioPriority::enter();
         let mut rtp = RtpStream::new(0, 0, 1);
         let mut sent = 0;
+        let mut samples_sent = 0;
+        let mut active_quality = None;
+        let mut measure_at = Instant::now();
+        let mut measured_bytes = 0;
         let started = Instant::now();
         let mut origin = started;
         let mut resyncs = 0;
         let mut max_usb = Duration::ZERO;
+        let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
+        let maximum_kbps = [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
+            .into_iter()
+            .find(|quality| quality.frame_bytes() <= payload_limit)
+            .map_or(0, |quality| quality.frame_bytes() * 3);
         let result = (|| {
             while !STOP_PLAYBACK.load(Ordering::Relaxed) {
+                if sent % 4 == 0 && stop_file.is_some_and(std::path::Path::exists) {
+                    break;
+                }
                 let now = Instant::now();
                 if limit.is_some_and(|limit| now.saturating_duration_since(started) >= limit) {
                     break;
                 }
-                let encoded = packets.next()?;
+                let batch = packets.next()?;
                 let now = Instant::now();
-                let offset = live_audio::packet_offset(sent, frames_per_packet);
+                let offset = live_audio::sample_offset(samples_sent);
                 let delay = now.saturating_duration_since(origin + offset);
                 if delay >= Duration::from_millis(32) {
                     origin += delay;
@@ -283,7 +314,7 @@ impl Session<'_> {
                 }
                 std::thread::sleep((origin + offset).saturating_duration_since(now));
                 let payload = rtp
-                    .ldac_transport_packet(&encoded, Rate::Hz48000, Channels::Stereo, mtu)
+                    .ldac_transport_packet(&batch.bytes, Rate::Hz48000, Channels::Stereo, mtu)
                     .map_err(description("Packetize Windows audio"))?;
 
                 let usb_at = Instant::now();
@@ -298,8 +329,29 @@ impl Session<'_> {
                     }
                 }
                 self.send_media(media, &payload)?;
+                if active_quality != Some(batch.quality) {
+                    active_quality = Some(batch.quality);
+                    measure_at = Instant::now();
+                    measured_bytes = 0;
+                    println!(
+                        "OPENLDAC_STREAM LDAC 48000 Stereo {} {maximum_kbps}",
+                        batch.quality.frame_bytes() * 3
+                    );
+                }
+                measured_bytes += batch.bytes.len();
+                let interval = measure_at.elapsed().as_secs_f64();
+                if interval >= 1.0 {
+                    let kbps = (measured_bytes as f64 * 0.008 / interval).round() as u32;
+                    println!(
+                        "OPENLDAC_STREAM LDAC 48000 Stereo {} {maximum_kbps} {kbps}",
+                        batch.quality.frame_bytes() * 3
+                    );
+                    measure_at = Instant::now();
+                    measured_bytes = 0;
+                }
                 max_usb = max_usb.max(usb_at.elapsed());
                 sent += 1;
+                samples_sent += batch.samples;
             }
             Ok::<_, String>(())
         })();

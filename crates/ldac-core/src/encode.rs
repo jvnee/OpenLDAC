@@ -6,17 +6,27 @@ use crate::{Channels, Header, Rate};
 
 const HOP: usize = Rate::Hz48000.samples_per_channel() as usize;
 const UNITS: usize = 26;
-const HEADER_BITS: usize = 34 + 2 * 3 + UNITS * (5 + 1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Quality {
+    Kbps330,
     Kbps660,
     Kbps990,
 }
 
 impl Quality {
+    pub const fn from_kbps(kbps: u32) -> Option<Self> {
+        match kbps {
+            330 => Some(Self::Kbps330),
+            660 => Some(Self::Kbps660),
+            990 => Some(Self::Kbps990),
+            _ => None,
+        }
+    }
+
     pub const fn frame_bytes(self) -> usize {
         match self {
+            Self::Kbps330 => 110,
             Self::Kbps660 => 220,
             Self::Kbps990 => 330,
         }
@@ -29,7 +39,7 @@ pub enum Error {
     BitBudget,
 }
 
-/// Encodes stereo with shared per-band scale factors and a flat precision gradient.
+/// Encodes stereo with shared scale factors and a piecewise constant precision gradient.
 pub struct Stereo48 {
     quality: Quality,
     left: Analysis,
@@ -37,6 +47,10 @@ pub struct Stereo48 {
 }
 
 impl Stereo48 {
+    pub fn set_quality(&mut self, quality: Quality) {
+        self.quality = quality;
+    }
+
     pub fn new(quality: Quality) -> Self {
         Self {
             quality,
@@ -64,9 +78,15 @@ impl Stereo48 {
             .map_err(|_| Error::InvalidPcm)?;
 
         // Shared indices let the right channel use zero scale factor deltas.
+        // The 330 kbps profile codes ten bands so the base precision fits its smaller frame.
+        let (bands, units) = if self.quality == Quality::Kbps330 {
+            (10, 24)
+        } else {
+            (12, UNITS)
+        };
         let mut indices = [0; UNITS];
         let mut start = 0;
-        for (width, index) in unit_widths().zip(&mut indices) {
+        for (width, index) in unit_widths().zip(&mut indices[..units]) {
             let end = start + width;
             let peak = l[start..end]
                 .iter()
@@ -80,7 +100,7 @@ impl Stereo48 {
 
         let frame_bytes = self.quality.frame_bytes();
         let payload_bytes = frame_bytes - Header::SIZE;
-        let allocation = allocate(&indices, payload_bytes * 8)?;
+        let allocation = allocate(&indices[..units], payload_bytes * 8)?;
 
         let header = Header::new(Rate::Hz48000, Channels::Stereo, payload_bytes as u16, 0)
             .map_err(|_| Error::BitBudget)?;
@@ -88,26 +108,26 @@ impl Stereo48 {
             bytes: header.bytes().to_vec(),
             used: 0,
         };
-        bits.write(10, 4); // Twelve bands, encoded with an offset of two.
+        bits.write(bands - 2, 4);
         bits.write(0, 1); // No band extension.
         bits.write(0, 2); // Gradient mode zero.
         bits.write(allocation.split.into(), 6);
         bits.write(allocation.split.saturating_sub(1).into(), 6);
         bits.write(allocation.lower_offset.into(), 5);
         bits.write(allocation.upper_offset.into(), 5);
-        bits.write(UNITS as u32, 5);
+        bits.write(units as u32, 5);
 
         bits.write(1, 1);
         bits.write(3, 2); // Raw five-bit scale factors on the left.
-        for index in indices {
+        for &index in &indices[..units] {
             bits.write(u32::from(index), 5);
         }
-        bits.write_spectrum(&l, allocation.widths);
+        bits.write_spectrum(&l, &allocation.widths[..units]);
 
         bits.write(1, 1);
         bits.write(0, 2); // Two-bit delta alphabet on the right.
-        bits.write(0, UNITS as u8); // A zero delta is a single zero bit.
-        bits.write_spectrum(&r, allocation.widths);
+        bits.write(0, units as u8); // A zero delta is a single zero bit.
+        bits.write_spectrum(&r, &allocation.widths[..units]);
         bits.bytes.resize(frame_bytes, 0x01);
         Ok(bits.bytes)
     }
@@ -120,19 +140,23 @@ struct Allocation {
     widths: [u8; UNITS],
 }
 
-fn allocate(indices: &[u8; UNITS], budget: usize) -> Result<Allocation, Error> {
+fn allocate(indices: &[u8], budget: usize) -> Result<Allocation, Error> {
     // The lowest effective word length is three bits per bin after the
     // one-bit precision adjustment, so this mode needs no vector codes.
     let width = |index: u8, offset: u8| index.saturating_sub(offset).max(1) + 2;
+    let header_bits = 34 + 2 * 3 + indices.len() * (5 + 1);
     let (offset, mut widths, mut spare) = (17..=31)
         .find_map(|offset| {
-            let widths = indices.map(|index| width(index, offset));
+            let mut widths = [0; UNITS];
+            for (slot, &index) in widths.iter_mut().zip(indices) {
+                *slot = width(index, offset);
+            }
             let spectral_bits: usize = unit_widths()
                 .zip(widths)
                 .map(|(bins, bits)| bins * usize::from(bits))
                 .sum();
             budget
-                .checked_sub(HEADER_BITS + 2 * spectral_bits)
+                .checked_sub(header_bits + 2 * spectral_bits)
                 .map(|spare| (offset, widths, spare))
         })
         .ok_or(Error::BitBudget)?;
@@ -174,9 +198,9 @@ impl BitWriter {
         }
     }
 
-    fn write_spectrum(&mut self, bins: &[f64], widths: [u8; UNITS]) {
+    fn write_spectrum(&mut self, bins: &[f64], widths: &[u8]) {
         let mut start = 0;
-        for (unit, bits) in unit_widths().zip(widths) {
+        for (unit, &bits) in unit_widths().zip(widths) {
             let end = start + unit;
             let magnitude = f64::from(1_u32 << (bits - 1)) - 0.5;
             let mask = (1_u32 << bits) - 1;

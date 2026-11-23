@@ -2,6 +2,21 @@
 
 OpenLDAC is an early-stage project to send Windows system audio to a Sony WH-1000XM5 over Bluetooth Classic. The workspace contains Windows probes, HCI, L2CAP, and AVDTP code, and an original 48 kHz stereo LDAC encoder. The first hardware target is the UGREEN Bluetooth 5.4 adapter with Barrot USB ID `33FA:0010`.
 
+## Windows app
+
+Build from the repository root with Rust and the Windows .NET Framework 4.8 installed:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File app/build.ps1
+& .\target\OpenLDAC\OpenLDAC.exe
+```
+
+Keep the contents of `target/OpenLDAC` together. Select the Barrot adapter and your headphones, pair once in OpenLDAC, and start playback. The app captures the default Windows playback output. The stream view reports the codec, sampling frequency, channel mode, measured encoded bitrate, and the Windows input format. The 330, 660, and 990 kbps presets can be changed during playback.
+
+OpenLDAC uses WinUSB to take temporary control of the selected USB adapter. The app can install this driver and restore the original Bluetooth driver. Playback and driver changes ask for Windows administrator approval. Stopping playback restores the Windows driver. Pairing with OpenLDAC can replace the headphones’ Windows bond on the same adapter.
+
+The engine currently streams LDAC at 48 kHz in stereo. Support for other codecs and sample rates, automatic bitrate adaptation, and integration as a Windows Bluetooth audio driver are outstanding.
+
 ## Run the checks
 
 From the repository root, use PowerShell 7. The Winsock and loopback probes can run without Rust. For the Rust checks, use Rust 1.85 or later with `rustfmt` and `clippy`.
@@ -24,7 +39,7 @@ cargo build --locked --release -p bt-hci --example probe-winusb
 
 The status command reads the radios Windows currently owns. It requires no driver switch. To probe a WinUSB-bound controller, pass its USB interface path. Add `--inquiry` for a Classic scan, `--name <12-digit Bluetooth address>` for a directed name check, or `--link <12-digit Bluetooth address>` to open and close a temporary Classic ACL data link. `--avdtp <12-digit Bluetooth address>` attempts to read audio capabilities and authenticates first when OpenLDAC has a saved bond.
 
-Run `--pair <12-digit Bluetooth address>` from an interactive terminal to create an OpenLDAC bond and read audio capabilities. The probe asks for confirmation because the headset can replace the existing Windows bond for the same radio. An explicitly approved scripted test can pass `--yes`. New link keys are encrypted using Windows DPAPI and saved separately from Windows Bluetooth pairings. Audio playback is still in development.
+Run `--pair <12-digit Bluetooth address>` from an interactive terminal to create an OpenLDAC bond and read audio capabilities. The probe asks for confirmation because the headset can replace the existing Windows bond for the same radio. An explicitly approved scripted test can pass `--yes`. New link keys are encrypted using Windows DPAPI and saved separately from Windows Bluetooth pairings.
 
 Append `--clip <file.ldac>` to `--pair` or `--avdtp` to try a short reference tone over a secured link. The probe accepts up to 10 seconds of raw stereo LDAC frames at one sample rate. See the [reference clip instructions](docs/LDAC_BITSTREAM.md#reference-playback-clips) for generating a quiet test file.
 
