@@ -39,7 +39,7 @@ if ($zig) {
 
 $framework = Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
-$references = @('System.Xaml.dll', 'System.Management.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
+$references = @('System.Xaml.dll', 'System.Management.dll', 'System.Web.Extensions.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
 $references += @('WindowsBase.dll', 'PresentationCore.dll', 'PresentationFramework.dll') | ForEach-Object { "/reference:$(Join-Path $framework "WPF/$_")" }
 $output = Join-Path $bundle 'OpenLDAC.exe'
 $xaml = Join-Path $PSScriptRoot 'Main.xaml'

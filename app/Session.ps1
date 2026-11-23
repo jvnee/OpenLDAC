@@ -147,6 +147,17 @@ try {
                 }
             }
         }
+        if (-not $saved -and $Instance -match '^USB\\VID_33FA&PID_0010\\' -and
+            (Property Service) -eq 'WinUSB') {
+            $package = Get-WindowsDriver -Online | Where-Object {
+                $_.Driver -match '^oem[0-9]+\.inf$' -and $_.ClassName -eq 'Bluetooth' -and
+                [IO.Path]::GetFileName($_.OriginalFileName) -eq 'brbtusb_54.inf' -and
+                $_.ProviderName -like 'Barrot Technology*'
+            } | Sort-Object Date, Version -Descending | Select-Object -First 1
+            if ($package) {
+                $saved = @{ Inf = $package.Driver; Description = 'BARROT Bluetooth 5.4 Adapter'; Legacy = $true }
+            }
+        }
         if (-not $saved) { throw 'There is no OpenLDAC driver installation to restore.' }
         $restore = $true
     } else {

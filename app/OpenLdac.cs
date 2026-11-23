@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -23,6 +24,7 @@ internal sealed class Choice {
     public string Id { get; private set; }
     public string Name { get; private set; }
     public string Family { get; private set; }
+    public string DriverService { get; set; }
     public Choice(string id, string name, string family = null) { Id = id; Name = name; Family = family; }
 }
 
@@ -89,9 +91,9 @@ internal sealed class Dashboard {
     private string audioSettingsError;
     private int liveDepth;
     private bool scanning, stopping, closePending, active, restartPending;
-    private bool recoveryWasAvailable;
+    private bool recoveryWasAvailable, restoreAfterSetup;
     private int maxBitrate = 990;
-    private string recoveryAdapter;
+    private List<Choice> discoveredAdapters = new List<Choice>();
     private string automaticPair, watchedPeer;
     private DateTime nextDeviceCheck, nextBatteryCheck;
     private int? reportedBattery;
@@ -352,7 +354,7 @@ internal sealed class Dashboard {
         try {
             string device = (adapter.SelectedItem as Choice ?? new Choice("", "")).Id;
             string peer = (headphones.SelectedItem as Choice ?? new Choice("", "")).Id;
-            var adapters = await Task.Run(() => Devices.Adapters());
+            discoveredAdapters = await Task.Run(() => Devices.Adapters());
             var peers = await Task.Run(() => Devices.Headphones(OpenLdac.Data, runtime.StatePath));
             if (peer.Length == 0 && automaticPair != null) {
                 var savedPair = automaticPair.Split('\n');
@@ -362,12 +364,12 @@ internal sealed class Dashboard {
                 }
             }
             if (peer.Length == 0 && File.Exists(preferences)) peer = File.ReadAllText(preferences).Trim();
-            recoveryAdapter = RecoveryAdapter();
-            if (recoveryAdapter != null) {
-                adapters = adapters.Where(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, recoveryAdapter)).ToList();
-            } else {
-                adapters.Add(new Choice(WindowsOutput, "Windows Bluetooth (built-in or USB)"));
-            }
+            string recoveryAdapter = RecoveryAdapter();
+            var adapters = recoveryAdapter == null
+                ? discoveredAdapters.Where(item => IsService(item, "BTHUSB")).ToList()
+                : discoveredAdapters.Where(item => SameId(item.Id, recoveryAdapter)).ToList();
+            if (recoveryAdapter == null)
+                adapters.Insert(0, new Choice(WindowsOutput, "Windows Bluetooth (built-in or USB)"));
             adapter.ItemsSource = adapters;
             headphones.ItemsSource = peers;
             var rememberedAdapter = automaticPair == null ? null : automaticPair.Split('\n')[0];
@@ -390,18 +392,43 @@ internal sealed class Dashboard {
     }
 
     private string RecoveryAdapter() {
-        var path = File.Exists(journal) ? journal : legacyJournal;
+        var protectedRecord = ReadRecoveryAdapter(journal);
+        if (protectedRecord != null) return protectedRecord;
+
+        var legacy = ReadRecoveryAdapter(legacyJournal);
+        if (legacy != null) {
+            var device = discoveredAdapters.FirstOrDefault(item => SameId(item.Id, legacy));
+            if (device == null || IsService(device, "WinUSB")) return legacy;
+        }
+
+        var barrot = discoveredAdapters.FirstOrDefault(item => Devices.BarrotUsb(item.Id) && IsService(item, "WinUSB"));
+        return barrot == null ? null : barrot.Id;
+    }
+
+    private static bool SameId(string first, string second) {
+        return StringComparer.OrdinalIgnoreCase.Equals(first, second);
+    }
+
+    private static bool IsService(Choice adapter, string service) {
+        return StringComparer.OrdinalIgnoreCase.Equals(adapter.DriverService, service);
+    }
+
+    private static string ReadRecoveryAdapter(string path) {
         try {
             using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                 if (file.Length > 8192) return null;
                 using (var reader = new StreamReader(file)) {
-                    var entry = Regex.Match(reader.ReadToEnd(), "\"Instance\"\\s*:\\s*\"([^\"]+)\"");
-                    var id = entry.Groups[1].Value.Replace(@"\\", @"\");
+                    var data = new JavaScriptSerializer { RecursionLimit = 8 }.DeserializeObject(reader.ReadToEnd())
+                        as Dictionary<string, object>;
+                    object value;
+                    string id = data != null && data.TryGetValue("Instance", out value) ? value as string : null;
                     return Devices.SupportedUsb(id) ? id : null;
                 }
             }
         } catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
     }
 
     private void InstallRuntime() {
@@ -428,7 +455,12 @@ internal sealed class Dashboard {
         var instance = nextAction == "restore" ? RecoveryAdapter() : radio == null ? null : radio.Id;
         if (instance == null || (nextAction != "restore" && peer == null)) return;
         runtimeReady = runtime.Ready;
-        if (!runtimeReady) { InstallRuntime(); return; }
+        if (!runtimeReady) {
+            restoreAfterSetup = nextAction == "restore";
+            InstallRuntime();
+            if (worker == null) restoreAfterSetup = false;
+            return;
+        }
         if (nextAction == "pair" && MessageBox.Show(window,
                 "Put your headphones in Bluetooth pairing mode. OpenLDAC will create its own pairing, which can replace the headset’s Windows pairing. Continue?",
                 "Pair headphones", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
@@ -471,7 +503,7 @@ internal sealed class Dashboard {
 
     private static string Quote(string value) { return "\"" + value + "\""; }
 
-    private void Tick() {
+    private async void Tick() {
         if (worker == null) { WatchWindowsConnection(); return; }
         if (action == "install") {
             if (!worker.HasExited) return;
@@ -479,11 +511,14 @@ internal sealed class Dashboard {
             worker.Dispose();
             worker = null;
             runtimeReady = setupExit == 0 && runtime.Ready;
+            bool restoreNow = runtimeReady && restoreAfterSetup && !closePending;
+            restoreAfterSetup = false;
             Present(runtimeReady ? "Playback setup ready" : "Playback setup failed", runtimeReady
                 ? "Choose Restore Windows Bluetooth or start playback when ready."
                 : "Windows could not install or verify the protected playback files.");
             UpdateButtons();
             if (closePending) window.Close();
+            else if (restoreNow) Begin("restore");
             return;
         }
         var state = ReadStatus();
@@ -509,6 +544,7 @@ internal sealed class Dashboard {
             UpdateButtons();
             if (closePending) window.Close();
             else if (restart) Begin("play");
+            else if (restored && action == "restore") await Discover();
             return;
         }
         if (stopping || (state.Length > 0 && state[0] == "restoring")) {
@@ -786,13 +822,17 @@ internal sealed class Dashboard {
 }
 
 internal static partial class Devices {
+    internal static bool BarrotUsb(string id) {
+        return id != null && Regex.IsMatch(id, @"^USB\\VID_33FA&PID_0010\\[A-Za-z0-9&_.-]+$", RegexOptions.IgnoreCase);
+    }
+
     internal static bool SupportedUsb(string id) {
         return id != null && Regex.IsMatch(id, @"^USB\\(?:VID_33FA&PID_001[02]|VID_0A12&PID_0001|VID_8087&PID_00(?:26|29|32|33))\\[A-Za-z0-9&_.-]+$", RegexOptions.IgnoreCase);
     }
 
     internal static List<Choice> Adapters() {
         var result = new List<Choice>();
-        using (var search = new ManagementObjectSearcher("SELECT Name, PNPDeviceID, Present FROM Win32_PnPEntity WHERE Present = TRUE"))
+        using (var search = new ManagementObjectSearcher("SELECT Name, PNPDeviceID, Service, Present FROM Win32_PnPEntity WHERE Present = TRUE"))
         using (var devices = search.Get()) {
             foreach (ManagementObject device in devices) {
                 using (device) {
@@ -800,7 +840,7 @@ internal static partial class Devices {
                     if (!SupportedUsb(id)) continue;
                     var name = device["Name"] as string ?? "USB Bluetooth adapter";
                     if (!id.StartsWith(@"USB\VID_33FA", StringComparison.OrdinalIgnoreCase)) name += " (experimental)";
-                    result.Add(new Choice(id, name));
+                    result.Add(new Choice(id, name) { DriverService = device["Service"] as string });
                 }
             }
         }
