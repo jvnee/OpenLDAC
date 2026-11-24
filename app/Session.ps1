@@ -7,6 +7,7 @@ param(
     [ValidateSet('auto','ldac','sbc','sbc-xq','aptx','aptx-hd')][string] $Codec = 'auto',
     [int] $Owner,
     [long] $OwnerStarted,
+    [switch] $AtLogon,
     [Parameter(Mandatory)][ValidatePattern('^S-[0-9-]+$')][string] $OwnerSid
 )
 
@@ -169,13 +170,20 @@ try {
     try { $locked = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'Another OpenLDAC session is using the adapter.' }
+    if ($AtLogon -and ($Action -ne 'play' -or $Owner -ne 0 -or $OwnerStarted -ne 0)) {
+        throw 'Background playback requires its own scheduled process.'
+    }
     if ($Action -ne 'restore') {
+        if ($AtLogon) {
+            $Owner = $PID
+            $OwnerStarted = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
+        }
         if ($Owner -le 0 -or $OwnerStarted -le 0) { throw 'OpenLDAC playback requires the launching app.' }
         $sessionOwner = [Diagnostics.Process]::GetProcessById($Owner)
         # Keep the native handle so an unrelated process cannot inherit the session on PID reuse.
         [void]$sessionOwner.Handle
         if ($sessionOwner.StartTime.ToFileTimeUtc() -ne $OwnerStarted -or -not (Session-Open)) {
-            throw 'The OpenLDAC window closed before the adapter was prepared.'
+            throw 'The OpenLDAC session closed before the adapter was prepared.'
         }
     }
     $null = Get-PnpDevice -PresentOnly -InstanceId $Instance

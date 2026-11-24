@@ -18,6 +18,16 @@ internal sealed class PlaybackRuntime {
     public string DirectoryPath { get; private set; }
     public string StatePath { get { return Path.Combine(root, "state", WindowsIdentity.GetCurrent().User.Value); } }
     public bool Ready { get { return Matches(); } }
+    public bool StartsAtLogon { get { return File.Exists(Path.Combine(StatePath, "startup.txt")); } }
+
+    public string StartupSession {
+        get {
+            using (var sha = SHA256.Create()) {
+                var name = Encoding.UTF8.GetBytes("OpenLDAC sign-in " + WindowsIdentity.GetCurrent().User.Value);
+                return Hex(sha.ComputeHash(name)).Substring(0, 32).ToLowerInvariant();
+            }
+        }
+    }
 
     public PlaybackRuntime(string bundle) {
         source = bundle;
@@ -75,6 +85,35 @@ internal sealed class PlaybackRuntime {
             Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden
         });
     }
+
+    public Process ConfigureStartup(bool enable, string instance, string address, int bitrate) {
+        if (enable && !Ready) throw new InvalidOperationException("Set up USB playback first.");
+        var session = StartupSession;
+        var control = Path.Combine(OpenLdac.Data, "sessions", session);
+        Directory.CreateDirectory(control);
+        var stop = Path.Combine(control, "stop");
+        if (enable) File.Delete(stop);
+        else File.WriteAllText(stop, "");
+        string script;
+        using (var resource = typeof(OpenLdac).Assembly.GetManifestResourceStream("ConfigureStartup.ps1"))
+        using (var reader = new StreamReader(resource)) script = reader.ReadToEnd();
+        var variables = "$enable=" + (enable ? "$true" : "$false") + ";\n"
+            + "$sid=" + PowerShellString(WindowsIdentity.GetCurrent().User.Value) + ";\n"
+            + "$id=" + PowerShellString(session) + ";\n"
+            + "$runtime=" + PowerShellString(DirectoryPath) + ";\n"
+            + "$instance=" + PowerShellString(instance) + ";\n"
+            + "$address=" + PowerShellString(address) + ";\n"
+            + "$rate=" + bitrate.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";\n"
+            + "$expectedSession=" + PowerShellString(enable ? hashes["Session.ps1"] : "") + ";\n";
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(variables + script));
+        return Process.Start(new ProcessStartInfo {
+            FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            Arguments = "-NoLogo -NoProfile -NonInteractive -EncodedCommand " + encoded,
+            Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden
+        });
+    }
+
+    private static string PowerShellString(string value) { return "'" + (value ?? "").Replace("'", "''") + "'"; }
 
     private static string HashFile(string path) {
         using (var file = File.OpenRead(path))

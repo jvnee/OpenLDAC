@@ -76,7 +76,7 @@ internal sealed class Dashboard {
     private readonly ComboBox adapter, headphones, codecPicker;
     private readonly RadioButton compact, standard, high, depth16, depth24, depth32;
     private readonly CheckBox autoBitrate, autoConnect;
-    private readonly Button play, pair, install, restore, refresh, reconnect;
+    private readonly Button play, pair, install, restore, refresh, reconnect, backgroundPlayback;
     private readonly Expander driverOptions;
     private readonly DispatcherTimer timer;
     private readonly string preferences = Path.Combine(OpenLdac.Data, "headset.txt");
@@ -140,6 +140,7 @@ internal sealed class Dashboard {
         pair = View<Button>("Pair");
         install = View<Button>("Install");
         restore = View<Button>("Restore");
+        backgroundPlayback = View<Button>("BackgroundPlayback");
         refresh = View<Button>("Refresh");
         reconnect = View<Button>("Reconnect");
         driverOptions = View<Expander>("DriverOptions");
@@ -159,6 +160,7 @@ internal sealed class Dashboard {
         autoConnect.Click += delegate { SaveAutoConnect(); };
         install.Click += delegate { InstallRuntime(); };
         restore.Click += delegate { Begin("restore"); };
+        backgroundPlayback.Click += delegate { ChangeStartup(); };
         play.Click += delegate { if (WindowsManaged) LaunchSettings("ms-settings:sound"); else if (worker == null) Begin("play"); else Stop(); };
         pair.Click += delegate { if (WindowsManaged) LaunchSettings("ms-settings:bluetooth"); else Begin("pair"); };
         reconnect.Click += delegate {
@@ -573,8 +575,48 @@ internal sealed class Dashboard {
 
     private static string Quote(string value) { return "\"" + value + "\""; }
 
+    private void ChangeStartup() {
+        if (worker != null || scanning) return;
+        var radio = adapter.SelectedItem as Choice;
+        var peer = headphones.SelectedItem as Choice;
+        bool enable = !runtime.StartsAtLogon;
+        if (enable) {
+            if (!runtime.Ready || radio == null || peer == null) return;
+            if (!Devices.HasOpenLdacBond(runtime.StatePath, peer.Id)) {
+                Present("OpenLDAC pairing required", "Pair and play once before enabling playback at sign-in.");
+                return;
+            }
+            if (MessageBox.Show(window, "At sign-in OpenLDAC will take over this USB adapter and wait for these headphones. Windows Bluetooth on this adapter is restored when you turn off background playback. Continue?",
+                    "Start LDAC at sign-in", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+        }
+        try {
+            worker = runtime.ConfigureStartup(enable, radio == null ? null : radio.Id, peer == null ? null : peer.Id, Bitrate);
+            if (worker == null) throw new InvalidOperationException("Windows did not start playback setup.");
+            action = "startup";
+            Present(enable ? "Setting up background playback" : "Stopping background playback", "Waiting for Windows.");
+            UpdateButtons();
+        } catch (Exception error) {
+            Present("Could not change background playback", error.Message);
+        }
+    }
+
     private async void Tick() {
         if (worker == null) { WatchWindowsConnection(); return; }
+        if (action == "startup") {
+            if (!worker.HasExited) return;
+            int exit = worker.ExitCode;
+            worker.Dispose();
+            worker = null;
+            Present(exit == 0 ? (runtime.StartsAtLogon ? "Background playback enabled" : "Background playback disabled") : "Background playback setup needs attention",
+                exit == 0 ? (runtime.StartsAtLogon ? "LDAC will start at your next Windows sign-in."
+                : File.Exists(journal) ? "Use Restore Windows Bluetooth to finish returning the adapter." : "Windows Bluetooth is available again.")
+                : exit == 18 ? "The stop request is still pending. Try turning off background playback again after the adapter is restored."
+                : "Check that setup was approved using the same Windows account and that the selected headphones are paired with OpenLDAC.");
+            UpdateButtons();
+            if (closePending) window.Close();
+            return;
+        }
         if (action == "install") {
             if (!worker.HasExited) return;
             int setupExit = worker.ExitCode;
@@ -800,6 +842,9 @@ internal sealed class Dashboard {
         bool hasPeer = headphones.SelectedItem != null;
         bool prepared = RecoveryAdapter() != null;
         bool native = WindowsManaged;
+        bool startup = runtime.StartsAtLogon;
+        var radio = adapter.SelectedItem as Choice;
+        bool barrot = radio != null && radio.Id.StartsWith(@"USB\VID_33FA", StringComparison.OrdinalIgnoreCase);
         if (!busy) {
             if (prepared && !recoveryWasAvailable) driverOptions.IsExpanded = true;
             recoveryWasAvailable = prepared;
@@ -813,16 +858,19 @@ internal sealed class Dashboard {
         View<StackPanel>("RatePanel").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
         View<Grid>("StreamDetails").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
         View<StackPanel>("LdacSettings").Visibility = !native && HasLdacSettings ? Visibility.Visible : Visibility.Collapsed;
-        driverOptions.Visibility = native && !prepared ? Visibility.Collapsed : Visibility.Visible;
+        driverOptions.Visibility = native && !prepared && !startup ? Visibility.Collapsed : Visibility.Visible;
         install.IsEnabled = !busy && !scanning && !runtimeReady && !native;
-        restore.IsEnabled = !busy && !scanning && prepared;
-        pair.IsEnabled = !busy && !scanning && (native || (selected && hasPeer && !prepared));
+        restore.IsEnabled = !busy && !scanning && prepared && !startup;
+        pair.IsEnabled = !busy && !scanning && (native || (selected && hasPeer && !prepared && !startup));
+        backgroundPlayback.Content = startup ? "Turn off background playback" : "Start LDAC at Windows sign-in";
+        backgroundPlayback.Visibility = startup || barrot ? Visibility.Visible : Visibility.Collapsed;
+        backgroundPlayback.IsEnabled = !busy && !scanning && (startup || (runtimeReady && hasPeer && !prepared));
         pair.Content = native ? "Bluetooth _settings" : "_Pair and play";
         pair.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         reconnect.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         reconnect.IsEnabled = active && !stopping;
         play.Content = native ? "Windows _sound" : busy ? (stopping ? "Disconnecting…" : active ? "_Disconnect" : "_Stop") : "_Start playback";
-        play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && (native || (selected && hasPeer && !prepared)));
+        play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && (native || (selected && hasPeer && !prepared && !startup)));
         bool canSetBitrate = !busy || (!stopping && (action == "play" || action == "pair"));
         compact.IsEnabled = canSetBitrate;
         standard.IsEnabled = canSetBitrate && (!active || maxBitrate >= 660);
@@ -840,6 +888,7 @@ internal sealed class Dashboard {
         install.Visibility = prepared || runtimeReady ? Visibility.Collapsed : Visibility.Visible;
         restore.Visibility = prepared ? Visibility.Visible : Visibility.Collapsed;
         Text("DriverHint", busy ? "Stop playback to change the driver."
+            : runtime.StartsAtLogon ? "The USB adapter is reserved for OpenLDAC after sign-in."
             : prepared ? "Restore the adapter for Windows Bluetooth."
             : runtimeReady ? "WinUSB is used only while playback is active." : "Set up the protected playback files. This leaves the driver in place.");
     }

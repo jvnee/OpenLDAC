@@ -309,6 +309,8 @@
               <Button x:Name="Install" Content="Set _up playback" Padding="10,6"/>
               <Button x:Name="Restore" Content="Restore _Windows Bluetooth" Visibility="Collapsed" Padding="10,6"/>
             </StackPanel>
+            <Button x:Name="BackgroundPlayback" Content="Start LDAC at Windows sign-in" HorizontalAlignment="Left"
+                    Padding="10,6" Margin="0,6,0,0"/>
           </StackPanel>
         </Expander>
       </StackPanel>
