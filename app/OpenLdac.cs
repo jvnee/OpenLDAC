@@ -398,7 +398,7 @@ internal sealed class Dashboard {
         finally { watching = false; }
     }
 
-    private async Task Discover() {
+    private async Task Discover(bool announce = true) {
         if (worker != null || scanning) return;
         scanning = true;
         UpdateButtons();
@@ -428,6 +428,7 @@ internal sealed class Dashboard {
                 ?? adapters.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, rememberedAdapter)) ?? adapters.FirstOrDefault();
             headphones.SelectedItem = peers.FirstOrDefault(item => StringComparer.OrdinalIgnoreCase.Equals(item.Id, peer))
                 ?? peers.FirstOrDefault();
+            if (!announce) return;
             if (adapters.Count == 0 && recoveryAdapter != null) Present("Restore pending", "Reconnect the adapter to its original USB port and refresh devices.");
             else if (adapters.Count == 0) Present("Adapter unavailable", "Plug in a compatible USB Bluetooth adapter.");
             else if (recoveryAdapter != null) Present("Restore pending", "Restore the adapter to Windows Bluetooth in Driver options.");
@@ -608,9 +609,10 @@ internal sealed class Dashboard {
             int exit = worker.ExitCode;
             worker.Dispose();
             worker = null;
+            if (!closePending) await Discover(false);
             Present(exit == 0 ? (runtime.StartsAtLogon ? "Background playback enabled" : "Background playback disabled") : "Background playback setup needs attention",
                 exit == 0 ? (runtime.StartsAtLogon ? "LDAC will start at your next Windows sign-in."
-                : File.Exists(journal) ? "Use Restore Windows Bluetooth to finish returning the adapter." : "Windows Bluetooth is available again.")
+                : RecoveryAdapter() != null ? "Use Restore Windows Bluetooth to finish returning the adapter." : "Windows Bluetooth is available again.")
                 : exit == 18 ? "The stop request is still pending. Try turning off background playback again after the adapter is restored."
                 : "Check that setup was approved using the same Windows account and that the selected headphones are paired with OpenLDAC.");
             UpdateButtons();
@@ -643,11 +645,13 @@ internal sealed class Dashboard {
             nextDeviceCheck = DateTime.UtcNow.AddSeconds(8);
             nextBatteryCheck = DateTime.MinValue;
             bool restored = state.Length > 0 && state[0] == "stopped" && exit == 0;
-            if (restored && action == "restore" && !File.Exists(journal)) {
+            bool restoringDriver = action == "restore";
+            if (restored && restoringDriver && !File.Exists(journal)) {
                 try { File.Delete(legacyJournal); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             bool restart = restartPending && restored && !closePending;
             restartPending = false;
+            if (!closePending && (restoringDriver || restored)) await Discover(false);
             if (exit == 13) Present("Use your Windows account", "Approve the Windows admin prompt using the account that opened OpenLDAC.");
             else if (exit == 17) Present("Playback setup needs attention", "OpenLDAC could not verify its protected driver files or session storage.");
             else if (state.Length > 0 && state[0] == "error") Present("Session ended", UserError(state[1]));
@@ -657,7 +661,6 @@ internal sealed class Dashboard {
             UpdateButtons();
             if (closePending) window.Close();
             else if (restart) Begin("play");
-            else if (restored && action == "restore") await Discover();
             return;
         }
         if (state.Length > 0 && state[0] == "restoring") {
