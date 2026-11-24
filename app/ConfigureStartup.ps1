@@ -14,17 +14,22 @@ $control = Join-Path $local "sessions/$id"
 $stop = Join-Path $control 'stop'
 $shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
 $script = Join-Path $runtime 'Session.ps1'
+$launcher = Join-Path $runtime 'OpenLDACBackground.exe'
 
 try {
     if ($id -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid background session ID.' }
     $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task) {
         $existingActions = @($task.Actions)
-        $taskRuntime = [regex]::Escape($install) + '\\runtime-[a-f0-9]{32}\\Session\.ps1"'
-        if ($existingActions.Count -ne 1 -or $existingActions[0].Execute -ine $shell -or
-            $existingActions[0].Arguments -notmatch ('-File "' + $taskRuntime) -or
-            $existingActions[0].Arguments -notmatch "-Session $id(?:\s|$)" -or
-            $existingActions[0].Arguments -notmatch "-AtLogon -OwnerSid $sid$") {
+        $taskRuntime = [regex]::Escape($install) + '\\runtime-[a-f0-9]{32}\\'
+        $legacyAction = $existingActions.Count -eq 1 -and $existingActions[0].Execute -ieq $shell -and
+            $existingActions[0].Arguments -match ('-File "' + $taskRuntime + 'Session\.ps1"') -and
+            $existingActions[0].Arguments -match "-Session $id(?:\s|$)" -and
+            $existingActions[0].Arguments -match "-AtLogon -OwnerSid $sid$"
+        $hiddenAction = $existingActions.Count -eq 1 -and
+            $existingActions[0].Execute -match ('^' + $taskRuntime + 'OpenLDACBackground\.exe$') -and
+            $existingActions[0].Arguments -match ('^"USB\\VID_33FA&PID_001[02]\\[A-Za-z0-9&_.-]+" ' + $id + ' [a-f0-9]{12} (?:330|660|990) ' + $sid + '$')
+        if (-not ($legacyAction -or $hiddenAction)) {
             throw 'The existing task does not belong to this OpenLDAC installation.'
         }
     }
@@ -73,12 +78,13 @@ try {
         }
     }
     if ((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ne $expectedSession -or
+        (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash -ne $expectedLauncher -or
         -not (Get-ChildItem -LiteralPath (Join-Path $state 'bonds') -File -Filter "*-$address.key")) {
         throw 'OpenLDAC needs verified playback files and a saved OpenLDAC pairing.'
     }
     if (-not (Test-Path -LiteralPath $control -PathType Container)) { throw 'The user session folder is missing.' }
     if (Test-Path -LiteralPath $stop) { throw 'Clear the stop request before enabling background playback.' }
-    $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" -Action play -Instance "{1}" -Session {2} -Address {3} -Bitrate {4} -Codec ldac -AtLogon -OwnerSid {5}' -f $script,$instance,$id,$address,$rate,$sid
+    $arguments = '"{0}" {1} {2} {3} {4}' -f $instance,$id,$address,$rate,$sid
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
     $definition = $scheduler.NewTask(0)
@@ -96,7 +102,7 @@ try {
     $trigger.UserId = $sid
     $trigger.Delay = 'PT8S'
     $action = $definition.Actions.Create(0) # Run a program
-    $action.Path = $shell
+    $action.Path = $launcher
     $action.Arguments = $arguments
     $action.WorkingDirectory = $runtime
     [IO.File]::WriteAllText($marker, $id)

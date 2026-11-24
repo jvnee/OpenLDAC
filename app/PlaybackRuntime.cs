@@ -31,7 +31,7 @@ internal sealed class PlaybackRuntime {
 
     public PlaybackRuntime(string bundle) {
         source = bundle;
-        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll"}) {
+        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "OpenLDACBackground.exe", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll"}) {
             var path = Path.Combine(bundle, name);
             if (File.Exists(path)) hashes.Add(name, HashFile(path));
         }
@@ -88,6 +88,8 @@ internal sealed class PlaybackRuntime {
 
     public Process ConfigureStartup(bool enable, string instance, string address, int bitrate) {
         if (enable && !Ready) throw new InvalidOperationException("Set up USB playback first.");
+        if (enable && !hashes.ContainsKey("OpenLDACBackground.exe"))
+            throw new InvalidOperationException("Extract the full bundle before enabling background playback.");
         var session = StartupSession;
         var control = Path.Combine(OpenLdac.Data, "sessions", session);
         Directory.CreateDirectory(control);
@@ -104,7 +106,8 @@ internal sealed class PlaybackRuntime {
             + "$instance=" + PowerShellString(instance) + ";\n"
             + "$address=" + PowerShellString(address) + ";\n"
             + "$rate=" + bitrate.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";\n"
-            + "$expectedSession=" + PowerShellString(enable ? hashes["Session.ps1"] : "") + ";\n";
+            + "$expectedSession=" + PowerShellString(enable ? hashes["Session.ps1"] : "") + ";\n"
+            + "$expectedLauncher=" + PowerShellString(enable ? hashes["OpenLDACBackground.exe"] : "") + ";\n";
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(variables + script));
         return Process.Start(new ProcessStartInfo {
             FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
