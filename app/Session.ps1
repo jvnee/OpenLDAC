@@ -186,7 +186,14 @@ try {
             throw 'The OpenLDAC session closed before the adapter was prepared.'
         }
     }
-    $null = Get-PnpDevice -PresentOnly -InstanceId $Instance
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    while (-not (Get-PnpDevice -PresentOnly -InstanceId $Instance -ErrorAction SilentlyContinue)) {
+        if ($Action -ne 'restore' -and -not (Session-Open)) { return }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw 'Windows could not find the selected USB Bluetooth adapter. Check that it is plugged into the same port.'
+        }
+        Start-Sleep -Milliseconds 400
+    }
     Add-Type -Path (Join-Path $PSScriptRoot 'BarrotBinding.cs')
 
     $saved = $null
@@ -227,6 +234,13 @@ try {
             }
         }
         Write-State 'preparing' 'Preparing the selected Bluetooth adapter…'
+        if ($saved -and (Test-Driver $saved.Inf 'BTHUSB')) {
+            # A previous session can leave its journal when Windows has already rebound the stock driver.
+            $restore = $true
+            Restore-Adapter $saved
+            $restore = $false
+            $saved = $null
+        }
         if (-not $saved) {
             $originalInf = Property DriverInfPath
             $description = Property DriverDesc

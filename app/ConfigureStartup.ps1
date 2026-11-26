@@ -109,10 +109,16 @@ try {
     try {
         # Create only, with no extra access rule for the interactive user.
         $folder = $scheduler.GetFolder('\')
-        $folder.RegisterTaskDefinition($name, $definition, 0x12, $sid, $null, 3, 'O:BAG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)') | Out-Null
+        $registered = $folder.RegisterTaskDefinition($name, $definition, 0x12, $sid, $null, 3, 'O:BAG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)')
     } catch {
         [IO.File]::Delete($marker)
         throw
+    }
+    try {
+        $null = $registered.Run($null)
+    } catch {
+        # Keep the valid sign-in task when Windows cannot start it on demand.
+        exit 19
     }
     exit 0
 } catch {

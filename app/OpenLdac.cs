@@ -611,9 +611,10 @@ internal sealed class Dashboard {
             worker = null;
             if (!closePending) await Discover(false);
             Present(exit == 0 ? (runtime.StartsAtLogon ? "Background playback enabled" : "Background playback disabled") : "Background playback setup needs attention",
-                exit == 0 ? (runtime.StartsAtLogon ? "LDAC will start at your next Windows sign-in."
+                exit == 0 ? (runtime.StartsAtLogon ? "OpenLDAC is starting now and will also start at Windows sign-in."
                 : RecoveryAdapter() != null ? "Use Restore Windows Bluetooth to finish returning the adapter." : "Windows Bluetooth is available again.")
                 : exit == 18 ? "The stop request is still pending. Try turning off background playback again after the adapter is restored."
+                : exit == 19 ? "The task is saved for your next sign-in. Windows could not start it in this session."
                 : "Check that setup was approved using the same Windows account and that the selected headphones are paired with OpenLDAC.");
             UpdateButtons();
             if (closePending) window.Close();
