@@ -320,6 +320,8 @@ try {
             }
             $headsetUnavailable = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_HEADSET_UNAVAILABLE$' -Quiet
             $adapterUnavailable = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_ADAPTER_UNAVAILABLE$' -Quiet
+            $adapterUnavailable = $adapterUnavailable -or ($keepWaiting -and
+                $message -eq 'Create BR/EDR ACL link: timed out waiting for controller response')
             if (Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_(HEADSET_UNAVAILABLE$|STREAM )' -Quiet) { $usbRetries = 0 }
             $linkLost = $message -match 'Classic link disconnected \(reason 0x(?:08|13|14|15|16|22)\)|controller ACL transmit credit'
             $pairRejected = -not $keepWaiting -and $message -match '^Classic Bluetooth pairing: Controller\([56]\)$'
