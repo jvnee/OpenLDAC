@@ -10,6 +10,64 @@ enum Exchange {
     Close(Channel),
 }
 
+#[test]
+fn answers_the_headsets_discover_before_waiting_for_our_discover_reply() {
+    let (mut device, history) = headset(672);
+    // The XM5 opens signalling and asks Discover before replying to ours.
+    device.replies[0] = vec![0x10, 1];
+    let session = LdacSession::connect(device, Rate::Hz48000, Quality::Kbps990).unwrap();
+    let operations = history.borrow();
+    assert!(operations.iter().any(|operation| matches!(operation,
+        Exchange::Packet(Channel::Signalling, packet) if packet == &[0x12, 1, 4, 0])));
+    drop(operations);
+    session.close().unwrap();
+}
+
+#[test]
+fn separately_encoded_audio_is_validated_before_sending() {
+    let (device, history) = headset(672);
+    let mut session = LdacSession::connect(device, Rate::Hz48000, Quality::Kbps990).unwrap();
+    assert!(session.send_encoded(&[0; 330]).is_err());
+    let mut encoder = ldac_core::encode::Stereo::new(Rate::Hz48000, Quality::Kbps990);
+    let packet = encoder.encode(&[0.1; 128], &[0.1; 128]).unwrap();
+    session.send_encoded(&packet).unwrap();
+    session.close().unwrap();
+    let operations = history.borrow();
+    let media: Vec<_> = operations
+        .iter()
+        .filter_map(|item| match item {
+            Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(media.len(), 1);
+    assert_eq!(&media[0][13..], packet);
+}
+
+#[test]
+fn a_larger_media_mtu_batches_two_high_quality_frames_with_continuous_timestamps() {
+    let (device, history) = headset(895);
+    let mut session = LdacSession::connect(device, Rate::Hz48000, Quality::Kbps990).unwrap();
+    assert_eq!(session.frames_per_packet(Quality::Kbps990), 2);
+    let mut encoder = ldac_core::encode::Stereo::new(Rate::Hz48000, Quality::Kbps990);
+    let first = encoder.encode(&[0.1; 128], &[0.1; 128]).unwrap();
+    let second = encoder.encode(&[0.1; 128], &[0.1; 128]).unwrap();
+    session.send_encoded(&[first, second].concat()).unwrap();
+    session.send_pcm(&[[0.0; 2]; 128]).unwrap();
+    session.close().unwrap();
+    let operations = history.borrow();
+    let media: Vec<_> = operations
+        .iter()
+        .filter_map(|item| match item {
+            Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(media[0].len(), 673);
+    assert_eq!(media[0][12], 2);
+    assert_eq!(&media[1][2..8], &[0, 1, 0, 0, 1, 0]);
+}
+
 struct Headset {
     history: Rc<RefCell<Vec<Exchange>>>,
     replies: VecDeque<Vec<u8>>,
@@ -89,7 +147,11 @@ fn ldac_negotiates_over_signalling_and_only_sends_audio_on_media() {
 
     let operations = history.borrow();
     assert!(matches!(operations[0], Exchange::Open(Channel::Signalling)));
-    assert!(matches!(operations[6], Exchange::Open(Channel::Media)));
+    assert!(
+        operations
+            .iter()
+            .any(|operation| matches!(operation, Exchange::Open(Channel::Media)))
+    );
     assert!(matches!(
         operations.last(),
         Some(Exchange::Close(Channel::Signalling))
@@ -190,7 +252,7 @@ fn opens_without_playing_and_resumes_after_suspend() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(&signals[5..], &[7, 9, 7, 8]);
+    assert_eq!(&signals[6..], &[7, 9, 7, 8]);
 }
 
 #[test]
@@ -228,6 +290,7 @@ fn accepts_peer_start_and_suspend_only_for_the_configured_endpoint() {
     assert_eq!(
         responses,
         [
+            &[0x92, 1, 4, 0][..],
             &[0xa3, 7, 8, 0x12][..],
             &[0xb2, 7],
             &[0xc3, 7, 4, 0x31],

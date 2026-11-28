@@ -5,6 +5,49 @@ use bt_l2cap::{AVDTP_PSM, Channel, Frame, encode_frame};
 use ldac_core::encode::{Quality, Stereo48};
 use ldac_core::{Channels, Header, Rate};
 
+#[test]
+fn peer_discover_keeps_our_pending_transaction_and_validates_its_payload() {
+    let mut source = Source::new(2).unwrap();
+    assert_eq!(source.discover().unwrap(), [0, 1]);
+    assert_eq!(
+        source.answer_stream_command(&[0x10, 1]).unwrap(),
+        Some(vec![0x12, 1, 8, 0])
+    );
+    assert_eq!(source.discovered(&[2, 1, 4, 8]).unwrap(), [1]);
+    assert_eq!(
+        source.answer_stream_command(&[0x20, 1, 0]).unwrap(),
+        Some(vec![0x23, 1, 0x11])
+    );
+    assert_eq!(
+        source.answer_stream_command(&[0x24, 1]),
+        Err(Error::Fragmented)
+    );
+    assert_eq!(source.answer_stream_command(&[0x22, 1]).unwrap(), None);
+}
+
+#[test]
+fn peer_can_query_our_ldac_source_while_our_discover_is_pending() {
+    let mut source = Source::new(1).unwrap();
+    source.discover().unwrap();
+    for signal in [2, 12] {
+        assert_eq!(
+            source.answer_stream_command(&[0x30, signal, 4]).unwrap(),
+            Some(vec![
+                0x32, signal, 1, 0, 7, 10, 0, 0xff, 0x2d, 1, 0, 0, 0xaa, 0, 0x3c, 1,
+            ])
+        );
+    }
+    assert_eq!(
+        source.answer_stream_command(&[0x40, 2, 8]).unwrap(),
+        Some(vec![0x43, 2, 0x12])
+    );
+    assert_eq!(
+        source.answer_stream_command(&[0x40, 2, 4, 0]).unwrap(),
+        Some(vec![0x43, 2, 0x11])
+    );
+    assert_eq!(source.discovered(&[2, 1, 4, 8]).unwrap(), [1]);
+}
+
 fn receive(link: &mut AclLink, wire: &[u8]) -> Vec<u8> {
     let mut complete = None;
     for packet in fragment(0x000b, wire, 8).unwrap() {

@@ -15,7 +15,7 @@ use ldac_core::{
 pub mod windows;
 
 const MIN_L2CAP_MTU: u16 = 48;
-const MAX_L2CAP_MTU: u16 = 672;
+const MAX_L2CAP_MTU: u16 = 895;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Channel {
@@ -123,7 +123,15 @@ impl<T: L2capLink> LdacSession<T> {
     fn exchange(&mut self, request: &[u8], reply: &mut [u8]) -> io::Result<usize> {
         self.link.send(Channel::Signalling, request)?;
         for _ in 0..8 {
-            let length = self.link.receive(Channel::Signalling, reply)?;
+            let length = self
+                .link
+                .receive(Channel::Signalling, reply)
+                .map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("AVDTP signal {:#04x} response: {error}", request[1]),
+                    )
+                })?;
             if length < 2 || length > reply.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -160,6 +168,12 @@ impl<T: L2capLink> LdacSession<T> {
 
     pub fn is_streaming(&self) -> bool {
         self.source.stage() == Stage::Streaming
+    }
+
+    pub fn frames_per_packet(&self, quality: Quality) -> usize {
+        (usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN)
+            / quality.frame_bytes())
+        .clamp(1, 2)
     }
 
     pub fn poll_control(&mut self) -> io::Result<()> {
@@ -207,9 +221,20 @@ impl<T: L2capLink> LdacSession<T> {
             .encoder
             .encode(&left[..hop], &right[..hop])
             .map_err(protocol_error)?;
+        self.send_encoded(&encoded)
+    }
+
+    /// Send validated encoder output produced on the capture thread.
+    pub fn send_encoded(&mut self, encoded: &[u8]) -> io::Result<()> {
+        if !self.is_streaming() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the LDAC stream is suspended",
+            ));
+        }
         let packet = self
             .rtp
-            .ldac_transport_packet(&encoded, self.rate, Channels::Stereo, self.media_mtu)
+            .ldac_transport_packet(encoded, self.rate, Channels::Stereo, self.media_mtu)
             .map_err(protocol_error)?;
         self.link.send(Channel::Media, &packet)
     }

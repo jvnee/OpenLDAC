@@ -1,7 +1,14 @@
 #[cfg(windows)]
+#[path = "support/audio_thread.rs"]
+mod audio_thread;
+
+#[cfg(windows)]
+#[path = "support/capture_worker.rs"]
+mod capture_worker;
+
+#[cfg(windows)]
 mod lab {
     use std::{
-        collections::VecDeque,
         ffi::c_void,
         io,
         ptr::{null, null_mut},
@@ -13,8 +20,8 @@ mod lab {
         time::{Duration, Instant},
     };
 
-    use audio_io::loopback::Loopback;
-    use ldac_core::{Rate, encode::Quality};
+    use super::capture_worker::CaptureWorker;
+    use ldac_core::encode::Quality;
     use native_profile::{
         LdacSession,
         windows::{ProfileChanges, WindowsLink},
@@ -152,48 +159,81 @@ mod lab {
     }
 
     fn stream(link: WindowsLink) -> io::Result<()> {
-        // A configured endpoint has its own Windows volume and format. If it is
-        // missing, retry the same endpoint without capturing other Windows audio.
-        let mut capture = match RENDER_ENDPOINT.get() {
-            Some(id) => Loopback::start_from_endpoint(id, SAMPLE_RATES),
-            None => Loopback::start_for_rates(SAMPLE_RATES),
-        }
-        .map_err(io::Error::other)?;
-        let rate = Rate::from_hertz(capture.sample_rate())
-            .ok_or_else(|| io::Error::other("unsupported LDAC sample rate"))?;
-        let hop = usize::from(rate.samples_per_channel());
+        let _audio_thread = super::audio_thread::AudioThread::enter()?;
+        let (capture, rate) = CaptureWorker::start(RENDER_ENDPOINT.get().cloned(), SAMPLE_RATES)?;
+        let hop = f64::from(rate.samples_per_channel());
         let sample_rate = f64::from(rate.hertz());
-        let limit = rate.hertz() as usize / 8;
         let mut session = LdacSession::prepare(link, rate, Quality::Kbps990)?;
         log(
             EVENTLOG_INFORMATION_TYPE,
             &format!(
-                "Ready for LDAC at {} Hz from the {}.",
-                rate.hertz(),
-                if RENDER_ENDPOINT.get().is_some() {
-                    "configured Windows render endpoint"
-                } else {
-                    "default Windows output"
-                }
+                "Ready for buffered native LDAC at {} Hz from the configured Windows render endpoint.",
+                rate.hertz()
             ),
         );
-        let mut queue = VecDeque::new();
         let mut origin = Instant::now();
         let mut samples = 0.0;
-        let mut frames = [[0.0; 2]; 256];
         let mut last_sound = origin;
         let mut next_control = origin;
         let mut peer_paused = false;
+        let mut measured_from = Instant::now();
+        let mut sent_packets = 0_u64;
+        let mut sent_codec_bytes = 0_u64;
+        let mut underruns = 0_u64;
+        let mut clock_resets = 0_u64;
+        let mut peak_lateness = Duration::ZERO;
+        let mut peak_send = Duration::ZERO;
+        let mut reserve = std::collections::VecDeque::new();
+        let mut primed = false;
         while !STOP.load(Ordering::Acquire) {
-            capture.drain(&mut queue).map_err(io::Error::other)?;
-            let excess = queue.len().saturating_sub(limit);
-            queue.drain(..excess);
-            for frame in &mut frames[..hop] {
-                *frame = queue.pop_front().unwrap_or([0.0; 2]);
+            if !primed {
+                if let Some(packet) = capture.receive()? {
+                    reserve.push_back(packet);
+                }
+                if reserve.len() < 12 {
+                    continue;
+                }
+                primed = true;
+                origin = Instant::now();
+                samples = 0.0;
+            }
+            let mut packet = match reserve.pop_front() {
+                Some(packet) => packet,
+                None => match capture.receive()? {
+                    Some(packet) => packet,
+                    None => {
+                        if session.is_streaming() && last_sound.elapsed() >= Duration::from_secs(3)
+                        {
+                            session.suspend()?;
+                            peer_paused = false;
+                        }
+                        underruns += 1;
+                        primed = false;
+                        continue;
+                    }
+                },
+            };
+            let mut encoded_hops = 1;
+            if session.frames_per_packet(Quality::Kbps990) >= 2 {
+                let next = match reserve.pop_front() {
+                    Some(next) => Some(next),
+                    None => capture.receive()?,
+                };
+                if let Some(next) = next {
+                    packet.bytes.extend_from_slice(&next.bytes);
+                    packet.audible |= next.audible;
+                    packet.discontinuity |= next.discontinuity;
+                    encoded_hops += 1;
+                }
+            }
+            if packet.discontinuity {
+                clock_resets += 1;
+                origin = Instant::now();
+                samples = 0.0;
             }
             let now = Instant::now();
             if now >= next_control {
-                next_control = now + Duration::from_millis(50);
+                next_control = now + Duration::from_millis(250);
                 let was_streaming = session.is_streaming();
                 session.poll_control()?;
                 if was_streaming != session.is_streaming() {
@@ -205,11 +245,7 @@ mod lab {
                     }
                 }
             }
-            let audible = frames[..hop]
-                .iter()
-                .flatten()
-                .any(|value| value.abs() > 0.00001);
-            if audible {
+            if packet.audible {
                 last_sound = now;
                 if !session.is_streaming() && !peer_paused {
                     session.start()?;
@@ -223,22 +259,45 @@ mod lab {
                 peer_paused = false;
             }
             if !session.is_streaming() {
-                thread::sleep(Duration::from_millis(2));
                 continue;
             }
             let now = Instant::now();
             let deadline = origin + Duration::from_secs_f64(samples / sample_rate);
             let late = now.saturating_duration_since(deadline);
+            peak_lateness = peak_lateness.max(late);
             if late >= Duration::from_millis(32) {
                 origin += late;
             }
             thread::sleep(deadline.saturating_duration_since(now));
-            session.send_pcm(&frames[..hop])?;
-            samples += hop as f64;
+            let send_started = Instant::now();
+            session.send_encoded(&packet.bytes)?;
+            peak_send = peak_send.max(send_started.elapsed());
+            sent_packets += 1;
+            sent_codec_bytes += packet.bytes.len() as u64;
+            samples += hop * f64::from(encoded_hops);
+            let elapsed = measured_from.elapsed();
+            if elapsed >= Duration::from_secs(10) {
+                let kbps = sent_codec_bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1000.0;
+                log(
+                    EVENTLOG_INFORMATION_TYPE,
+                    &format!(
+                        "Native LDAC: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send.",
+                        elapsed.as_secs_f64(),
+                        peak_lateness.as_secs_f64() * 1000.0,
+                        peak_send.as_secs_f64() * 1000.0
+                    ),
+                );
+                measured_from = Instant::now();
+                sent_packets = 0;
+                sent_codec_bytes = 0;
+                underruns = 0;
+                clock_resets = 0;
+                peak_lateness = Duration::ZERO;
+                peak_send = Duration::ZERO;
+            }
         }
         session.close()
     }
-
     fn log(kind: u16, text: &str) {
         let text: Vec<u16> = text.encode_utf16().take(1024).chain([0]).collect();
         let strings = [text.as_ptr()];

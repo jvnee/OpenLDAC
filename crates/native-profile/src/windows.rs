@@ -135,6 +135,12 @@ impl WindowsLink {
             .share_mode(0)
             .open(path)
             .map(Self)
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Open native Bluetooth profile: {error}"),
+                )
+            })
     }
 
     fn request(&self, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
@@ -153,7 +159,11 @@ impl WindowsLink {
             )
         };
         if ok == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if code != POLL || !matches!(error.raw_os_error(), Some(121 | 1460)) {
+                eprintln!("Native Bluetooth request {code:#x} failed: {error}");
+            }
+            return Err(error);
         }
         if written as usize > output.len() {
             return Err(io::Error::new(
@@ -194,6 +204,7 @@ impl L2capLink for WindowsLink {
         let mut input = [0; 8 + MAX_L2CAP_MTU as usize];
         input[..8].copy_from_slice(&header(channel));
         input[8..8 + packet.len()].copy_from_slice(packet);
+        trace_control("send", channel, packet);
         self.request(SEND, &input[..8 + packet.len()], &mut [])?;
         Ok(())
     }
@@ -205,7 +216,9 @@ impl L2capLink for WindowsLink {
                 "receive buffer exceeds the bridge limit",
             ));
         }
-        self.request(RECEIVE, &header(channel), packet)
+        let length = self.request(RECEIVE, &header(channel), packet)?;
+        trace_control("receive", channel, &packet[..length]);
+        Ok(length)
     }
 
     fn poll_signalling(&mut self, packet: &mut [u8]) -> io::Result<Option<usize>> {
@@ -219,6 +232,42 @@ impl L2capLink for WindowsLink {
     fn close(&mut self, channel: Channel) -> io::Result<()> {
         self.request(CLOSE, &header(channel), &mut [])?;
         Ok(())
+    }
+}
+
+fn trace_control(direction: &str, channel: Channel, packet: &[u8]) {
+    if channel == Channel::Signalling && std::env::var_os("OPENLDAC_TRACE_CONTROL").is_some() {
+        eprintln!("AVDTP {direction}: {:02x?}", packet);
+        if std::env::var("OPENLDAC_TRACE_CONTROL").as_deref() == Ok("eventlog") {
+            use windows_sys::Win32::System::EventLog::{
+                DeregisterEventSource, EVENTLOG_INFORMATION_TYPE, RegisterEventSourceW,
+                ReportEventW,
+            };
+            let message: Vec<u16> = format!("AVDTP {direction}: {packet:02x?}")
+                .encode_utf16()
+                .take(4096)
+                .chain([0])
+                .collect();
+            let strings = [message.as_ptr()];
+            // Event Log copies the bounded control message before the buffers expire.
+            unsafe {
+                let source = RegisterEventSourceW(null(), windows_sys::w!("OpenLDACNativeLab"));
+                if !source.is_null() {
+                    ReportEventW(
+                        source,
+                        EVENTLOG_INFORMATION_TYPE,
+                        0,
+                        2,
+                        null_mut(),
+                        1,
+                        0,
+                        strings.as_ptr(),
+                        null(),
+                    );
+                    DeregisterEventSource(source);
+                }
+            }
+        }
     }
 }
 

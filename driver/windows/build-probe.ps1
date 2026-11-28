@@ -6,6 +6,7 @@ param(
     [string] $Cargo,
     [string] $Linker,
     [switch] $TraceRender,
+    [switch] $TraceBluetooth,
     [string] $OutputDirectory
 )
 
@@ -35,6 +36,7 @@ $flags = @('-target', 'x86_64-windows-msvc', '-nostdlib', '-nostdinc', '-ffreest
     '-D_AMD64_=1', '-DAMD64=1', '-DNTDDI_VERSION=0x0A000000', '-D_WIN32_WINNT=0x0A00',
     '-DWINVER=0x0A00', '-Wall', '-Wextra', '-Werror')
 foreach ($header in $headers) { $flags += @('-isystem', $header) }
+if ($TraceBluetooth) { $flags += '-DOPENLDAC_TRACE_BLUETOOTH=1' }
 
 $objects = foreach ($source in 'avdtp_transport', 'profile_probe', 'kernel_memory') {
     $object = Join-Path $OutputDirectory "$source.obj"

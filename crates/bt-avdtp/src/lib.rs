@@ -206,6 +206,53 @@ impl Source {
 
     /// Answer a single-packet Start or Suspend addressed to our configured SEP.
     pub fn answer_stream_command(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        if let [header, signal @ (GET_CAPABILITIES | 12), payload @ ..] = packet {
+            if header & 3 != 0 {
+                return Ok(None);
+            }
+            if header & 0x0c != 0 {
+                return Err(Error::Fragmented);
+            }
+            let label = header & 0xf0;
+            let [endpoint] = payload else {
+                return Ok(Some(vec![label | 3, *signal, 0x11]));
+            };
+            if *endpoint != self.local << 2 {
+                return Ok(Some(vec![label | 3, *signal, 0x12]));
+            }
+            return Ok(Some(vec![
+                label | 2,
+                *signal,
+                MEDIA_TRANSPORT,
+                0,
+                MEDIA_CODEC,
+                10,
+                0,
+                0xff,
+                0x2d,
+                1,
+                0,
+                0,
+                0xaa,
+                0,
+                0x3c,
+                1,
+            ]));
+        }
+        if let [header, DISCOVER, payload @ ..] = packet {
+            if header & 3 != 0 {
+                return Ok(None);
+            }
+            if header & 0x0c != 0 {
+                return Err(Error::Fragmented);
+            }
+            let label = header & 0xf0;
+            if !payload.is_empty() {
+                return Ok(Some(vec![label | 3, DISCOVER, 0x11]));
+            }
+            let in_use = if self.stage == Stage::Idle { 0 } else { 2 };
+            return Ok(Some(vec![label | 2, DISCOVER, self.local << 2 | in_use, 0]));
+        }
         let [header, signal @ (START | SUSPEND), endpoints @ ..] = packet else {
             return Ok(None);
         };

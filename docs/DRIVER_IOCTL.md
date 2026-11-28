@@ -38,6 +38,10 @@ Each request starts with an eight-byte little-endian header containing the ABI v
 | `0x22e010` Close | None | None |
 | `0x22e014` Poll signalling | None | One signalling payload, up to 672 bytes, or a timeout |
 
-The driver checks the request size and ABI, validates channel indices and MTUs, and clears the receive buffer before forwarding a request. Receive uses a two-second Bluetooth timeout. Poll uses a five-millisecond Bluetooth timeout and requires channel zero. Requests are serialized in a passive-level queue. Closing signalling or cleaning up the file closes media first. Leaving the powered state invalidates both channels. User mode must reopen and renegotiate after a lost link. This revision handles outbound L2CAP setup and replies to peer AVDTP Start and Suspend on the open channel. Inbound L2CAP connection setup and simultaneous open are still pending.
+The driver checks the request size and ABI, validates channel indices and MTUs, and clears the receive buffer before forwarding a request. Receive uses a two-second Bluetooth timeout. Poll uses a five-millisecond Bluetooth timeout and requires channel zero. Requests are serialized in a passive-level queue. Closing signalling or cleaning up the file closes media first. Leaving the powered state invalidates both channels. User mode must reopen and renegotiate after a lost link.
+
+While powered, the diagnostic registers PSM `0x0019` and advertises its A2DP Source service. Incoming signalling requests are copied into a bounded queue and handled on a passive-level work item. Only the paired peer represented by the profile child can supply a reusable incoming signalling channel. The first Open request claims that channel if it is still connected. Unexpected or additional connections are rejected. The client answers peer Discover, Start and Suspend messages without confusing their transaction labels with its own pending exchange. Simultaneous-open arbitration, incoming media and native end-to-end playback remain unverified.
+
+`build-probe.ps1 -TraceBluetooth` enables driver diagnostics. The native client can log signalling packets with the `OPENLDAC_TRACE_CONTROL` environment variable. Media packets and pairing keys are not included by this client trace.
 
 The VM procedure and current hardware evidence are in [STATUS.md](STATUS.md).

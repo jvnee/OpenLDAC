@@ -3,6 +3,8 @@
 #[cfg(windows)]
 pub mod loopback;
 
+pub mod playback_buffer;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmFormat {
     Signed16,

@@ -12,6 +12,13 @@ static const GUID probeInterface = {
 #define IOCTL_OPENLDAC_POLL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
 enum { ProfileAbi = 1, SignallingChannel = 0, MediaChannel = 1, ChannelCount = 2 };
+enum { PendingConnectionLimit = 4 };
+
+typedef struct IncomingConnection {
+    BTH_ADDR Peer;
+    L2CAP_CHANNEL_HANDLE Handle;
+    USHORT Psm;
+} IncomingConnection;
 
 typedef struct ChannelRequest {
     ULONG Version;
@@ -27,6 +34,14 @@ typedef struct ChannelReply {
 typedef struct ProfileContext {
     WDFWAITLOCK Lock;
     OpenLdacChannel Channels[ChannelCount];
+    HANDLE_SDP SdpRecord;
+    OpenLdacListener Listener;
+    WDFWORKITEM IncomingWork;
+    WDFWORKITEM DisconnectWork;
+    KSPIN_LOCK PendingLock;
+    IncomingConnection Pending[PendingConnectionLimit];
+    ULONG PendingHead;
+    ULONG PendingCount;
     BOOLEAN Powered;
 } ProfileContext;
 
@@ -52,6 +67,9 @@ EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL OpenLdacProbe;
 EVT_WDF_FILE_CLEANUP OpenLdacCleanup;
 EVT_WDF_DEVICE_D0_ENTRY OpenLdacD0Entry;
 EVT_WDF_DEVICE_D0_EXIT OpenLdacD0Exit;
+EVT_WDF_WORKITEM OpenLdacIncomingWork;
+EVT_WDF_WORKITEM OpenLdacDisconnectedWork;
+static void IncomingIndication(PVOID context, INDICATION_CODE indication, PINDICATION_PARAMETERS parameters);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registryPath) {
     WDF_DRIVER_CONFIG config;
@@ -89,6 +107,18 @@ NTSTATUS OpenLdacAddDevice(WDFDRIVER driver, PWDFDEVICE_INIT init) {
     attributes.ParentObject = device;
     status = WdfWaitLockCreate(&attributes, &context->Lock);
     if (!NT_SUCCESS(status)) return status;
+    KeInitializeSpinLock(&context->PendingLock);
+    WDF_WORKITEM_CONFIG work;
+    WDF_WORKITEM_CONFIG_INIT(&work, OpenLdacIncomingWork);
+    work.AutomaticSerialization = FALSE;
+    status = WdfWorkItemCreate(&work, &attributes, &context->IncomingWork);
+    if (!NT_SUCCESS(status)) return status;
+    WDF_WORKITEM_CONFIG_INIT(&work, OpenLdacDisconnectedWork);
+    work.AutomaticSerialization = FALSE;
+    status = WdfWorkItemCreate(&work, &attributes, &context->DisconnectWork);
+    if (!NT_SUCCESS(status)) return status;
+    for (ULONG index = 0; index < ChannelCount; ++index)
+        context->Channels[index].DisconnectWork = context->DisconnectWork;
 
     WDF_IO_QUEUE_CONFIG queue;
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
@@ -104,6 +134,64 @@ static NTSTATUS CloseChannels(ProfileContext *context) {
     return NT_SUCCESS(media) ? signal : media;
 }
 
+void OpenLdacDisconnectedWork(WDFWORKITEM work) {
+    WDFDEVICE device = (WDFDEVICE)WdfWorkItemGetParentObject(work);
+    ProfileContext *context = ProfileGetContext(device);
+    WdfWaitLockAcquire(context->Lock, NULL);
+    if (InterlockedCompareExchange(&context->Channels[SignallingChannel].Disconnected, 0, 0) ||
+        InterlockedCompareExchange(&context->Channels[MediaChannel].Disconnected, 0, 0)) {
+        CloseChannels(context);
+    }
+    WdfWaitLockRelease(context->Lock);
+}
+
+static void IncomingIndication(PVOID opaque, INDICATION_CODE indication, PINDICATION_PARAMETERS parameters) {
+    if (indication != IndicationRemoteConnect) return;
+    ProfileContext *context = opaque;
+    KIRQL previous;
+    KeAcquireSpinLock(&context->PendingLock, &previous);
+    BOOLEAN queued = context->PendingCount < PendingConnectionLimit;
+    if (queued) {
+        ULONG index = (context->PendingHead + context->PendingCount) % PendingConnectionLimit;
+        context->Pending[index] = (IncomingConnection){
+            parameters->BtAddress, parameters->ConnectionHandle, parameters->Parameters.Connect.Request.PSM
+        };
+        ++context->PendingCount;
+    }
+    KeReleaseSpinLock(&context->PendingLock, previous);
+    if (queued) WdfWorkItemEnqueue(context->IncomingWork);
+}
+
+void OpenLdacIncomingWork(WDFWORKITEM work) {
+    WDFDEVICE device = (WDFDEVICE)WdfWorkItemGetParentObject(work);
+    ProfileContext *context = ProfileGetContext(device);
+    for (;;) {
+        KIRQL previous;
+        KeAcquireSpinLock(&context->PendingLock, &previous);
+        if (context->PendingCount == 0) {
+            KeReleaseSpinLock(&context->PendingLock, previous);
+            return;
+        }
+        IncomingConnection incoming = context->Pending[context->PendingHead];
+        context->PendingHead = (context->PendingHead + 1) % PendingConnectionLimit;
+        --context->PendingCount;
+        KeReleaseSpinLock(&context->PendingLock, previous);
+
+        WdfWaitLockAcquire(context->Lock, NULL);
+        if (context->Powered && context->Listener.Handle != NULL) {
+            OpenLdacChannel *signal = &context->Channels[SignallingChannel];
+            if (InterlockedCompareExchange(&signal->Disconnected, 0, 0)) CloseChannels(context);
+            if (incoming.Peer == context->Listener.Peer && incoming.Psm == context->Listener.Psm &&
+                signal->Handle == NULL) {
+                OpenLdacAcceptChannel(device, signal, incoming.Handle);
+            } else {
+                OpenLdacRejectChannel(device, &context->Listener, incoming.Peer, incoming.Handle);
+            }
+        }
+        WdfWaitLockRelease(context->Lock);
+    }
+}
+
 void OpenLdacCleanup(WDFFILEOBJECT file) {
     ProfileContext *context = ProfileGetContext(WdfFileObjectGetDevice(file));
     WdfWaitLockAcquire(context->Lock, NULL);
@@ -115,9 +203,12 @@ NTSTATUS OpenLdacD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous) {
     UNREFERENCED_PARAMETER(previous);
     ProfileContext *context = ProfileGetContext(device);
     WdfWaitLockAcquire(context->Lock, NULL);
-    context->Powered = TRUE;
+    NTSTATUS status = OpenLdacStartListener(device, &context->Listener, IncomingIndication, context);
+    if (NT_SUCCESS(status)) status = OpenLdacPublishSource(device, &context->SdpRecord);
+    if (!NT_SUCCESS(status)) OpenLdacStopListener(device, &context->Listener);
+    context->Powered = NT_SUCCESS(status);
     WdfWaitLockRelease(context->Lock);
-    return STATUS_SUCCESS;
+    return status;
 }
 
 NTSTATUS OpenLdacD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
@@ -126,11 +217,15 @@ NTSTATUS OpenLdacD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
     WdfWaitLockAcquire(context->Lock, NULL);
     context->Powered = FALSE;
     CloseChannels(context);
+    OpenLdacWithdrawSource(device, &context->SdpRecord);
+    OpenLdacStopListener(device, &context->Listener);
     WdfWaitLockRelease(context->Lock);
+    WdfWorkItemFlush(context->IncomingWork);
+    WdfWorkItemFlush(context->DisconnectWork);
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS Discover(WDFDEVICE device, WDFREQUEST request, ULONG_PTR *written) {
+static NTSTATUS Discover(WDFDEVICE device, ProfileContext *context, WDFREQUEST request, ULONG_PTR *written) {
     const size_t replyCapacity = sizeof(DiscoveryReply) + L2CAP_DEFAULT_MTU;
 
     DiscoveryReply *reply = NULL;
@@ -139,27 +234,27 @@ static NTSTATUS Discover(WDFDEVICE device, WDFREQUEST request, ULONG_PTR *writte
         return status;
     }
 
-    OpenLdacChannel channel = {0};
+    OpenLdacChannel *channel = &context->Channels[SignallingChannel];
     RtlZeroMemory(reply, sizeof(*reply));
     UCHAR *response = (UCHAR *)(reply + 1);
     ULONG received = 0;
-    status = OpenLdacOpenChannel(device, &channel);
+    status = OpenLdacOpenChannel(device, channel);
     if (NT_SUCCESS(status)) {
         reply->Version = ProfileAbi;
-        reply->PeerAddress = channel.Address;
-        reply->SendMtu = channel.SendMtu;
-        reply->ReceiveMtu = channel.ReceiveMtu;
-        status = OpenLdacGetLocalAddress(&channel, &reply->LocalAddress);
+        reply->PeerAddress = channel->Address;
+        reply->SendMtu = channel->SendMtu;
+        reply->ReceiveMtu = channel->ReceiveMtu;
+        status = OpenLdacGetLocalAddress(channel, &reply->LocalAddress);
         // Transaction 1, single command, AVDTP Discover.
         UCHAR discover[] = {0x10, 0x01};
-        if (NT_SUCCESS(status)) status = OpenLdacWritePacket(&channel, discover, sizeof(discover));
+        if (NT_SUCCESS(status)) status = OpenLdacWritePacket(channel, discover, sizeof(discover));
         if (NT_SUCCESS(status)) {
-            status = OpenLdacReadPacket(&channel, response, L2CAP_DEFAULT_MTU, 2000, &received);
+            status = OpenLdacReadPacket(channel, response, L2CAP_DEFAULT_MTU, 2000, &received);
             if (NT_SUCCESS(status) &&
                 (received < 2 || (received % 2) != 0 || response[0] != 0x12 || response[1] != 0x01))
                 status = STATUS_DEVICE_PROTOCOL_ERROR;
         }
-        NTSTATUS closed = OpenLdacCloseChannel(&channel);
+        NTSTATUS closed = OpenLdacCloseChannel(channel);
         if (NT_SUCCESS(status)) status = closed;
     }
     reply->ResponseLength = received;
@@ -175,12 +270,12 @@ static NTSTATUS Bridge(WDFDEVICE device, ProfileContext *context, WDFREQUEST req
         break;
     case IOCTL_OPENLDAC_SEND:
         if (outLength != 0 || inLength <= sizeof(ChannelRequest) ||
-            inLength > sizeof(ChannelRequest) + L2CAP_DEFAULT_MTU)
+            inLength > sizeof(ChannelRequest) + OpenLdacMediaMtu)
             return STATUS_INVALID_BUFFER_SIZE;
         break;
     case IOCTL_OPENLDAC_RECEIVE:
     case IOCTL_OPENLDAC_POLL:
-        if (outLength < L2CAP_MIN_MTU || outLength > L2CAP_DEFAULT_MTU)
+        if (outLength < L2CAP_MIN_MTU || outLength > OpenLdacMediaMtu)
             return STATUS_INVALID_BUFFER_SIZE;
         break;
     case IOCTL_OPENLDAC_CLOSE:
@@ -207,7 +302,14 @@ static NTSTATUS Bridge(WDFDEVICE device, ProfileContext *context, WDFREQUEST req
         ChannelReply *reply = NULL;
         status = WdfRequestRetrieveOutputBuffer(request, sizeof(*reply), (void **)&reply, NULL);
         if (!NT_SUCCESS(status)) return status;
-        status = OpenLdacOpenChannel(device, channel);
+        if (channel->Handle != NULL && channel->Inbound &&
+            !InterlockedCompareExchange(&channel->Disconnected, 0, 0)) {
+            channel->Inbound = FALSE;
+            status = STATUS_SUCCESS;
+        } else {
+            status = index == MediaChannel ? OpenLdacOpenMediaChannel(device, channel)
+                                           : OpenLdacOpenChannel(device, channel);
+        }
         if (!NT_SUCCESS(status)) return status;
         *reply = (ChannelReply){ProfileAbi, channel->SendMtu, channel->ReceiveMtu};
         *written = sizeof(*reply);
@@ -239,6 +341,10 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
     WDFDEVICE device = WdfIoQueueGetDevice(queue);
     ProfileContext *context = ProfileGetContext(device);
     ULONG_PTR written = 0;
+    if (code == IOCTL_OPENLDAC_OPEN) {
+        WdfWorkItemFlush(context->DisconnectWork);
+        WdfWorkItemFlush(context->IncomingWork);
+    }
     WdfWaitLockAcquire(context->Lock, NULL);
     NTSTATUS status;
     if (!context->Powered) status = STATUS_DEVICE_NOT_READY;
@@ -248,7 +354,7 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
         else if (context->Channels[SignallingChannel].Handle != NULL)
             status = STATUS_INVALID_DEVICE_STATE;
         else
-            status = Discover(device, request, &written);
+            status = Discover(device, context, request, &written);
     } else {
         status = Bridge(device, context, request, outLength, inLength, code, &written);
     }
