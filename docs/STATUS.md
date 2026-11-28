@@ -2,7 +2,7 @@
 
 ## Windows-native profile feasibility
 
-November 28 native diagnostic test, explicitly approved on the mini PC, reproduced the Windows Audio timeout. With `-TraceRender`, the driver reported successful stream creation, buffer allocation and mapping, then no return from the immediate `IPortWaveRTStream::UnmapAllocatedPages` call during buffer allocation. The correction retains the mapping until `FreeBufferWithNotification`, following the WaveRT sample's buffer lifecycle. The corrected package still needs a live test after reboot. The stalled diagnostic render service was set to disabled for that reboot.
+November 28 native diagnostic test, explicitly approved on the mini PC, reproduced the Windows Audio timeout. With `-TraceRender`, the driver reported successful stream creation, buffer allocation and mapping. Retaining the mapping until stream cleanup did not resolve the timeout. Disassembly then showed that the memory-fill implementation built from `__stosb` had become a jump to `memset` itself. The driver looped while zeroing its playback buffer before reaching the unmap call. The corrected helper uses volatile byte stores to prevent that transformation. Its generated code is checked for the recursive call before retesting. The loaded diagnostic render service is disabled for the next boot. The corrected native playback path still requires live verification.
 
 The latest USB fallback test waited for the WH-1000XM5 at 990 kbps. The listener confirmed that music started on power-on and resumed after a headset power cycle within the same approved session. The controller accepted 990.0 kbps of codec payload over a ten-second window. Stopping the session restored the Barrot Windows driver. See the [bitrate report](BITRATE_REPORT.md).
 

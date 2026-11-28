@@ -1,8 +1,13 @@
 #include <ntddk.h>
 
 // The WDK static memset has MSVC-linker-specific function override metadata.
-// Use the x64 intrinsic so LLD does not pull that object into a kernel image.
+// Volatile stores prevent the compiler from replacing this implementation
+// with another call to memset.
 void * __cdecl memset(void *destination, int value, size_t count) {
-    __stosb((unsigned char *)destination, (unsigned char)value, count);
+    volatile unsigned char *bytes = (volatile unsigned char *)destination;
+    while (count != 0) {
+        *bytes++ = (unsigned char)value;
+        --count;
+    }
     return destination;
 }
