@@ -2,6 +2,8 @@
 
 ## Windows-native profile feasibility
 
+November 28 native diagnostic test, explicitly approved on the mini PC, reproduced the Windows Audio timeout. With `-TraceRender`, the driver reported successful stream creation, buffer allocation and mapping, then no return from the immediate `IPortWaveRTStream::UnmapAllocatedPages` call during buffer allocation. The correction retains the mapping until `FreeBufferWithNotification`, following the WaveRT sample's buffer lifecycle. The corrected package still needs a live test after reboot. The stalled diagnostic render service was set to disabled for that reboot.
+
 The latest USB fallback test waited for the WH-1000XM5 at 990 kbps. The listener confirmed that music started on power-on and resumed after a headset power cycle within the same approved session. The controller accepted 990.0 kbps of codec payload over a ten-second window. Stopping the session restored the Barrot Windows driver. See the [bitrate report](BITRATE_REPORT.md).
 
 On November 24, the USB background task started after a real Windows restart and sign-in, swapped the UGREEN adapter to WinUSB, and waited with the app closed. On normal XM5 power-on the listener heard Windows music. Diagnostics reported 48 kHz stereo LDAC, sending 990.3 kbps of codec payload over ten seconds. The first live run used a PowerShell task action with a visible console. A windowless launcher has since been added for new setups.

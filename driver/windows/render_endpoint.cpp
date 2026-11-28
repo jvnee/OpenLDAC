@@ -13,6 +13,26 @@ constexpr ULONG MaxBufferBytes = 1024 * 1024;
 constexpr ULONGLONG TicksPerSecond = 10'000'000;
 constexpr ULONGLONG MinimumNotificationPeriod = TicksPerSecond / 1000;
 
+#ifdef OPENLDAC_TRACE_RENDER
+PDRIVER_OBJECT TraceDriver;
+volatile LONG TraceSeen[64] = {};
+void TraceCall(ULONG step) {
+    if (step >= RTL_NUMBER_OF(TraceSeen) ||
+        InterlockedCompareExchange(&TraceSeen[step], 1, 0) != 0) return;
+    auto *entry = static_cast<PIO_ERROR_LOG_PACKET>(
+        IoAllocateErrorLogEntry(TraceDriver, sizeof(IO_ERROR_LOG_PACKET)));
+    if (entry == nullptr) return;
+    entry->ErrorCode = IO_ERR_DRIVER_ERROR;
+    entry->UniqueErrorValue = step;
+    entry->FinalStatus = STATUS_SUCCESS;
+    entry->DumpDataSize = sizeof(ULONG);
+    entry->DumpData[0] = step;
+    IoWriteErrorLogEntry(entry);
+}
+#else
+void TraceCall(ULONG) {}
+#endif
+
 void LogStartStatus(PVOID object, ULONG step, NTSTATUS status) {
     auto *entry = static_cast<PIO_ERROR_LOG_PACKET>(
         IoAllocateErrorLogEntry(object, sizeof(IO_ERROR_LOG_PACKET) + sizeof(NTSTATUS)));
@@ -153,7 +173,9 @@ public:
     }
 
     bool Initialize() {
+        TraceCall(10);
         timer_ = ExAllocateTimer(Tick, this, EX_TIMER_HIGH_RESOLUTION);
+        TraceCall(11);
         return timer_ != nullptr;
     }
 
@@ -170,6 +192,7 @@ public:
     }
 
     NTSTATUS STDMETHODCALLTYPE SetState(KSSTATE state) override {
+        TraceCall(12 + static_cast<ULONG>(state));
         if (state < KSSTATE_STOP || state > KSSTATE_RUN) return STATUS_INVALID_PARAMETER;
         KIRQL irql;
         KeAcquireSpinLock(&lock_, &irql);
@@ -186,16 +209,19 @@ public:
             }
         }
         KeReleaseSpinLock(&lock_, irql);
+        TraceCall(16 + static_cast<ULONG>(state));
         return STATUS_SUCCESS;
     }
 
     NTSTATUS STDMETHODCALLTYPE GetPosition(PKSAUDIO_POSITION position) override {
+        TraceCall(20);
         KIRQL irql;
         KeAcquireSpinLock(&lock_, &irql);
         position->PlayOffset = Position(Now());
         // With no hardware FIFO the next writable position is the play position.
         position->WriteOffset = position->PlayOffset;
         KeReleaseSpinLock(&lock_, irql);
+        TraceCall(21);
         return STATUS_SUCCESS;
     }
 
@@ -206,6 +232,7 @@ public:
 
     NTSTATUS STDMETHODCALLTYPE AllocateBufferWithNotification(ULONG notifications, ULONG requested,
         PMDL *mdl, ULONG *actual, ULONG *offset, MEMORY_CACHING_TYPE *cache) override {
+        TraceCall(22);
         if (requested > MaxBufferBytes || notifications > 256) return STATUS_INVALID_PARAMETER;
         const ULONG alignment = block_ * (notifications == 0 ? 1 : notifications);
         const ULONG bytes = requested - requested % alignment;
@@ -215,29 +242,32 @@ public:
         if (notifications != 0 && period < MinimumNotificationPeriod)
             return STATUS_INVALID_PARAMETER;
         PHYSICAL_ADDRESS highest;
-        highest.QuadPart = MAXLONGLONG;
+        highest.QuadPart = MAXULONG;
         PMDL memory = port_->AllocatePagesForMdl(highest, bytes);
+        TraceCall(23);
         if (memory == nullptr) return STATUS_INSUFFICIENT_RESOURCES;
         if (MmGetMdlByteCount(memory) < bytes || MmGetMdlByteOffset(memory) != 0) {
             port_->FreePagesFromMdl(memory);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         PVOID mapped = port_->MapAllocatedPages(memory, MmCached);
+        TraceCall(24);
         if (mapped == nullptr) {
             port_->FreePagesFromMdl(memory);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         RtlZeroMemory(mapped, MmGetMdlByteCount(memory));
-        port_->UnmapAllocatedPages(mapped, memory);
         KIRQL irql;
         KeAcquireSpinLock(&lock_, &irql);
         const bool available = bytes_ == 0 && state_ != KSSTATE_RUN;
         if (available) {
             bytes_ = bytes;
             period_ = static_cast<LONGLONG>(period);
+            mapping_ = mapped;
         }
         KeReleaseSpinLock(&lock_, irql);
         if (!available) {
+            port_->UnmapAllocatedPages(mapped, memory);
             port_->FreePagesFromMdl(memory);
             return STATUS_DEVICE_BUSY;
         }
@@ -245,6 +275,7 @@ public:
         *actual = bytes;
         *offset = 0;
         *cache = MmCached;
+        TraceCall(26);
         return STATUS_SUCCESS;
     }
 
@@ -253,17 +284,23 @@ public:
     }
 
     void STDMETHODCALLTYPE FreeBufferWithNotification(PMDL mdl, ULONG) override {
+        TraceCall(27);
         if (mdl == nullptr) return;
         SetState(KSSTATE_STOP);
         KIRQL irql;
         KeAcquireSpinLock(&lock_, &irql);
         bytes_ = 0;
         period_ = 0;
+        PVOID mapping = mapping_;
+        mapping_ = nullptr;
         KeReleaseSpinLock(&lock_, irql);
+        if (mapping != nullptr) port_->UnmapAllocatedPages(mapping, mdl);
         port_->FreePagesFromMdl(mdl);
+        TraceCall(28);
     }
 
     NTSTATUS STDMETHODCALLTYPE RegisterNotificationEvent(PKEVENT event) override {
+        TraceCall(29);
         ObReferenceObject(event);
         KIRQL irql;
         KeAcquireSpinLock(&lock_, &irql);
@@ -275,6 +312,7 @@ public:
     }
 
     NTSTATUS STDMETHODCALLTYPE UnregisterNotificationEvent(PKEVENT event) override {
+        TraceCall(30);
         KIRQL irql;
         KeAcquireSpinLock(&lock_, &irql);
         const bool registered = event_ == event;
@@ -296,7 +334,9 @@ public:
 
 private:
     void Dispose() override {
+        TraceCall(31);
         if (timer_ != nullptr) ExDeleteTimer(timer_, TRUE, TRUE, nullptr);
+        TraceCall(32);
         if (event_ != nullptr) ObDereferenceObject(event_);
         this->~RenderStream();
         ExFreePoolWithTag(this, PoolTag);
@@ -330,6 +370,7 @@ private:
     PKEVENT event_ = nullptr;
     KSSTATE state_ = KSSTATE_STOP;
     ULONG bytes_ = 0;
+    PVOID mapping_ = nullptr;
     LONGLONG period_ = 0;
     ULONGLONG started_ = 0;
     ULONGLONG position_ = 0;
@@ -342,19 +383,28 @@ public:
         return Query(iid, IID_IMiniportWaveRT, out);
     }
     NTSTATUS STDMETHODCALLTYPE Init(PUNKNOWN, PRESOURCELIST, PPORTWAVERT) override {
+        TraceCall(3);
         return STATUS_SUCCESS;
     }
     NTSTATUS STDMETHODCALLTYPE GetDescription(PPCFILTER_DESCRIPTOR *description) override {
+        TraceCall(4);
         *description = &WaveFilter;
         return STATUS_SUCCESS;
     }
     NTSTATUS STDMETHODCALLTYPE GetDeviceDescription(PDEVICE_DESCRIPTION description) override {
+        TraceCall(5);
         *description = {};
         description->Version = DEVICE_DESCRIPTION_VERSION;
+        description->Master = TRUE;
+        description->ScatterGather = TRUE;
+        description->Dma32BitAddresses = TRUE;
+        description->InterfaceType = PCIBus;
+        description->MaximumLength = MaxBufferBytes;
         return STATUS_SUCCESS;
     }
     NTSTATUS STDMETHODCALLTYPE DataRangeIntersection(ULONG pin, PKSDATARANGE requested,
         PKSDATARANGE offered, ULONG bytes, void *out, PULONG written) override {
+        TraceCall(6);
         if (pin != RenderPin || requested->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
             offered->FormatSize < sizeof(KSDATARANGE_AUDIO)) return STATUS_NOT_IMPLEMENTED;
         const auto *client = reinterpret_cast<const KSDATARANGE_AUDIO *>(requested);
@@ -382,6 +432,7 @@ public:
     }
     NTSTATUS STDMETHODCALLTYPE NewStream(PMINIPORTWAVERTSTREAM *out, PPORTWAVERTSTREAM port,
         ULONG pin, BOOLEAN capture, PKSDATAFORMAT format) override {
+        TraceCall(7);
         *out = nullptr;
         ULONG block, byteRate;
         if (pin != RenderPin || capture || !ValidFormat(format, block, byteRate)) return STATUS_NO_MATCH;
@@ -393,6 +444,7 @@ public:
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         *out = stream;
+        TraceCall(8);
         return STATUS_SUCCESS;
     }
 private:
@@ -409,9 +461,11 @@ public:
         return Query(iid, IID_IMiniportTopology, out);
     }
     NTSTATUS STDMETHODCALLTYPE Init(PUNKNOWN, PRESOURCELIST, PPORTTOPOLOGY) override {
+        TraceCall(33);
         return STATUS_SUCCESS;
     }
     NTSTATUS STDMETHODCALLTYPE GetDescription(PPCFILTER_DESCRIPTOR *description) override {
+        TraceCall(34);
         *description = &TopologyFilter;
         return STATUS_SUCCESS;
     }
@@ -465,7 +519,12 @@ NTSTATUS AddDevice(PDRIVER_OBJECT driver, PDEVICE_OBJECT pdo) {
 
 extern "C" DRIVER_INITIALIZE DriverEntry;
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path) {
+#ifdef OPENLDAC_TRACE_RENDER
+    TraceDriver = driver;
+#endif
+    TraceCall(0);
     NTSTATUS status = PcInitializeAdapterDriver(driver, path, AddDevice);
+    TraceCall(1);
     if (!NT_SUCCESS(status)) LogStartStatus(driver, 1, status);
     return status;
 }

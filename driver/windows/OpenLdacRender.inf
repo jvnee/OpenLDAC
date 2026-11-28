@@ -4,7 +4,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=11/23/2026,0.0.1.0
+DriverVer=11/23/2026,0.0.2.0
 CatalogFile=OpenLdacRender.cat
 PnpLockdown=1
 
@@ -30,7 +30,14 @@ AddInterface=%KSCATEGORY_TOPOLOGY%,OpenLdacTopology,TopologyInterface
 AddReg=InterfaceRegistration
 
 [TopologyInterface]
-AddReg=InterfaceRegistration
+AddReg=InterfaceRegistration,HeadphoneEndpoint
+
+[HeadphoneEndpoint]
+; Serialized VT_BLOB containing stereo 48 kHz, 16-bit WAVEFORMATEXTENSIBLE PCM.
+HKR,"EP\0",%EndpointAssociation%,,%HeadphonePin%
+HKR,"EP\0",%EndpointFormat%,0x00000001,41,00,00,00,28,00,00,00,\
+    FE,FF,02,00,80,BB,00,00,00,EE,02,00,04,00,10,00,16,00,10,00,03,00,00,00,\
+    01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
 
 [InterfaceRegistration]
 HKR,,CLSID,,%KSProxy%
@@ -66,3 +73,6 @@ KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_REALTIME="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
 KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+HeadphonePin="{DFF21CE2-F70F-11D0-B917-00A0C9223196}"
+EndpointAssociation="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+EndpointFormat="{E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04},3"

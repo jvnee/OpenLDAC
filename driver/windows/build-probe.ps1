@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string] $Zig,
     [string] $Cargo,
     [string] $Linker,
+    [switch] $TraceRender,
     [string] $OutputDirectory
 )
 
@@ -51,6 +52,7 @@ if ($LASTEXITCODE) { throw 'Could not link the profile probe.' }
 $renderObject = Join-Path $OutputDirectory 'render_endpoint.obj'
 $renderDriver = Join-Path $OutputDirectory 'OpenLdacRender.sys'
 $renderFlags = $flags.Where({ $_ -notlike '-DNTDDI_VERSION=*' })
+if ($TraceRender) { $renderFlags += '-DOPENLDAC_TRACE_RENDER=1' }
 & $Zig cc @renderFlags -DNTDDI_VERSION=0x0A00000B -Wno-unused-command-line-argument -std=c++20 -fno-exceptions -fno-rtti -c "$PSScriptRoot/render_endpoint.cpp" -o $renderObject
 if ($LASTEXITCODE) { throw 'Could not compile the WaveRT endpoint.' }
 & $Linker @linkerOptions /entry:DriverEntry /subsystem:native,10.0 /filealign:4096 /driver:wdm /nodefaultlib /dynamicbase /nxcompat /debug:full "/pdb:$OutputDirectory/OpenLdacRender.pdb" "/out:$renderDriver" $renderObject "$OutputDirectory/kernel_memory.obj" "$libs/portcls.lib" "$libs/ksguid.lib" "$libs/ntoskrnl.lib" "$libs/bufferoverflowfastfailk.lib"
