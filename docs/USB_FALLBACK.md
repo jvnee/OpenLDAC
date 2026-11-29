@@ -38,6 +38,27 @@ OpenLDAC starts in Windows Bluetooth mode unless you saved a different adapter w
 
 The OpenLDAC driver path supports Barrot `33FA:0010` and `33FA:0012`, with experimental support for CSR `0A12:0001` and Intel laptop controllers `8087:0026`, `8087:0029`, `8087:0032`, and `8087:0033`. The Intel path requires operational firmware to survive the handoff. Choose **Windows Bluetooth (built-in or USB)** to keep a laptop or other radio on its Windows driver. Windows handles playback and picks the codec in that mode. More radio families, selectable sample rates, direct LE Audio and Auracast remain open.
 
+## SBC controls
+
+Choose **SBC** or **SBC XQ** and open **Format options** for block size
+(4/8/12/16), subbands (4/8), and Loudness/SNR allocation. These are negotiated with the receiver;
+reconnect after changing them. Unsupported formats are rejected instead of
+being silently substituted.
+
+The bitpool slider updates the active encoder during playback. Its range is
+limited by the negotiated receiver range, the encoder, and the media packet size.
+**Override device maximum** allows media frames above the advertised maximum;
+enable it and reconnect before selecting higher values. Signalling retains the
+receiver's accepted range so enabling the option does not itself require the
+receiver to accept a higher advertised limit. The speaker may still reject or
+drop higher-bitpool audio. Valid SBC frame and output-buffer limits remain enforced.
+With eight subbands, the implementation supports up to 250 for stereo/joint
+stereo, or 128 for dual channel. Four subbands lower those limits. The negotiated
+packet size can reduce them further. These are bitpool numbers, not kbps.
+
+SBC XQ starts at bitpool 38 in dual channel. Custom values change the actual
+bitrate. The app reports the active channel mode and a three-second send average.
+
 ## Opus builds
 
 Build with `app/build.ps1 -IncludeOpus` and Zig available. The build downloads

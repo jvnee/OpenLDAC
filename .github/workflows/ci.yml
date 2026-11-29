@@ -23,6 +23,8 @@ jobs:
         shell: powershell
       - run: ./tools/check-desktop-companion.ps1
         shell: powershell
+      - run: ./tools/check-bitpool-interaction.ps1
+        shell: powershell
       - name: Check release binary privacy
         shell: powershell
         run: |

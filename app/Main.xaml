@@ -331,6 +331,40 @@
             </ComboBox.GroupStyle>
           </ComboBox>
         </DockPanel>
+        <StackPanel x:Name="SbcSettings" Visibility="Collapsed" Margin="0,0,0,12">
+          <DockPanel Margin="0,4,0,6"><TextBlock x:Name="SbcBitpoolValue" Text="51" DockPanel.Dock="Right" FontSize="20" FontWeight="SemiBold" Width="40" TextAlignment="Right" Typography.NumeralAlignment="Tabular"/><TextBlock Text="Bitpool" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
+          <Slider x:Name="SbcBitpool" Minimum="2" Maximum="53" Value="51" SmallChange="1" LargeChange="5" IsMoveToPointEnabled="True" Height="38" Cursor="Hand" AutomationProperties.Name="SBC bitpool">
+            <Slider.Template><ControlTemplate TargetType="Slider"><Grid Background="Transparent">
+              <Border x:Name="KeyboardRing" BorderBrush="#777777" BorderThickness="1" CornerRadius="8" Opacity="0" IsHitTestVisible="False"/>
+              <Track x:Name="PART_Track" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" Value="{TemplateBinding Value}">
+                <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static Slider.DecreaseLarge}" Height="5"><RepeatButton.Template><ControlTemplate><Border Background="#DADADA" CornerRadius="3" Margin="0,0,-16,0"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static Slider.IncreaseLarge}" Height="5"><RepeatButton.Template><ControlTemplate><Border Background="#3C3C3C" CornerRadius="3" Margin="-16,0,0,0"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+                <Track.Thumb><Thumb x:Name="BitpoolThumb" Width="32" Height="32" RenderTransformOrigin="0.5,0.5">
+                  <Thumb.RenderTransform><ScaleTransform/></Thumb.RenderTransform>
+                  <Thumb.Template><ControlTemplate><Grid Background="Transparent"><Border Width="17" Height="17" Background="#F0F0F0" BorderBrush="#BDBDBD" BorderThickness="1" CornerRadius="9"><Border.Effect><DropShadowEffect BlurRadius="7" ShadowDepth="1" Opacity="0.28" Color="#000000"/></Border.Effect></Border></Grid></ControlTemplate></Thumb.Template>
+                </Thumb></Track.Thumb>
+              </Track>
+            </Grid><ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="KeyboardRing" Property="Opacity" Value="1"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Slider.Template>
+          </Slider>
+          <DockPanel Margin="14,-2,14,3"><TextBlock Text="{Binding Minimum, ElementName=SbcBitpool, StringFormat={}{0:F0}}" FontSize="11" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Maximum, ElementName=SbcBitpool, StringFormat={}{0:F0}}" FontSize="11" Foreground="{StaticResource Muted}" HorizontalAlignment="Right"/></DockPanel>
+          <CheckBox x:Name="SbcOverride" Content="Override device maximum" Style="{StaticResource QuietSwitch}" Margin="0,8,0,0"/>
+          <TextBlock x:Name="SbcLimit" Text="The receiver's maximum is checked on connection." Style="{StaticResource Label}" Margin="0,8,0,0"/>
+          <TextBlock Text="Bitpool updates during playback. Reconnect after changing the other options." Style="{StaticResource Label}" Margin="0,7,0,0"/>
+          <TextBlock x:Name="SbcWarning" Text="Above the advertised maximum, the receiver may reject the format or interrupt playback." Style="{StaticResource Label}" Visibility="Collapsed" Margin="0,7,0,0"/>
+                  <Expander Header="Format options" Foreground="{StaticResource Muted}" Margin="0,14,0,0"><StackPanel Margin="0,12,0,0">
+          <Grid Margin="0,0,0,12">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <StackPanel><TextBlock Text="Block size" FontWeight="SemiBold" Margin="0,0,0,7"/>
+              <ComboBox x:Name="SbcBlocks" SelectedIndex="3" AutomationProperties.Name="SBC block size"><ComboBoxItem Content="4"/><ComboBoxItem Content="8"/><ComboBoxItem Content="12"/><ComboBoxItem Content="16"/></ComboBox>
+            </StackPanel>
+            <StackPanel Grid.Column="2"><TextBlock Text="Subbands" FontWeight="SemiBold" Margin="0,0,0,7"/>
+              <ComboBox x:Name="SbcSubbands" SelectedIndex="1" AutomationProperties.Name="SBC subbands"><ComboBoxItem Content="4"/><ComboBoxItem Content="8"/></ComboBox>
+            </StackPanel>
+          </Grid>
+          <TextBlock Text="Allocation method" FontWeight="SemiBold" Margin="0,0,0,7"/>
+          <ComboBox x:Name="SbcAllocation" SelectedIndex="0" AutomationProperties.Name="SBC allocation method"><ComboBoxItem Content="Loudness"/><ComboBoxItem Content="SNR"/></ComboBox>
+          </StackPanel></Expander>
+        </StackPanel>
         <StackPanel x:Name="LdacSettings">
         <DockPanel Margin="0,0,0,7">
           <CheckBox x:Name="AutoBitrate" DockPanel.Dock="Right" Content="_Auto bitrate" Style="{StaticResource QuietSwitch}"

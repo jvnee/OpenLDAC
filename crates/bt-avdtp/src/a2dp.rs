@@ -57,10 +57,10 @@ impl FixedCodec {
     }
 
     pub fn samples_per_frame(self) -> usize {
-        if matches!(self, Self::Opus(_)) {
-            960
-        } else {
-            128
+        match self {
+            Self::Opus(_) => 960,
+            Self::Sbc(config) => config.samples_per_frame(),
+            _ => 128,
         }
     }
 
@@ -122,80 +122,9 @@ impl FixedCodec {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SbcConfig {
-    mode: u8,
-    bitpool: u8,
-    xq: bool,
-}
-
-impl SbcConfig {
-    pub fn select(capabilities: &[Capability<'_>], xq: bool) -> Result<Self, Error> {
-        if !capabilities
-            .iter()
-            .any(|cap| cap.category == MEDIA_TRANSPORT && cap.bytes.is_empty())
-        {
-            return Err(Error::UnsupportedCodec);
-        }
-        for cap in capabilities
-            .iter()
-            .filter(|cap| cap.category == MEDIA_CODEC)
-        {
-            let [0, 0, modes, shape, minimum, maximum] = cap.bytes else {
-                continue;
-            };
-            // We encode stereo PCM at 48 kHz with 16 blocks, 8 subbands, and loudness allocation.
-            if modes & 0x10 == 0 || shape & 0x15 != 0x15 || maximum < minimum {
-                continue;
-            }
-            if xq && modes & 0x04 != 0 && (2..=38).contains(minimum) && *maximum >= 38 {
-                return Ok(Self {
-                    mode: 0x04,
-                    bitpool: 38,
-                    xq,
-                });
-            }
-            if !xq {
-                if let Some(mode) = [0x01, 0x02, 0x04]
-                    .into_iter()
-                    .find(|mode| modes & mode != 0)
-                {
-                    let bitpool = (*maximum).min(if mode == 0x04 { 25 } else { 51 });
-                    if bitpool >= (*minimum).max(2) {
-                        return Ok(Self { mode, bitpool, xq });
-                    }
-                }
-            }
-        }
-        Err(Error::UnsupportedCodec)
-    }
-
-    pub fn capability(self) -> [u8; 6] {
-        [0, 0, 0x10 | self.mode, 0x15, self.bitpool, self.bitpool]
-    }
-
-    pub fn encoder_mode(self) -> u8 {
-        match self.mode {
-            0x04 => 1,
-            0x02 => 2,
-            _ => 3,
-        }
-    }
-
-    pub fn bitpool(self) -> u8 {
-        self.bitpool
-    }
-
-    pub fn frame_bytes(self) -> usize {
-        let mode = self.encoder_mode();
-        let audio_bits = 16 * usize::from(self.bitpool) * if mode == 1 { 2 } else { 1 };
-        12 + (audio_bits + if mode == 3 { 8 } else { 0 }).div_ceil(8)
-    }
-
-    pub fn name(self) -> &'static str {
-        if self.xq { "SBC-XQ" } else { "SBC" }
-    }
-}
+#[path = "sbc.rs"]
+mod sbc;
+pub use sbc::{Allocation, SbcConfig, SbcOptions};
 
 /// Selects one advertised rate and stereo mode, returning the Media Codec capability bytes.
 pub fn ldac_stereo(capabilities: &[Capability<'_>], rate: u32) -> Result<[u8; 10], Error> {
@@ -328,7 +257,18 @@ impl RtpStream {
         mtu: u16,
     ) -> Result<Vec<u8>, MediaError> {
         if let FixedCodec::Sbc(config) = codec {
-            return self.sbc_transport_packet(frames, config.frame_bytes(), mtu);
+            if frames.len() % config.frame_bytes() != 0
+                || samples as usize
+                    != frames.len() / config.frame_bytes() * config.samples_per_frame()
+            {
+                return Err(MediaError::Frames);
+            }
+            return self.sbc_packet_with_samples(
+                frames,
+                config.frame_bytes(),
+                config.samples_per_frame() as u16,
+                mtu,
+            );
         }
         if matches!(codec, FixedCodec::Opus(_)) {
             if frames.len() != 640 || samples != 960 {
@@ -408,8 +348,18 @@ impl RtpStream {
 
     pub fn sbc_transport_packet(
         &mut self,
+        data: &[u8],
+        frame_bytes: usize,
+        mtu: u16,
+    ) -> Result<Vec<u8>, MediaError> {
+        self.sbc_packet_with_samples(data, frame_bytes, 128, mtu)
+    }
+
+    fn sbc_packet_with_samples(
+        &mut self,
         mut data: &[u8],
         frame_bytes: usize,
+        samples: u16,
         mtu: u16,
     ) -> Result<Vec<u8>, MediaError> {
         if frame_bytes == 0
@@ -428,7 +378,7 @@ impl RtpStream {
             frames.push(frame);
             data = rest;
         }
-        self.ldac_packet(&frames, 128, mtu)
+        self.ldac_packet(&frames, samples, mtu)
     }
 
     /// Packs complete frames with a shared sample count per channel. The MTU excludes the L2CAP header.

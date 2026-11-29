@@ -17,6 +17,17 @@ Microsoft production signature.
 
 ## Changes
 
+- Updated the USB app in this release with SBC block size, subbands,
+  Loudness/SNR allocation, a live bitpool slider and a device-maximum override.
+  Reconnect after changing format options or enabling the override. Receiver,
+  encoder and packet-size limits are shown separately. The native installer is
+  unchanged by this USB update.
+- Refined the bitpool slider with continuous motion, a larger grab area,
+  interruptible hover/drag feedback and throttled settings writes. Stereo/joint
+  stereo with eight subbands can reach bitpool 250 when the connection allows it;
+  dual channel is limited to 128. Values above the receiver's advertised maximum
+  remain experimental.
+
 - Added the native tray menu, diagnostics viewer and daily GitHub update checks.
 - Added Android and PipeWire Opus negotiation, packetization and a libopus encoder
   to the separate USB build. Both formats use 48 kHz stereo, 20 ms and 256 kbps CBR.

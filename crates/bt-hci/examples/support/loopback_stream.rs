@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use audio_io::{PcmDepth, loopback::Loopback};
-use bt_avdtp::a2dp::FixedCodec;
+use bt_avdtp::a2dp::{FixedCodec, SbcOptions};
 use ldac_core::{
     Rate,
     encode::{Quality, Stereo48},
@@ -26,6 +26,7 @@ pub(super) fn sample_offset(samples: u64) -> Duration {
 }
 
 pub(super) struct Batch {
+    pub codec: Option<FixedCodec>,
     pub bytes: Vec<u8>,
     pub samples: u64,
     pub quality: Quality,
@@ -63,7 +64,7 @@ impl EncodedQueue {
 }
 
 pub(super) fn produce(
-    (mut quality, fixed): (Quality, Option<FixedCodec>),
+    (mut quality, mut fixed): (Quality, Option<FixedCodec>),
     payload_limit: usize,
     bitrate_file: Option<&std::path::Path>,
     radio_limit: &AtomicU32,
@@ -98,6 +99,20 @@ pub(super) fn produce(
             origin += delay;
         }
         std::thread::sleep((origin + offset).saturating_duration_since(now));
+        if now >= next_setting {
+            if let Some(FixedCodec::Sbc(config)) = fixed {
+                next_setting = now + Duration::from_millis(100);
+                if let Some(options) = bitrate_file.and_then(read_sbc_options) {
+                    let next = config.with_bitpool(options.bitpool);
+                    if next.frame_bytes() <= payload_limit {
+                        fixed = Some(FixedCodec::Sbc(next));
+                        if let Some(encoder) = &mut fixed_encoder {
+                            encoder.set_sbc_config(next);
+                        }
+                    }
+                }
+            }
+        }
         if fixed.is_none() && now >= next_setting {
             next_setting = now + Duration::from_millis(250);
             if let Some(value) = bitrate_file.and_then(read_settings) {
@@ -176,6 +191,7 @@ pub(super) fn produce(
         max_encode = max_encode.max(measure.elapsed());
         let batch_samples = (frames_per_packet * hop) as u64;
         match sender.try_send(Batch {
+            codec: fixed,
             bytes: encoded,
             samples: batch_samples,
             quality,
@@ -194,6 +210,10 @@ pub(super) fn produce(
         max_encode.as_secs_f64() * 1000.0
     );
     Ok(())
+}
+
+pub(super) fn read_sbc_options(path: &std::path::Path) -> Option<SbcOptions> {
+    SbcOptions::from_control(&read_settings(path)?)
 }
 
 fn read_settings(path: &std::path::Path) -> Option<String> {

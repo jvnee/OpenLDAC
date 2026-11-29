@@ -59,6 +59,14 @@ pub enum Playback<'a> {
 }
 
 impl Playback<'_> {
+    fn sbc_options(self) -> Option<bt_avdtp::a2dp::SbcOptions> {
+        match self {
+            Self::Loopback { bitrate_file, .. } => {
+                bitrate_file.and_then(live_audio::read_sbc_options)
+            }
+            _ => None,
+        }
+    }
     fn codec(self) -> CodecChoice {
         match self {
             Self::Clip(_) => CodecChoice::Ldac,
@@ -123,7 +131,7 @@ impl Session<'_> {
                     }
                     .capability(),
                 ),
-                CodecChoice::Sbc | CodecChoice::SbcXq => Some(vec![0, 0, 0x17, 0x15, 2, 53]),
+                CodecChoice::Sbc | CodecChoice::SbcXq => Some(vec![0, 0, 0x17, 0xff, 2, 250]),
                 CodecChoice::Auto | CodecChoice::Ldac => None,
             };
             if let Some(capability) = capability {
@@ -178,7 +186,13 @@ impl Session<'_> {
                     )
                     .ok(),
                     CodecChoice::Sbc | CodecChoice::SbcXq => {
-                        SbcConfig::select(&caps, matches!(playback.codec(), CodecChoice::SbcXq))
+                        let xq = matches!(playback.codec(), CodecChoice::SbcXq);
+                        playback
+                            .sbc_options()
+                            .map_or_else(
+                                || SbcConfig::select(&caps, xq),
+                                |options| SbcConfig::select_with(&caps, xq, options),
+                            )
                             .ok()
                             .map(FixedCodec::Sbc)
                     }
@@ -378,12 +392,35 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         mtu: u16,
-        (quality, bitrate_file, sbc): (Quality, Option<&std::path::Path>, Option<FixedCodec>),
+        (quality, bitrate_file, mut sbc): (Quality, Option<&std::path::Path>, Option<FixedCodec>),
         stop: (Option<Duration>, Option<&std::path::Path>, bool),
     ) -> Result<(), String> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
+        if let Some(FixedCodec::Sbc(config)) = sbc {
+            sbc = Some(FixedCodec::Sbc(
+                config
+                    .fit_payload(payload_limit)
+                    .map_err(description("Limit SBC to the media MTU"))?,
+            ));
+        }
         if sbc.is_some_and(|codec| codec.frame_bytes() > payload_limit) {
             return Err("The media channel is too small for the selected codec.".into());
+        }
+        if let Some(FixedCodec::Sbc(config)) = sbc {
+            println!(
+                "OPENLDAC_SBC {} {} {} {} {} {} {}",
+                config.minimum_bitpool(),
+                config.maximum_bitpool(),
+                config.advertised_maximum(),
+                config.blocks(),
+                config.subbands(),
+                if config.allocation() == bt_avdtp::a2dp::Allocation::Snr {
+                    "snr"
+                } else {
+                    "loudness"
+                },
+                config.encoder_mode()
+            );
         }
         let quality = if sbc.is_some() || quality.frame_bytes() <= payload_limit {
             quality
@@ -478,6 +515,7 @@ impl Session<'_> {
                     break;
                 }
                 let batch = packets.next()?;
+                let sbc = batch.codec;
                 let now = Instant::now();
                 let offset = live_audio::sample_offset(samples_sent);
                 let delay = now.saturating_duration_since(origin + offset);
@@ -514,7 +552,7 @@ impl Session<'_> {
                     next_radio_check = now + Duration::from_secs(1);
                     monitor.sample(self, radio, now, batch.adaptive);
                 }
-                let format = (batch.quality, batch.depth);
+                let format = (batch.quality, batch.depth, sbc);
                 let settings_changed = active_format != Some(format);
                 if radio.diagnostics {
                     let nominal =
@@ -537,7 +575,7 @@ impl Session<'_> {
                         }
                     }
                 }
-                if active_format.map(|(quality, _)| quality) != Some(batch.quality) {
+                if active_format != Some(format) {
                     measure_at = now;
                     measured_bytes = 0;
                     measured_kbps = None;

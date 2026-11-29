@@ -11,8 +11,19 @@ use windows_sys::Win32::System::LibraryLoader::{
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type Create = unsafe extern "C" fn() -> *mut c_void;
 type Procedure = unsafe extern "system" fn() -> isize;
-type Encode =
-    unsafe extern "C" fn(*mut c_void, i32, i32, *const i16, *const i16, *mut u8, u32) -> i32;
+type Encode = unsafe extern "C" fn(
+    *mut c_void,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+    *const i16,
+    *const i16,
+    u32,
+    *mut u8,
+    u32,
+) -> i32;
 
 struct Library(HMODULE);
 
@@ -62,7 +73,7 @@ impl SbcEncoder {
                 .ok_or("Invalid SBC encoder bundle.")?;
             let destroy = GetProcAddress(module, c"openldac_sbc_destroy".as_ptr().cast())
                 .ok_or("Invalid SBC encoder bundle.")?;
-            let encode = GetProcAddress(module, c"openldac_sbc_encode".as_ptr().cast())
+            let encode = GetProcAddress(module, c"openldac_sbc_encode_v2".as_ptr().cast())
                 .ok_or("Invalid SBC encoder bundle.")?;
             let create = std::mem::transmute::<Procedure, Create>(create);
             Ok(Self {
@@ -77,22 +88,36 @@ impl SbcEncoder {
 
     pub(super) fn append(
         &mut self,
-        left: [f64; 128],
-        right: [f64; 128],
+        left: &[f64],
+        right: &[f64],
         output: &mut Vec<u8>,
     ) -> Result<(), String> {
         let pcm = |sample: f64| (sample * 32768.0).round() as i16;
-        let left = left.map(pcm);
-        let right = right.map(pcm);
-        let mut frame = [0_u8; 256];
-        // The encoder reads exactly 128 samples per channel and respects the output buffer length.
+        let samples = self.config.samples_per_frame();
+        if left.len() != samples || right.len() != samples {
+            return Err("Invalid SBC PCM size".into());
+        }
+        let mut l = [0_i16; 128];
+        let mut r = [0_i16; 128];
+        for (target, source) in l.iter_mut().zip(left) {
+            *target = pcm(*source);
+        }
+        for (target, source) in r.iter_mut().zip(right) {
+            *target = pcm(*source);
+        }
+        let mut frame = [0_u8; 1024];
+        // The validated configuration gives the input length; the ABI also bounds output.
         let encoded = unsafe {
             (self.encode)(
                 self.context.as_ptr(),
                 i32::from(self.config.encoder_mode()),
                 i32::from(self.config.bitpool()),
-                left.as_ptr(),
-                right.as_ptr(),
+                i32::from(self.config.blocks()),
+                i32::from(self.config.subbands()),
+                i32::from(self.config.allocation() == bt_avdtp::a2dp::Allocation::Snr),
+                l.as_ptr(),
+                r.as_ptr(),
+                samples as u32,
                 frame.as_mut_ptr(),
                 frame.len() as u32,
             )
@@ -112,6 +137,11 @@ pub(super) enum FixedEncoder {
 }
 
 impl FixedEncoder {
+    pub(super) fn set_sbc_config(&mut self, config: SbcConfig) {
+        if let Self::Sbc(encoder) = self {
+            encoder.config = config;
+        }
+    }
     pub(super) fn new(codec: FixedCodec) -> Result<Self, String> {
         match codec {
             FixedCodec::Sbc(config) => SbcEncoder::new(config).map(Self::Sbc),
@@ -127,11 +157,7 @@ impl FixedEncoder {
         output: &mut Vec<u8>,
     ) -> Result<(), String> {
         match self {
-            Self::Sbc(encoder) => encoder.append(
-                left.try_into().map_err(|_| "Invalid SBC PCM size")?,
-                right.try_into().map_err(|_| "Invalid SBC PCM size")?,
-                output,
-            ),
+            Self::Sbc(encoder) => encoder.append(left, right, output),
             Self::Aptx(encoder) => encoder.append(
                 left.try_into().map_err(|_| "Invalid aptX PCM size")?,
                 right.try_into().map_err(|_| "Invalid aptX PCM size")?,

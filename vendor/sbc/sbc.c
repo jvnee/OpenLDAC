@@ -1,6 +1,9 @@
 /******************************************************************************
  *
  *  Copyright 2022 Google LLC
+ *  Modified by OpenLDAC, 2026: validate the SBC bitpool range without an
+ *  additional encoded-size-versus-PCM-size restriction. Frame buffers remain
+ *  bounded by the caller's size. See tools/check-sbc-settings.c.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -184,21 +187,10 @@ static bool check_frame(const struct sbc_frame *frame)
 
     /* --- Validate the bitpool value --- */
 
-    bool two_channels = (frame->mode != SBC_MODE_MONO);
-    bool dual_mode = (frame->mode == SBC_MODE_DUAL_CHANNEL);
     bool joint_mode = (frame->mode == SBC_MODE_JOINT_STEREO);
     bool stereo_mode = joint_mode || (frame->mode == SBC_MODE_STEREO);
-
-    int max_bits =
-        ((16 * frame->nsubbands * frame->nblocks) << two_channels) -
-        (SBC_HEADER_SIZE * 8) -
-        ((4 * frame->nsubbands) << two_channels) -
-        (joint_mode ? frame->nsubbands : 0);
-
-    int max_bitpool = SBC_MIN( max_bits / (frame->nblocks << dual_mode),
-                               (16 << stereo_mode) * frame->nsubbands );
-
-    return frame->bitpool <= max_bitpool;
+    int max_bitpool = SBC_MIN(250, (16 << stereo_mode) * frame->nsubbands);
+    return frame->bitpool >= 2 && frame->bitpool <= max_bitpool;
 }
 
 /**

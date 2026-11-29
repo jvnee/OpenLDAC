@@ -46,7 +46,7 @@ internal static class OpenLdac {
             MatchCaption(window);
             var brand = new BrandMotion(window);
             var controller = new Dashboard(window);
-            if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream" || args[0] == "--snapshot-driver" || args[0] == "--snapshot-windows")) {
+            if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream" || args[0] == "--snapshot-driver" || args[0] == "--snapshot-windows" || args[0] == "--snapshot-sbc")) {
                 controller.Snapshot(args[1], args[0]);
                 return 0;
             }
@@ -174,6 +174,11 @@ internal sealed class Dashboard {
             Stop();
         };
         View<Button>("Defaults").Click += delegate {
+            View<ComboBox>("SbcBlocks").SelectedIndex = 3;
+            View<ComboBox>("SbcSubbands").SelectedIndex = 1;
+            View<ComboBox>("SbcAllocation").SelectedIndex = 0;
+            View<CheckBox>("SbcOverride").IsChecked = false;
+            View<Slider>("SbcBitpool").Value = SelectedCodec == "sbc-xq" ? 38 : 51;
             if (worker == null) codecPicker.SelectedIndex = 0;
             if (high.IsEnabled) high.IsChecked = true;
             else if (standard.IsEnabled) standard.IsChecked = true;
@@ -182,7 +187,15 @@ internal sealed class Dashboard {
             autoBitrate.IsChecked = false;
         };
         View<Button>("Logs").Click += delegate { ShowLog(); };
-        codecPicker.SelectionChanged += delegate { AudioSettingsChanged(); UpdateButtons(); };
+        codecPicker.SelectionChanged += delegate {
+            if (worker == null && HasSbcSettings) View<Slider>("SbcBitpool").Value = SelectedCodec == "sbc-xq" ? 38 : 51;
+            AudioSettingsChanged(); UpdateButtons();
+        };
+        foreach (var name in new[] {"SbcBlocks", "SbcSubbands", "SbcAllocation"}) View<ComboBox>(name).SelectionChanged += delegate { SbcSettingsChanged(); };
+        var bitpoolInteraction = new BitpoolInteraction(View<Slider>("SbcBitpool"), delegate { SbcSettingsChanged(true); }, AudioSettingsChanged);
+        window.Closed += delegate { bitpoolInteraction.Dispose(); };
+        View<CheckBox>("SbcOverride").Checked += delegate { SbcSettingsChanged(); };
+        View<CheckBox>("SbcOverride").Unchecked += delegate { SbcSettingsChanged(); };
         adapter.SelectionChanged += delegate {
             if (!scanning && worker == null) {
                 if (WindowsManaged) Present("Windows Bluetooth", "Choose your headphones in Windows Sound settings.");
@@ -313,6 +326,22 @@ internal sealed class Dashboard {
 
     private string SelectedCodec { get { return ((Choice)codecPicker.SelectedItem).Id; } }
     private bool HasLdacSettings { get { return SelectedCodec == "ldac" || (SelectedCodec == "auto" && (!active || liveCodec == "LDAC")); } }
+    private bool HasSbcSettings { get { return SelectedCodec == "sbc" || SelectedCodec == "sbc-xq"; } }
+    private bool sbcUpdatingBounds;
+    private string sbcNegotiation, sbcChannel = "Stereo";
+    private int sbcAdvertisedMaximum = 53, sbcConnectionMaximum = 53;
+    private int SbcNumber(string name) { return int.Parse(((ComboBoxItem)View<ComboBox>(name).SelectedItem).Content.ToString(), CultureInfo.InvariantCulture); }
+    private int SbcBitpool { get { return (int)Math.Round(View<Slider>("SbcBitpool").Value, MidpointRounding.AwayFromZero); } }
+    private void SbcSettingsChanged(bool previewOnly = false) {
+        if (sbcUpdatingBounds) return;
+        var slider = View<Slider>("SbcBitpool");
+        bool over = View<CheckBox>("SbcOverride").IsChecked == true;
+        View<TextBlock>("SbcWarning").Visibility = over ? Visibility.Visible : Visibility.Collapsed;
+        if (worker == null) slider.Maximum = over ? Math.Min(250, (SelectedCodec == "sbc-xq" ? 16 : 32) * SbcNumber("SbcSubbands")) : 53;
+        else if (sbcNegotiation != null) slider.Maximum = over ? sbcConnectionMaximum : Math.Min(sbcConnectionMaximum, sbcAdvertisedMaximum);
+        Text("SbcBitpoolValue", SbcBitpool.ToString(CultureInfo.InvariantCulture));
+        if (!previewOnly) AudioSettingsChanged();
+    }
     private bool WindowsManaged { get { var choice = adapter.SelectedItem as Choice; return choice != null && choice.Id == WindowsOutput; } }
 
     private void LaunchSettings(string uri) {
@@ -544,6 +573,7 @@ internal sealed class Dashboard {
             session = Path.Combine(OpenLdac.Data, "sessions", id);
             brokerSession = Path.Combine(runtime.StatePath, "sessions", id);
             pcmFormat = null;
+            sbcNegotiation = null;
             audioSettingsError = null;
             linkState = null;
             Directory.CreateDirectory(session);
@@ -693,6 +723,24 @@ internal sealed class Dashboard {
                 if (pcmFormat != null) break;
             }
         }
+        foreach (var line in lines) {
+            if (line == sbcNegotiation) continue;
+            var limits = Regex.Match(line, @"^OPENLDAC_SBC ([0-9]{1,3}) ([0-9]{1,3}) ([0-9]{1,3}) (4|8|12|16) (4|8) (snr|loudness) ([123])$");
+            if (!limits.Success) continue;
+            int minimum = int.Parse(limits.Groups[1].Value), maximum = int.Parse(limits.Groups[2].Value);
+            if (minimum < 2 || maximum > 250 || minimum > maximum) continue;
+            sbcNegotiation = line;
+            sbcAdvertisedMaximum = int.Parse(limits.Groups[3].Value);
+            sbcConnectionMaximum = maximum;
+            sbcChannel = limits.Groups[7].Value == "1" ? "Dual channel" : limits.Groups[7].Value == "2" ? "Stereo" : "Joint stereo";
+            var slider = View<Slider>("SbcBitpool");
+            sbcUpdatingBounds = true;
+            try { slider.Minimum = 2; slider.Maximum = maximum; slider.Minimum = minimum; }
+            finally { sbcUpdatingBounds = false; }
+            Text("SbcBitpoolValue", SbcBitpool.ToString(CultureInfo.InvariantCulture));
+            Text("SbcLimit", "Advertised maximum " + limits.Groups[3].Value + "; available range " + minimum + "–" + maximum + ".");
+            AudioSettingsChanged();
+        }
         for (int i = lines.Length - 1; i >= 0; i--) {
             var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD|Opus|Opus-PipeWire) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
@@ -769,6 +817,9 @@ internal sealed class Dashboard {
     private void WriteAudioSettings() {
         var path = Path.Combine(session, "bitrate");
         var settings = Bitrate + " " + BitDepth + (autoBitrate.IsChecked == true ? " auto" : " manual");
+        if (HasSbcSettings) settings += " sbc " + SbcNumber("SbcBlocks") + " " + SbcNumber("SbcSubbands") + " "
+            + (View<ComboBox>("SbcAllocation").SelectedIndex == 1 ? "snr" : "loudness") + " "
+            + SbcBitpool.ToString(CultureInfo.InvariantCulture) + " " + (View<CheckBox>("SbcOverride").IsChecked == true ? "1" : "0");
         if (!File.Exists(path)) {
             File.WriteAllText(path, settings);
             return;
@@ -802,7 +853,7 @@ internal sealed class Dashboard {
         Text("Format", WindowsManaged ? "Playback managed by Windows" : active ? "3-second send rate / " + configured + " kbps mode" : stopping ? "" : HasLdacSettings ? "Target LDAC bitrate" : "Bitrate set on connection");
         Text("Codec", active ? liveCodec : "—");
         Text("SampleRate", active ? "48 kHz" : "—");
-        Text("Channels", active ? "Stereo" : "—");
+        Text("Channels", active ? (liveCodec.StartsWith("SBC", StringComparison.Ordinal) ? sbcChannel : "Stereo") : "—");
         Text("ActivePcmDepth", active && liveDepth != 0 ? liveDepth + "-bit" : "—");
         string signal = !active ? "—" : linkState == "good" ? "Good"
             : linkState == "weak" ? "Weak" : linkState == "congested" ? "Congested" : "—";
@@ -864,9 +915,10 @@ internal sealed class Dashboard {
         refresh.IsEnabled = !busy && !scanning;
         codecPicker.IsEnabled = !busy && !scanning;
         View<DockPanel>("CodecSettings").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
-        View<StackPanel>("RatePanel").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
-        View<Grid>("StreamDetails").Visibility = native ? Visibility.Collapsed : Visibility.Visible;
+        View<StackPanel>("RatePanel").Visibility = !native && (active || HasLdacSettings) ? Visibility.Visible : Visibility.Collapsed;
+        View<Grid>("StreamDetails").Visibility = !native && active ? Visibility.Visible : Visibility.Collapsed;
         View<StackPanel>("LdacSettings").Visibility = !native && HasLdacSettings ? Visibility.Visible : Visibility.Collapsed;
+        View<StackPanel>("SbcSettings").Visibility = !native && HasSbcSettings ? Visibility.Visible : Visibility.Collapsed;
         driverOptions.Visibility = native && !prepared && !startup ? Visibility.Collapsed : Visibility.Visible;
         install.IsEnabled = !busy && !scanning && !runtimeReady && !native;
         restore.IsEnabled = !busy && !scanning && prepared && !startup;
@@ -881,6 +933,7 @@ internal sealed class Dashboard {
         play.Content = native ? "Windows _sound" : busy ? (stopping ? "Disconnecting…" : active ? "_Disconnect" : "_Stop") : "_Start playback";
         play.IsEnabled = busy ? (!stopping && (action == "play" || action == "pair")) : (!scanning && (native || (selected && hasPeer && !prepared && !startup)));
         bool canSetBitrate = !busy || (!stopping && (action == "play" || action == "pair"));
+        View<StackPanel>("SbcSettings").IsEnabled = canSetBitrate && !scanning;
         compact.IsEnabled = canSetBitrate;
         standard.IsEnabled = canSetBitrate && (!active || maxBitrate >= 660);
         high.IsEnabled = canSetBitrate && (!active || maxBitrate >= 990);
@@ -921,7 +974,11 @@ internal sealed class Dashboard {
             : new[] { new Choice("fixture", "UGREEN Bluetooth 5.4 · Barrot") };
         headphones.ItemsSource = new[] { new Choice("fixture", "Sony WH-1000XM5") };
         adapter.SelectedIndex = headphones.SelectedIndex = 0;
-        if (mode == "--snapshot-stream") {
+        if (mode == "--snapshot-sbc") {
+            codecPicker.SelectedItem = codecPicker.Items.Cast<Choice>().First(choice => choice.Id == "sbc");
+            Present("SBC settings preview", "Interface preview — no Bluetooth session is running.");
+            UpdateButtons();
+        } else if (mode == "--snapshot-stream") {
             pcmFormat = "32-bit float";
             reportedBattery = 82;
             linkState = "good";
