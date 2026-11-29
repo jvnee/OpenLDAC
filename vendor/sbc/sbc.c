@@ -3,7 +3,8 @@
  *  Copyright 2022 Google LLC
  *  Modified by OpenLDAC, 2026: validate the SBC bitpool range without an
  *  additional encoded-size-versus-PCM-size restriction. Frame buffers remain
- *  bounded by the caller's size. See tools/check-sbc-settings.c.
+ *  bounded by the caller's size. Removed a repeated dual-channel scale-factor
+ *  pass that accessed beyond the two-channel arrays. See tools/check-sbc-settings.c.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -1059,8 +1060,7 @@ static void encode_frame(sbc_bits_t *bits,
     else
         compute_scale_factors(frame, sb_samples, scale_factors);
 
-    if (frame->mode == SBC_MODE_DUAL_CHANNEL)
-        compute_scale_factors(frame, sb_samples + 1, scale_factors + 1);
+    /* compute_scale_factors already visits both channels in dual-channel mode. */
 
     /* --- Joint-Stereo mask --- */
 

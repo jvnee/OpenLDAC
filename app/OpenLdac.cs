@@ -876,7 +876,7 @@ internal sealed class Dashboard {
         }
         if (!HasLdacSettings) {
             string mode = active ? liveCodec : ((Choice)codecPicker.SelectedItem).Name;
-            Text("SetupHint", mode == "SBC XQ" ? "16-bit PCM. Headphones must accept the higher SBC bitpool."
+            Text("SetupHint", mode == "SBC XQ" || mode == "SBC-XQ" ? "Experimental dual-channel SBC. If playback is silent or distorted, stop and choose SBC."
                 : mode == "aptX HD" ? "24-bit PCM at 48 kHz." : "16-bit PCM at 48 kHz.");
             return;
         }

@@ -17,6 +17,11 @@ Microsoft production signature.
 
 ## Changes
 
+- Removed a redundant dual-channel encoder pass that accessed beyond its
+  scale-factor arrays. Independent FFmpeg checks passed for dual-channel,
+  stereo and joint-stereo fixtures. Mini 3 XQ playback still failed its listening
+  test; the app now explains how to return to ordinary SBC if sound is distorted.
+
 - Fixed a slider hover/drag crash caused by WPF freezing a shared template
   transform. Added a regression test that reproduces the frozen-transform case.
 
