@@ -22,6 +22,9 @@ Microsoft production signature.
   playback. Soundcore Mini 3 SBC music passed a 60-second listening test with the
   UGREEN Barrot adapter. This change is in the USB package; the native installer
   remains unchanged.
+- Recorded the Mini 3 override result: bitpool 51 played steadily; bitpool 63
+  was silent. The override remains opt-in, and the UI explains that a transmitted
+  bitrate does not confirm audible playback above the device's advertised limit.
 
 - Updated the USB app in this release with SBC block size, subbands,
   Loudness/SNR allocation, a live bitpool slider and a device-maximum override.

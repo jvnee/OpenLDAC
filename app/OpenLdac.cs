@@ -738,7 +738,7 @@ internal sealed class Dashboard {
             try { slider.Minimum = 2; slider.Maximum = maximum; slider.Minimum = minimum; }
             finally { sbcUpdatingBounds = false; }
             Text("SbcBitpoolValue", SbcBitpool.ToString(CultureInfo.InvariantCulture));
-            Text("SbcLimit", "Advertised maximum " + limits.Groups[3].Value + "; available range " + minimum + "–" + maximum + ".");
+            Text("SbcLimit", "Device maximum " + limits.Groups[3].Value + "; encoder range " + minimum + "–" + maximum + ". Higher values require a listening test.");
             AudioSettingsChanged();
         }
         for (int i = lines.Length - 1; i >= 0; i--) {
