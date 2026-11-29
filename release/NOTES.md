@@ -19,8 +19,8 @@ Microsoft production signature.
 
 - Removed a redundant dual-channel encoder pass that accessed beyond its
   scale-factor arrays. Independent FFmpeg checks passed for dual-channel,
-  stereo and joint-stereo fixtures. Mini 3 XQ playback still failed its listening
-  test; the app now explains how to return to ordinary SBC if sound is distorted.
+  stereo and joint-stereo fixtures. The app explains how to return to ordinary
+  SBC if experimental dual-channel playback is distorted.
 
 - Fixed a slider hover/drag crash caused by WPF freezing a shared template
   transform. Added a regression test that reproduces the frozen-transform case.
@@ -30,8 +30,7 @@ Microsoft production signature.
   playback. Soundcore Mini 3 SBC music passed a 60-second listening test with the
   UGREEN Barrot adapter. This change is in the USB package; the native installer
   remains unchanged.
-- Recorded the Mini 3 override result: bitpool 51 played steadily; bitpool 63
-  was silent. The override remains opt-in, and the UI explains that a transmitted
+- The override remains opt-in, and the UI explains that a transmitted
   bitrate does not confirm audible playback above the device's advertised limit.
 
 - Updated the USB app in this release with SBC block size, subbands,

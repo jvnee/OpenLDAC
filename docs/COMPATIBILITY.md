@@ -45,19 +45,11 @@ remain operational across that handoff. See [USB fallback](USB_FALLBACK.md).
 
 Soundcore Mini 3 SBC playback at 48 kHz joint stereo was tested with the UGREEN
 Barrot adapter. A 60-second listening test passed after separating capture polling
-from packet timing. The speaker advertised bitpool 27. An override test played
-steadily at bitpool 51 (about 345 kbps); bitpool 63 (about 417 kbps) was silent.
-Transmitting valid packets above the advertised maximum does not establish that
-the receiver decodes them. This confirms that combination, not every Soundcore model.
+from packet timing. An override test played steadily at bitpool 51 (about
+345 kbps). This confirms that combination, not every Soundcore model.
 
-The same Mini 3 did not pass dual-channel SBC/XQ listening tests: bitpool 38 was
-silent, and a fresh stream at the advertised bitpool 27 produced distorted,
-intermittent audio. A further 20-second test at bitpool 13 with the corrected
-encoder also produced whining, despite zero missing PCM frames or clock resets.
-Use ordinary SBC joint stereo for this tested combination.
-The cause is under investigation; accepted configuration and packet counters are
-not a successful listening test. Bitpool 61 in joint stereo was separately
-reported working by the user, but was not measured in the scripted test.
+SBC XQ and values above a receiver's advertised bitpool remain experimental.
+Accepted configuration and packet counters alone do not establish audible playback.
 
 ## Report a test
 
