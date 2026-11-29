@@ -7,6 +7,17 @@ not approved it for normal Windows deployment.
 If you turn Test Mode off and restart, expect Windows to block these drivers.
 Remove native OpenLDAC and restore the Windows headset driver first.
 
+## Secure Boot
+
+The native preview needs Secure Boot off because it loads locally test-signed
+kernel drivers through Test Mode. Keep it off while using that preview. The
+installer does not change the setting for you.
+
+The older WinUSB fallback can run with Secure Boot on. It uses Microsoft's
+existing signed WinUSB driver and assigns the Bluetooth adapter to OpenLDAC.
+The two paths have different driver requirements; turn off native playback and
+restore its drivers before switching between them.
+
 ## What the certificate does
 
 Installing a certificate in Trusted Root Certification Authorities tells Windows
@@ -25,8 +36,8 @@ Microsoft approval for OpenLDAC. Do not import it for this project.
 
 For normal deployment on current Windows, new kernel drivers need signing through
 Microsoft's hardware developer portal. An EV certificate is required to establish
-the dashboard account. The owner has chosen a zero-budget project, so this
-preview does not include that production-signing route.
+the dashboard account. The current preview has not been submitted for production
+signing.
 
 A user-mode Bluetooth stack can use Microsoft's already-signed WinUSB driver.
 That avoids distributing a new Bluetooth kernel driver, but assigns the radio to

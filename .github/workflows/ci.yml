@@ -17,3 +17,5 @@ jobs:
       - run: cargo test --locked --workspace --all-targets
       - run: ./tools/check-session-safety.ps1
         shell: powershell
+      - run: ./tools/audit-public-source.ps1
+        shell: powershell

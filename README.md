@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.1"><img src="docs/assets/download.svg" width="240" height="56" alt="Download the Windows preview"></a>
+  <a href="https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.2"><img src="docs/assets/download.svg" width="240" height="56" alt="Download the Windows preview"></a>
   <a href="docs/SETUP.md"><img src="docs/assets/guide.svg" width="182" height="56" alt="Read the setup guide"></a>
 </p>
 
@@ -33,9 +33,11 @@ and mute work. LDAC is lossy, including at 990 kbps.
 
 ## Setup
 
+<img src="docs/assets/setup-steps.svg" width="100%" alt="Pair in Windows, install native playback, then choose OpenLDAC Audio. Illustrated setup guide.">
+
 1. Read the [Test Mode requirements](docs/SETUP.md#1-prepare-windows).
 2. Pair your headphones in Windows Bluetooth.
-3. Run the [setup EXE](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.1),
+3. Run the [setup EXE](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.2),
    select your headphones, accept the test-certificate notice, and install.
 4. Select **Headphones (OpenLDAC Audio)** in Windows Sound and play music.
 
@@ -55,6 +57,14 @@ The numbers in setup describe the configured preset and tested format. They are
 not a live bitrate meter.
 
 </details>
+
+## Two playback paths
+
+<img src="docs/assets/playback-paths.svg" width="100%" alt="Native playback keeps Windows Bluetooth and currently needs Test Mode with Secure Boot off. The older USB fallback assigns the radio to WinUSB and can use Secure Boot.">
+
+The setup EXE installs native playback. The [older USB app](docs/USB_FALLBACK.md)
+is also in the source tree. It takes over the adapter with WinUSB and restores it
+when playback ends. Use one path at a time.
 
 ## Headphones and adapters
 

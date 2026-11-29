@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string] $RenderPackage,
     [Parameter(Mandatory)][string] $ServiceBinary,
     [string] $OutputDirectory = 'target/release-native',
-    [string] $Version = '0.1.0-preview.1'
+    [string] $Version = '0.1.0-preview.2'
 )
 $ErrorActionPreference='Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[a-z0-9.]+)?$') { throw 'Use a release version.' }
@@ -38,7 +38,10 @@ try {
     $references=@('System.Xaml.dll','System.ServiceProcess.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
     $references+=@('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll') | ForEach-Object { "/reference:$(Join-Path $framework "WPF/$_")" }
     $exe=Join-Path $output "OpenLDAC-Setup-$Version.exe"
-    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/win32icon:$repo/app/OpenLDAC.ico" (Join-Path $PSScriptRoot 'SetupApp.cs') (Join-Path $PSScriptRoot 'DeviceSetup.cs')
+    $versionSource = Join-Path $output 'ReleaseVersion.cs'
+    'internal static class ReleaseVersion {{ public const string Value = "{0}"; }}' -f $Version | Set-Content -LiteralPath $versionSource -Encoding UTF8
+    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
+    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/win32icon:$repo/app/OpenLDAC.ico" @sources
     if ($LASTEXITCODE) { throw 'The native setup build failed.' }
     $check=Start-Process -FilePath $exe -ArgumentList '--verify' -PassThru -Wait
     if ($check.ExitCode) { throw 'The embedded package verification failed.' }
