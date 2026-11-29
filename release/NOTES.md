@@ -35,10 +35,6 @@ music, volume/mute and reconnect tests are the only confirmed hardware combinati
 Other LDAC devices and Windows laptop radios use generic discovery and binding;
 this does not establish compatibility with every chip or headset.
 
-AAC, LHDC, aptX Adaptive/LL, FastStream, LE Audio and Auracast are not implemented.
-Native headset track gestures and sleep/resume need acceptance testing. Updates
-notify and open the official download page; they do not silently install drivers.
-
 [Setup guide](https://github.com/jvnee/OpenLDAC/blob/main/docs/SETUP.md) ·
 [Compatibility](https://github.com/jvnee/OpenLDAC/blob/main/docs/COMPATIBILITY.md) ·
 [Third-party codec sources](https://github.com/jvnee/OpenLDAC/blob/main/docs/CODEC_LICENSES.md)

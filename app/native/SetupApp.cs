@@ -89,6 +89,8 @@ class OpenLdacSetup {
         var surface = new Border {
             Width = 760, Height = 820,
             Resources = window.Resources,
+            CornerRadius = new CornerRadius(24),
+            Clip = new RectangleGeometry(new Rect(0, 0, 760, 820), 24, 24),
             Background = new SolidColorBrush(Color.FromRgb(20, 20, 20)),
             Child = content
         };

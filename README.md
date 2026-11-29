@@ -24,7 +24,7 @@ adapter stays on its Windows driver.
 <details>
 <summary>See the Windows app</summary>
 
-<p align="center"><img src="docs/assets/setup-window-v4.png" width="680" alt="OpenLDAC native playback window with diagnostics and update controls."></p>
+<p align="center"><img src="docs/assets/setup-window-v4-rounded.png" width="680" alt="OpenLDAC native playback window with diagnostics and update controls."></p>
 
 The displayed codec preset and tested format are configuration information, not live telemetry. The animated waveform is branding, not an audio-level meter.
 
@@ -65,17 +65,6 @@ format. Only matching advertised capabilities are selected.
 LDAC is lossy at every preset. Selecting 24- or 32-bit PCM input does not make it
 lossless. aptX and aptX HD use [libfreeaptx](vendor/aptx); Opus uses
 [Xiph.Org libopus](vendor/opus). See [codec sources and licenses](docs/CODEC_LICENSES.md).
-
-<details>
-<summary>Other requested codecs and features</summary>
-
-AAC, LHDC V5, aptX Adaptive, aptX Adaptive LL, aptX LL, FastStream, LC3, LE Audio
-and Auracast are not implemented. The native bitrate picker, adaptive native LDAC
-quality, battery telemetry, and automatic driver installation during updates are
-also unfinished. Native headset play/pause/track gestures and sleep/resume still
-need acceptance tests. Update checks open the official download page; they do not run downloaded code silently.
-
-</details>
 
 ## Headphones and adapters
 
