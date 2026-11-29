@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string] $OutputDirectory = 'target/OpenLDAC')
+param([string] $OutputDirectory = 'target/OpenLDAC', [switch] $IncludeOpus)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -17,23 +17,25 @@ if ($cargo) {
 
 Push-Location $root
 try {
-    & $cargoPath build --locked --release -p bt-hci --example probe-winusb
+    & (Join-Path $root 'tools/build-release-engine.ps1') -Engine usb -Cargo $cargoPath
     if ($LASTEXITCODE) { throw 'The OpenLDAC engine build failed.' }
 } finally { Pop-Location }
 
 $zig = if ($env:OPENLDAC_ZIG) { $env:OPENLDAC_ZIG } else { (Get-Command zig.exe -ErrorAction SilentlyContinue).Source }
 if ($zig) {
     $sbc = Join-Path $root 'vendor/sbc'
-    & $zig cc -target x86_64-windows-gnu -shared -O2 "-I$sbc" "$sbc/openldac.c" "$sbc/sbc.c" "$sbc/bits.c" -o "$bundle/openldac-sbc.dll"
+    & $zig cc -target x86_64-windows-gnu -shared -O2 -s "-I$sbc" "$sbc/openldac.c" "$sbc/sbc.c" "$sbc/bits.c" -o "$bundle/openldac-sbc.dll"
     if ($LASTEXITCODE) { throw 'The SBC encoder build failed.' }
     Copy-Item -LiteralPath "$sbc/LICENSE" -Destination "$bundle/LICENSE-sbc.txt"
     $aptx = Join-Path $root 'vendor/aptx'
-    & $zig cc -target x86_64-windows-gnu -shared -O2 "-I$aptx" "$aptx/freeaptx.c" "$aptx/exports.def" -o "$bundle/openldac-aptx.dll"
+    & $zig cc -target x86_64-windows-gnu -shared -O2 -s "-I$aptx" "$aptx/freeaptx.c" "$aptx/exports.def" -o "$bundle/openldac-aptx.dll"
     if ($LASTEXITCODE) { throw 'The aptX encoder build failed.' }
     $aptxSource = Join-Path $bundle 'source/aptx'
     New-Item -ItemType Directory -Path $aptxSource -Force | Out-Null
     Copy-Item -LiteralPath "$aptx/COPYING", "$aptx/README.md", "$aptx/freeaptx.c", "$aptx/freeaptx.h", "$aptx/exports.def" -Destination $aptxSource
+    if ($IncludeOpus) { & (Join-Path $root 'tools/build-opus.ps1') -OutputDirectory $bundle -Zig $zig }
 } else {
+    if ($IncludeOpus) { throw 'Zig is required for the Opus build.' }
     Write-Warning 'Install Zig to build the optional SBC and aptX encoders.'
 }
 

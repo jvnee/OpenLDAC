@@ -20,7 +20,7 @@ which prevents installing on every paired headset with the same generic ID.
 | --- | --- |
 | Sony WH-1000XM5 + UGREEN Barrot `33FA:0010` | Native music, 48 kHz/990 preset, Windows volume/mute, power-cycle reconnect and playback after a Windows restart confirmed on one PC. |
 | Other LDAC headphones or speakers | Generic discovery and driver binding implemented. No physical listening test on other models yet. |
-| Intel, Realtek, MediaTek, Qualcomm or other Windows-supported laptop radios | Native path uses Windows Bluetooth transport. Eligible through the selected headset; hardware testing is still needed. |
+| Intel, Realtek, MediaTek, Qualcomm, Broadcom or other Windows-supported laptop/USB radios | Native path uses Windows Bluetooth transport. Eligible through the selected headset; hardware testing is still needed. |
 | Headphones without LDAC | No native LDAC playback. Keep or restore the original Windows audio driver. |
 | LE Audio-only devices | Not supported by this Classic A2DP preview. |
 | Multiple simultaneous native headsets | Not supported. The service currently opens exactly one bound native profile. |

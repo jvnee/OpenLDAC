@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="530" viewBox="0 0 1440 530" role="img" aria-labelledby="title desc">
+  <title id="title">Two ways to listen.</title><desc id="desc">Native LDAC playback. Additional experimental codec choices in the separate USB app.</desc>
+  <defs><linearGradient id="panel" x2="1" y2="1"><stop stop-color="#252526"/><stop offset="1" stop-color="#151516"/></linearGradient></defs>
+  <rect x="1" y="1" width="1438" height="528" rx="38" fill="#181819" stroke="#363638"/>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="48" y="68" fill="#f1f1f2" font-size="32" font-weight="600">Two ways to listen.</text>
+    <text x="48" y="107" fill="#aaaab0" font-size="21">Native LDAC. More codec choices in the separate USB app.</text>
+    <rect x="48" y="151" width="536" height="330" rx="26" fill="url(#panel)" stroke="#444448"/>
+    <text x="82" y="204" fill="#babac0" font-size="20">Windows Bluetooth</text>
+    <text x="78" y="309" fill="#f1f1f2" font-size="90" font-weight="600">LDAC</text>
+    <path d="M439 263v19m12-31v43m12-53v63m12-77v91m12-70v49m12-36v23m12-14v6" fill="none" stroke="#d9d9dd" stroke-width="5" stroke-linecap="round"/>
+    <text x="82" y="375" fill="#d4d4da" font-size="23">990 kbps preset</text>
+    <text x="82" y="416" fill="#aaaab0" font-size="20">Tested at 48 kHz stereo · app-closed playback</text>
+    <text x="630" y="185" fill="#babac0" font-size="20">USB app · experimental</text>
+    <g fill="#f1f1f2" font-size="29" font-weight="600"><text x="630" y="246">SBC</text><text x="630" y="333">aptX</text><text x="630" y="420">Opus</text></g>
+    <g fill="#aaaab0" font-size="21"><text x="833" y="246">Standard and XQ</text><text x="833" y="333">Classic and HD · libfreeaptx</text><text x="833" y="420">Android and PipeWire · libopus</text></g>
+    <path d="M630 276h758M630 363h758" stroke="#363638"/>
+    <text x="630" y="469" fill="#929298" font-size="18">Your headphones must advertise the selected Bluetooth format.</text>
+  </g>
+</svg>

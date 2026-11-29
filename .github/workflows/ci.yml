@@ -21,3 +21,12 @@ jobs:
         shell: powershell
       - run: ./tools/check-brand-motion.ps1
         shell: powershell
+      - run: ./tools/check-desktop-companion.ps1
+        shell: powershell
+      - name: Check release binary privacy
+        shell: powershell
+        run: |
+          ./tools/build-release-engine.ps1 -Engine native -Cargo (Get-Command cargo.exe).Source
+          New-Item -ItemType Directory -Force target/privacy-check | Out-Null
+          Copy-Item target/release/profile-service.exe target/privacy-check/
+          ./tools/check-release-privacy.ps1 -Directory target/privacy-check

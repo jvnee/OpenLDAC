@@ -1,0 +1,46 @@
+name: Headphone or adapter test
+description: Share a result for the native Windows preview or USB fallback.
+title: "compatibility: "
+labels: []
+body:
+  - type: dropdown
+    id: path
+    attributes:
+      label: Playback path
+      options:
+        - Native Windows Bluetooth
+        - USB fallback (WinUSB)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OpenLDAC version and Windows build
+    validations:
+      required: true
+  - type: input
+    id: headset
+    attributes:
+      label: Headphone or speaker model
+      description: Use the model name, not your personal device name or Bluetooth address.
+    validations:
+      required: true
+  - type: input
+    id: radio
+    attributes:
+      label: Bluetooth adapter and driver version
+      description: USB VID/PID or chip model is useful. Do not include a serial number or Bluetooth address.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: What worked?
+      description: Include installation, playback, Windows volume/mute, headset gestures, power-cycle reconnect, sleep/resume and removal.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic excerpt (optional)
+      description: Review it first. Remove addresses, personal paths, pairing keys and device serials. Never attach a raw HCI capture publicly.

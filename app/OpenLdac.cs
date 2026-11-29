@@ -118,6 +118,10 @@ internal sealed class Dashboard {
             codecs.Add(new Choice("aptx", "aptX", "aptX family"));
             codecs.Add(new Choice("aptx-hd", "aptX HD", "aptX family"));
         }
+        if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-opus.dll"))) {
+            codecs.Add(new Choice("opus", "Opus (Android)", "Opus family"));
+            codecs.Add(new Choice("opus-pipewire", "Opus (PipeWire)", "Opus family"));
+        }
         if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-sbc.dll"))) {
             codecs.Add(new Choice("sbc", "SBC", "SBC family"));
             codecs.Add(new Choice("sbc-xq", "SBC XQ", "SBC family"));
@@ -690,7 +694,7 @@ internal sealed class Dashboard {
             }
         }
         for (int i = lines.Length - 1; i >= 0; i--) {
-            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
+            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD|Opus|Opus-PipeWire) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
             liveCodec = stream.Groups[1].Value.Replace('-', ' ');
             maxBitrate = int.Parse(stream.Groups[3].Value);

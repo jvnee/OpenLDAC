@@ -31,7 +31,7 @@ internal sealed class PlaybackRuntime {
 
     public PlaybackRuntime(string bundle) {
         source = bundle;
-        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "OpenLDACBackground.exe", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll"}) {
+        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "OpenLDACBackground.exe", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll", "openldac-opus.dll"}) {
             var path = Path.Combine(bundle, name);
             if (File.Exists(path)) hashes.Add(name, HashFile(path));
         }

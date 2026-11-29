@@ -49,6 +49,7 @@ pub struct Source {
     label: u8,
     pending: Option<(u8, u8)>,
     configuring_remote: Option<u8>,
+    local_codec: Vec<u8>,
 }
 
 impl Source {
@@ -63,11 +64,25 @@ impl Source {
             label: 0,
             pending: None,
             configuring_remote: None,
+            local_codec: vec![0, 0xff, 0x2d, 1, 0, 0, 0xaa, 0, 0x3c, 1],
         })
     }
 
     pub fn stage(&self) -> Stage {
         self.stage
+    }
+
+    /// Set this source endpoint's codec before beginning discovery.
+    pub fn advertise_codec(&mut self, codec: &[u8]) -> Result<(), Error> {
+        self.require(Stage::Idle)?;
+        if self.pending.is_some() {
+            return Err(Error::Busy);
+        }
+        if !(2..=255).contains(&codec.len()) || codec[0] != 0 {
+            return Err(Error::Malformed);
+        }
+        self.local_codec = codec.to_vec();
+        Ok(())
     }
 
     pub fn discover(&mut self) -> Result<Vec<u8>, Error> {
@@ -144,6 +159,7 @@ impl Source {
         ];
         payload.extend_from_slice(codec);
         let packet = self.begin(SET_CONFIGURATION, &payload)?;
+        self.local_codec = codec.to_vec();
         self.configuring_remote = Some(remote);
         Ok(packet)
     }
@@ -220,24 +236,16 @@ impl Source {
             if *endpoint != self.local << 2 {
                 return Ok(Some(vec![label | 3, *signal, 0x12]));
             }
-            return Ok(Some(vec![
+            let mut answer = vec![
                 label | 2,
                 *signal,
                 MEDIA_TRANSPORT,
                 0,
                 MEDIA_CODEC,
-                10,
-                0,
-                0xff,
-                0x2d,
-                1,
-                0,
-                0,
-                0xaa,
-                0,
-                0x3c,
-                1,
-            ]));
+                self.local_codec.len() as u8,
+            ];
+            answer.extend_from_slice(&self.local_codec);
+            return Ok(Some(answer));
         }
         if let [header, DISCOVER, payload @ ..] = packet {
             if header & 3 != 0 {

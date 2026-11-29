@@ -46,7 +46,7 @@ try {
     New-ProtectedDirectory $staging
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        foreach ($name in @('Session.ps1','BarrotBinding.cs','OpenLDACBackground.exe','openldac-engine.exe','openldac-sbc.dll','openldac-aptx.dll')) {
+        foreach ($name in @('Session.ps1','BarrotBinding.cs','OpenLDACBackground.exe','openldac-engine.exe','openldac-sbc.dll','openldac-aptx.dll','openldac-opus.dll')) {
             if (-not $expected.ContainsKey($name)) { continue }
             $file = Join-Path $source $name
             $input = [IO.File]::OpenRead($file)

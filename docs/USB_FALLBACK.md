@@ -2,6 +2,11 @@
 
 These instructions describe the separate WinUSB app. Do not use its driver handoff while the native service is installed. For native playback, follow [setup](SETUP.md).
 
+The [current release](https://github.com/jvnee/OpenLDAC/releases/latest) includes
+`OpenLDAC-USB-0.1.0-preview.4.zip`. Extract the whole ZIP and run `OpenLDAC.exe`.
+Keep the DLLs, scripts, and license/source folders together. Read the pairing and
+driver-restoration steps below before starting a session.
+
 # OpenLDAC for Windows
 
 OpenLDAC sends Windows audio to Bluetooth headphones. LDAC playback has been tested with the Sony WH-1000XM5 and a UGREEN Bluetooth 5.4 adapter (`33FA:0010`). The app works from the profiles reported by the headphones, so it can also connect to compatible speakers and headsets from other brands.
@@ -31,7 +36,21 @@ LDAC runs at 48 kHz stereo. Choose 330, 660 or 990 kbps and 16-, 24- or 32-bit i
 
 OpenLDAC starts in Windows Bluetooth mode unless you saved a different adapter with the connection prompt. Select a compatible adapter to use OpenLDAC playback. OpenLDAC temporarily takes over that adapter through WinUSB. **Disconnect** ends playback and restores Windows Bluetooth. If recovery is pending, use **Driver options → Restore Windows Bluetooth**. Reconnect an unplugged adapter in its original USB port first. For a Barrot USB adapter with ID 33FA:0010 and no recovery record, OpenLDAC can use the original Barrot driver if it is still installed. Pairing in OpenLDAC can replace a Windows pairing on the same radio. If Windows sees the headphones after a restore and still cannot connect, remove just those headphones in Windows Bluetooth settings and pair them again in Windows.
 
-The OpenLDAC driver path supports Barrot `33FA:0010` and `33FA:0012`, with experimental support for CSR `0A12:0001` and Intel laptop controllers `8087:0026`, `8087:0029`, `8087:0032`, and `8087:0033`. The Intel path requires operational firmware to survive the handoff. Choose **Windows Bluetooth (built-in or USB)** to keep a laptop or other radio on its Windows driver. Windows handles playback and picks the codec in that mode. More OpenLDAC codecs, more radio families, selectable sample rates, direct LE Audio and Auracast remain open.
+The OpenLDAC driver path supports Barrot `33FA:0010` and `33FA:0012`, with experimental support for CSR `0A12:0001` and Intel laptop controllers `8087:0026`, `8087:0029`, `8087:0032`, and `8087:0033`. The Intel path requires operational firmware to survive the handoff. Choose **Windows Bluetooth (built-in or USB)** to keep a laptop or other radio on its Windows driver. Windows handles playback and picks the codec in that mode. More radio families, selectable sample rates, direct LE Audio and Auracast remain open.
+
+## Opus builds
+
+Build with `app/build.ps1 -IncludeOpus` and Zig available. The build downloads
+libopus 1.6.1 from Xiph.Org and verifies its published SHA-256 before compilation.
+Choose **Opus (Android)** or **Opus (PipeWire)** in the grouped codec picker. They
+are distinct Bluetooth formats and require a receiver advertising that exact
+format. Both use 48 kHz stereo, 20 ms frames and 256 kbps CBR. Opus is not part of
+the native Windows service.
+
+Protocol tests cover negotiation, unsupported capabilities, MTU rejection and
+RTP clock rollover. `tools/check-opus.c` loads the built DLL and checks 50 packets
+through the upstream decoder, stereo isolation, and invalid input handling.
+No Opus-capable headphones have had a physical test yet.
 
 ## Run the checks
 

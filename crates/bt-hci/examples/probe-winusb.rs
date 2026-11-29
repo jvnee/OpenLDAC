@@ -85,7 +85,9 @@ fn run() -> Result<(), String> {
                             Some("sbc-xq") => winusb::CodecChoice::SbcXq,
                             Some("aptx") => winusb::CodecChoice::Aptx,
                             Some("aptx-hd") => winusb::CodecChoice::AptxHd,
-                            _ => return Err("Use --codec auto, ldac, sbc, sbc-xq, aptx, or aptx-hd.".into()),
+                            Some("opus") => winusb::CodecChoice::Opus,
+                            Some("opus-pipewire") => winusb::CodecChoice::OpusPipeWire,
+                            _ => return Err("Use --codec auto, ldac, sbc, sbc-xq, aptx, aptx-hd, opus, or opus-pipewire.".into()),
                         });
                     } else {
                         return Err("Pass one playback option with --avdtp or --pair: --clip <file> or --loopback <330|660|990>. Only --pair takes --yes or --replace-bond.".into());

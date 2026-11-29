@@ -108,6 +108,7 @@ impl SbcEncoder {
 pub(super) enum FixedEncoder {
     Sbc(SbcEncoder),
     Aptx(AptxEncoder),
+    Opus(OpusEncoder),
 }
 
 impl FixedEncoder {
@@ -115,19 +116,96 @@ impl FixedEncoder {
         match codec {
             FixedCodec::Sbc(config) => SbcEncoder::new(config).map(Self::Sbc),
             FixedCodec::Aptx { hd } => AptxEncoder::new(hd).map(Self::Aptx),
+            FixedCodec::Opus(_) => OpusEncoder::new().map(Self::Opus),
         }
     }
 
     pub(super) fn append(
         &mut self,
-        left: [f64; 128],
-        right: [f64; 128],
+        left: &[f64],
+        right: &[f64],
         output: &mut Vec<u8>,
     ) -> Result<(), String> {
         match self {
-            Self::Sbc(encoder) => encoder.append(left, right, output),
-            Self::Aptx(encoder) => encoder.append(left, right, output),
+            Self::Sbc(encoder) => encoder.append(
+                left.try_into().map_err(|_| "Invalid SBC PCM size")?,
+                right.try_into().map_err(|_| "Invalid SBC PCM size")?,
+                output,
+            ),
+            Self::Aptx(encoder) => encoder.append(
+                left.try_into().map_err(|_| "Invalid aptX PCM size")?,
+                right.try_into().map_err(|_| "Invalid aptX PCM size")?,
+                output,
+            ),
+            Self::Opus(encoder) => encoder.append(left, right, output),
         }
+    }
+}
+
+type EncodeOpus = unsafe extern "C" fn(*mut c_void, *const f32, u32, *mut u8, u32) -> i32;
+
+pub(super) struct OpusEncoder {
+    context: NonNull<c_void>,
+    encode: EncodeOpus,
+    destroy: Destroy,
+    _library: Library,
+}
+
+impl OpusEncoder {
+    fn new() -> Result<Self, String> {
+        let library = Library::load("openldac-opus.dll")?;
+        // Function signatures are fixed by vendor/opus/openldac.c; keep the DLL alive.
+        unsafe {
+            let create = GetProcAddress(library.0, c"openldac_opus_create".as_ptr().cast())
+                .ok_or("Invalid Opus encoder bundle")?;
+            let destroy = GetProcAddress(library.0, c"openldac_opus_destroy".as_ptr().cast())
+                .ok_or("Invalid Opus encoder bundle")?;
+            let encode = GetProcAddress(library.0, c"openldac_opus_encode".as_ptr().cast())
+                .ok_or("Invalid Opus encoder bundle")?;
+            let create = std::mem::transmute::<Procedure, Create>(create);
+            Ok(Self {
+                context: NonNull::new(create()).ok_or("Could not initialize Opus")?,
+                encode: std::mem::transmute::<Procedure, EncodeOpus>(encode),
+                destroy: std::mem::transmute::<Procedure, Destroy>(destroy),
+                _library: library,
+            })
+        }
+    }
+
+    fn append(&mut self, left: &[f64], right: &[f64], output: &mut Vec<u8>) -> Result<(), String> {
+        if left.len() != 960 || right.len() != 960 {
+            return Err("Invalid Opus PCM size".into());
+        }
+        let mut pcm = [0_f32; 1920];
+        for (target, (&l, &r)) in pcm.chunks_exact_mut(2).zip(left.iter().zip(right)) {
+            if !l.is_finite() || !r.is_finite() {
+                return Err("Non-finite Opus PCM".into());
+            }
+            target.copy_from_slice(&[l.clamp(-1.0, 1.0) as f32, r.clamp(-1.0, 1.0) as f32]);
+        }
+        let mut packet = [0; 640];
+        // Both fixed-size buffers stay valid for the duration of the call.
+        let length = unsafe {
+            (self.encode)(
+                self.context.as_ptr(),
+                pcm.as_ptr(),
+                960,
+                packet.as_mut_ptr(),
+                640,
+            )
+        };
+        if length != 640 {
+            return Err("Opus encoder returned an invalid CBR packet".into());
+        }
+        output.extend_from_slice(&packet);
+        Ok(())
+    }
+}
+
+impl Drop for OpusEncoder {
+    fn drop(&mut self) {
+        // Release the context while its library is still loaded.
+        unsafe { (self.destroy)(self.context.as_ptr()) };
     }
 }
 

@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use bt_avdtp::{
     Source,
-    a2dp::{FixedCodec, LdacClip, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig, ldac_stereo},
+    a2dp::{
+        FixedCodec, LdacClip, OpusVariant, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig,
+        ldac_stereo,
+    },
 };
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::adaptive::AdaptiveBitrate;
@@ -38,6 +41,8 @@ pub enum CodecChoice {
     SbcXq,
     Aptx,
     AptxHd,
+    Opus,
+    OpusPipeWire,
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +111,27 @@ impl Session<'_> {
     pub(super) fn discover(&mut self, playback: Option<Playback<'_>>) -> Result<(), String> {
         let mut channel = self.open_channel(0x40, 1, None)?;
         let mut source = Source::new(1).map_err(description("Initialize AVDTP source"))?;
+        if let Some(playback) = playback {
+            let capability = match playback.codec() {
+                CodecChoice::Opus => Some(FixedCodec::Opus(OpusVariant::Android).capability()),
+                CodecChoice::OpusPipeWire => {
+                    Some(FixedCodec::Opus(OpusVariant::PipeWire).capability())
+                }
+                CodecChoice::Aptx | CodecChoice::AptxHd => Some(
+                    FixedCodec::Aptx {
+                        hd: matches!(playback.codec(), CodecChoice::AptxHd),
+                    }
+                    .capability(),
+                ),
+                CodecChoice::Sbc | CodecChoice::SbcXq => Some(vec![0, 0, 0x17, 0x15, 2, 53]),
+                CodecChoice::Auto | CodecChoice::Ldac => None,
+            };
+            if let Some(capability) = capability {
+                source
+                    .advertise_codec(&capability)
+                    .map_err(description("Advertise source codec"))?;
+            }
+        }
         let request = source
             .discover()
             .map_err(description("Build AVDTP Discover"))?;
@@ -142,6 +168,15 @@ impl Session<'_> {
             }
             if let Some(playback) = playback {
                 let selected = match playback.codec() {
+                    CodecChoice::Opus | CodecChoice::OpusPipeWire => FixedCodec::select_opus(
+                        &caps,
+                        if matches!(playback.codec(), CodecChoice::Opus) {
+                            OpusVariant::Android
+                        } else {
+                            OpusVariant::PipeWire
+                        },
+                    )
+                    .ok(),
                     CodecChoice::Sbc | CodecChoice::SbcXq => {
                         SbcConfig::select(&caps, matches!(playback.codec(), CodecChoice::SbcXq))
                             .ok()
@@ -428,7 +463,7 @@ impl Session<'_> {
         let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
         let maximum_kbps = sbc.map_or_else(
             || highest_quality(payload_limit).map_or(0, |quality| quality.frame_bytes() * 3),
-            |sbc| sbc.frame_bytes() * 3,
+            FixedCodec::bitrate_kbps,
         );
         let mut monitor = LinkMonitor::default();
         let mut next_radio_check = started;
@@ -482,9 +517,8 @@ impl Session<'_> {
                 let format = (batch.quality, batch.depth);
                 let settings_changed = active_format != Some(format);
                 if radio.diagnostics {
-                    let nominal = sbc.map_or(batch.quality.frame_bytes() * 3, |codec| {
-                        codec.frame_bytes() * 3
-                    });
+                    let nominal =
+                        sbc.map_or(batch.quality.frame_bytes() * 3, FixedCodec::bitrate_kbps);
                     for (seconds, since, bytes) in &mut windows {
                         *bytes += batch.bytes.len();
                         let elapsed = now.duration_since(*since).as_secs_f64();
@@ -492,7 +526,8 @@ impl Session<'_> {
                             let send_rate = *bytes as f64 * 0.008 / elapsed;
                             println!(
                                 "OPENLDAC_DIAG rate window_s={seconds} nominal_kbps={nominal} sent_kbps={send_rate:.1} frames_per_packet={} acl_credits={} acl_completed={} flush_events={}",
-                                batch.samples / 128,
+                                batch.samples
+                                    / sbc.map_or(128, |codec| codec.samples_per_frame() as u64),
                                 self.credits.available(),
                                 self.credits.completed(),
                                 self.flush_events
@@ -520,7 +555,7 @@ impl Session<'_> {
                 if settings_changed || measured {
                     let codec = sbc.map_or("LDAC", FixedCodec::name);
                     let preset =
-                        sbc.map_or(batch.quality.frame_bytes() * 3, |sbc| sbc.frame_bytes() * 3);
+                        sbc.map_or(batch.quality.frame_bytes() * 3, FixedCodec::bitrate_kbps);
                     let depth = batch.depth.map_or(0, audio_io::PcmDepth::bits);
                     if let Some(kbps) = measured_kbps {
                         println!(

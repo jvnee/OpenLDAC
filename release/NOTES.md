@@ -1,53 +1,44 @@
-# OpenLDAC 0.1.0 preview 3
+# OpenLDAC 0.1.0 preview 4
 
-Native LDAC playback with the app closed. Windows keeps control of the Bluetooth
-adapter, and OpenLDAC's background service reconnects when the headphones turn on.
+Experimental native LDAC playback for Windows 11 x64. This build still requires
+Test Mode with Secure Boot off; the drivers are locally test-signed and the EXE
+is unsigned. The green Latest badge identifies the current download, not a
+Microsoft production signature.
 
-Download `OpenLDAC-Setup-0.1.0-preview.3.exe` and follow the
-[setup guide](https://github.com/jvnee/OpenLDAC/blob/main/docs/SETUP.md).
-Compare its SHA-256 with `SHA256SUMS.txt` before running it.
+## Downloads
 
-## Changed in preview 3
+- **OpenLDAC-Setup-0.1.0-preview.4.exe**: native LDAC. Keeps the Windows Bluetooth
+  radio driver, pairing and app-closed playback. Start here.
+- **OpenLDAC-USB-0.1.0-preview.4.zip**: separate experimental USB app with LDAC,
+  SBC, SBC XQ, aptX, aptX HD, Opus Android and Opus PipeWire. Requires WinUSB
+  takeover. Do not run its driver handoff while native playback is installed.
+- **SETUP.md**: the native setup and removal guide.
+- **SHA256SUMS.txt**: download fingerprints for both packages.
 
-- Redrew the waveform and layered-glass marks as clean vectors.
-- Added smooth decorative animation to the app header and running taskbar icon.
-- Respected Windows' animation preference and stopped motion when the window closes.
-- Rebalanced the app header, button row, and README artwork.
-- Made the connection diagram headphone-neutral.
-- Hid completed installation controls when native playback is already installed.
+## Changes
 
-Pinned icons stay static when the app is closed. The animated mark is branding,
-not a microphone or audio-level display. The Bluetooth service and driver binaries
-are unchanged from preview 2.
+- Added the native tray menu, diagnostics viewer and daily GitHub update checks.
+- Added Android and PipeWire Opus negotiation, packetization and a libopus encoder
+  to the separate USB build. Both formats use 48 kHz stereo, 20 ms and 256 kbps CBR.
+- Corrected codec-specific rate reporting and source capability responses.
+- Removed local build paths from the release engines and stripped debug symbols.
+- Added binary privacy checks and diagnostic address/path redaction.
+- Reworked the README codec showcase and compatibility information.
 
-## Included
+All Rust tests and strict lint checks passed. The Opus DLL encoded and decoded 50
+stereo packets with channel-isolation and invalid-input checks. Its Bluetooth
+formats have not had a physical receiver test. The kernel driver binaries are
+unchanged. The service was rebuilt with private source paths remapped.
 
-- One EXE containing the native audio profile, OpenLDAC audio output, and service.
-- A paired-headphone picker that shows the associated Windows Bluetooth adapter.
-- Generic Classic A2DP Audio Sink binding, with LDAC capability negotiation.
-- 990 kbps LDAC preset. Native playback tested at 48 kHz stereo.
-- Windows volume and mute, automatic headset reconnect, and service startup with
-  Windows.
-- A removal option that restores the original Windows audio profile.
+Native LDAC remains fixed at its 990 preset. The existing WH-1000XM5/UGREEN Barrot
+music, volume/mute and reconnect tests are the only confirmed hardware combination.
+Other LDAC devices and Windows laptop radios use generic discovery and binding;
+this does not establish compatibility with every chip or headset.
 
-The XM5 and UGREEN Barrot `33FA:0010` passed music, volume/mute, headset power-cycle
-and playback after a Windows restart. Other brands and laptop radios have not had
-physical tests. Generic binding is implemented, but does not establish that every
-LDAC headset will work.
+AAC, LHDC, aptX Adaptive/LL, FastStream, LE Audio and Auracast are not implemented.
+Native headset track gestures and sleep/resume need acceptance testing. Updates
+notify and open the official download page; they do not silently install drivers.
 
-## Before installing
-
-This is an experimental, test-signed driver build for Windows 11 x64.
-It requires Windows Test Mode and administrator approval for setup.
-The EXE itself is unsigned. A clean install and removal with this new installer
-on a second PC have not yet been tested.
-
-The native service uses a fixed 990 preset. Other codecs, a native bitrate picker,
-automatic quality adjustment, battery telemetry, sleep/resume acceptance, and
-multiple simultaneous native headsets remain open. LDAC is lossy at every preset.
-
-The installer does not change boot policy, disable antivirus, or replace the
-Bluetooth radio driver. Its test certificates and staged driver packages remain
-after removal; restart before cleaning those up. Read the
-[signing explanation](https://github.com/jvnee/OpenLDAC/blob/main/docs/SIGNING.md)
-before changing Test Mode or Secure Boot.
+[Setup guide](https://github.com/jvnee/OpenLDAC/blob/main/docs/SETUP.md) ·
+[Compatibility](https://github.com/jvnee/OpenLDAC/blob/main/docs/COMPATIBILITY.md) ·
+[Third-party codec sources](https://github.com/jvnee/OpenLDAC/blob/main/docs/CODEC_LICENSES.md)

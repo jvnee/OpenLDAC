@@ -1,3 +1,10 @@
 /target/
 /.toolchain/
 /captures/
+*.pcap
+*.pcapng
+*.btsnoop
+*.etl
+*.dmp
+*.pfx
+*.p12

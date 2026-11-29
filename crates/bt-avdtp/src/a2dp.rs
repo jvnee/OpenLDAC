@@ -11,9 +11,63 @@ pub const RTP_AND_LDAC_HEADER_LEN: usize = 13;
 pub enum FixedCodec {
     Sbc(SbcConfig),
     Aptx { hd: bool },
+    Opus(OpusVariant),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpusVariant {
+    Android,
+    PipeWire,
 }
 
 impl FixedCodec {
+    /// A single 20 ms, 256 kbps CBR stereo stream. Never selects an unadvertised vendor format.
+    pub fn select_opus(
+        capabilities: &[Capability<'_>],
+        variant: OpusVariant,
+    ) -> Result<Self, Error> {
+        if !capabilities
+            .iter()
+            .any(|cap| cap.category == MEDIA_TRANSPORT && cap.bytes.is_empty())
+        {
+            return Err(Error::UnsupportedCodec);
+        }
+        let codec = Self::Opus(variant);
+        let config = codec.capability();
+        for cap in capabilities
+            .iter()
+            .filter(|cap| cap.category == MEDIA_CODEC)
+        {
+            let bytes = cap.bytes;
+            if bytes.len() != config.len() || bytes[..8] != config[..8] {
+                continue;
+            }
+            let supported = match variant {
+                OpusVariant::Android => bytes[8] & 0x92 == 0x92,
+                OpusVariant::PipeWire => {
+                    let limit = u16::from_le_bytes([bytes[15], bytes[16]]);
+                    bytes[8] >= 2 && bytes[14] & 8 != 0 && (limit == 0 || limit >= 250)
+                }
+            };
+            if supported {
+                return Ok(codec);
+            }
+        }
+        Err(Error::UnsupportedCodec)
+    }
+
+    pub fn samples_per_frame(self) -> usize {
+        if matches!(self, Self::Opus(_)) {
+            960
+        } else {
+            128
+        }
+    }
+
+    pub fn bitrate_kbps(self) -> usize {
+        self.frame_bytes() * 8 * 48 / self.samples_per_frame()
+    }
+
     pub fn select_aptx(capabilities: &[Capability<'_>], hd: bool) -> Result<Self, Error> {
         let codec = Self::Aptx { hd };
         let config = codec.capability();
@@ -38,6 +92,13 @@ impl FixedCodec {
             Self::Sbc(config) => config.capability().to_vec(),
             Self::Aptx { hd: false } => vec![0, 0xff, 0x4f, 0, 0, 0, 1, 0, 0x12],
             Self::Aptx { hd: true } => vec![0, 0xff, 0xd7, 0, 0, 0, 0x24, 0, 0x12, 0, 0, 0, 0],
+            Self::Opus(OpusVariant::Android) => vec![0, 0xff, 0xe0, 0, 0, 0, 1, 0, 0x92],
+            Self::Opus(OpusVariant::PipeWire) => {
+                let mut config = vec![0; 26];
+                config[..8].copy_from_slice(&[0, 0xff, 0xf1, 5, 0, 0, 5, 0x10]);
+                config[8..17].copy_from_slice(&[2, 1, 3, 0, 0, 0, 8, 250, 0]);
+                config
+            }
         }
     }
 
@@ -46,6 +107,7 @@ impl FixedCodec {
             Self::Sbc(config) => config.frame_bytes(),
             Self::Aptx { hd: false } => 128,
             Self::Aptx { hd: true } => 192,
+            Self::Opus(_) => 640,
         }
     }
 
@@ -54,6 +116,8 @@ impl FixedCodec {
             Self::Sbc(config) => config.name(),
             Self::Aptx { hd: false } => "aptX",
             Self::Aptx { hd: true } => "aptX-HD",
+            Self::Opus(OpusVariant::Android) => "Opus",
+            Self::Opus(OpusVariant::PipeWire) => "Opus-PipeWire",
         }
     }
 }
@@ -265,6 +329,21 @@ impl RtpStream {
     ) -> Result<Vec<u8>, MediaError> {
         if let FixedCodec::Sbc(config) = codec {
             return self.sbc_transport_packet(frames, config.frame_bytes(), mtu);
+        }
+        if matches!(codec, FixedCodec::Opus(_)) {
+            if frames.len() != 640 || samples != 960 {
+                return Err(MediaError::Frames);
+            }
+            if frames.len() + 13 > usize::from(mtu) {
+                return Err(MediaError::Mtu);
+            }
+            let mut packet = Vec::with_capacity(653);
+            self.write_header(&mut packet);
+            packet.push(1); // One complete unfragmented Opus packet.
+            packet.extend_from_slice(frames);
+            self.sequence = self.sequence.wrapping_add(1);
+            self.timestamp = self.timestamp.wrapping_add(samples);
+            return Ok(packet);
         }
         let header = if matches!(codec, FixedCodec::Aptx { hd: true }) {
             12

@@ -76,6 +76,7 @@ pub(super) fn produce(
     }
     let mut encoder = Stereo48::new(quality);
     let mut fixed_encoder = fixed.map(sbc_encoder::FixedEncoder::new).transpose()?;
+    let hop = fixed.map_or(HOP, FixedCodec::samples_per_frame);
     let mut ceiling = quality;
     let mut depth = fixed.map(|codec| match codec {
         FixedCodec::Aptx { hd: true } => PcmDepth::Bits24,
@@ -132,7 +133,15 @@ pub(super) fn produce(
             encoder.set_quality(quality);
         }
         let frame_bytes = fixed.map_or_else(|| quality.frame_bytes(), FixedCodec::frame_bytes);
-        let frames_per_packet = (payload_limit / frame_bytes).min(15);
+        let frames_per_packet =
+            (payload_limit / frame_bytes).min(if matches!(fixed, Some(FixedCodec::Opus(_))) {
+                1
+            } else {
+                15
+            });
+        if frames_per_packet == 0 {
+            return Err("Media MTU cannot fit one encoded frame".into());
+        }
         let measure = Instant::now();
         capture.drain(&mut samples)?;
         let excess = samples.len().saturating_sub(CAPTURE_BUFFER_FRAMES);
@@ -142,9 +151,9 @@ pub(super) fn produce(
         let measure = Instant::now();
         let mut encoded = Vec::with_capacity(frames_per_packet * frame_bytes);
         for _ in 0..frames_per_packet {
-            let mut left = [0.0; HOP];
-            let mut right = [0.0; HOP];
-            for (l, r) in left.iter_mut().zip(&mut right) {
+            let mut left = [0.0; 960];
+            let mut right = [0.0; 960];
+            for (l, r) in left[..hop].iter_mut().zip(&mut right[..hop]) {
                 let frame = samples.pop_front().unwrap_or([0.0; 2]);
                 [*l, *r] = match depth {
                     Some(depth) => frame.map(|sample| depth.quantize(sample)),
@@ -152,17 +161,20 @@ pub(super) fn produce(
                 };
             }
             if let Some(encoder) = &mut fixed_encoder {
-                encoder.append(left, right, &mut encoded)?;
+                encoder.append(&left[..hop], &right[..hop], &mut encoded)?;
             } else {
                 encoded.extend(
                     encoder
-                        .encode(&left, &right)
+                        .encode(
+                            left[..HOP].try_into().expect("fixed LDAC hop"),
+                            right[..HOP].try_into().expect("fixed LDAC hop"),
+                        )
                         .map_err(|error| format!("Encode Windows audio: {error:?}"))?,
                 );
             }
         }
         max_encode = max_encode.max(measure.elapsed());
-        let batch_samples = (frames_per_packet * HOP) as u64;
+        let batch_samples = (frames_per_packet * hop) as u64;
         match sender.try_send(Batch {
             bytes: encoded,
             samples: batch_samples,

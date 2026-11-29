@@ -51,7 +51,7 @@ class OpenLdacSetup {
             }
             if (args.Length != 0) return 2;
             BuildWindow();
-            new Application().Run(window);
+            using (var companion = new DesktopCompanion(window, Installed)) new Application().Run(window);
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message, "OpenLDAC", MessageBoxButton.OK, MessageBoxImage.Information);

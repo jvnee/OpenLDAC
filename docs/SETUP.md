@@ -47,8 +47,8 @@ explains how Windows handles this setting.
 ## 2. Install
 
 1. Pair your headphones in Windows Bluetooth settings and leave them turned on.
-2. Download `OpenLDAC-Setup-0.1.0-preview.3.exe` from
-   [Releases](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.3).
+2. Download `OpenLDAC-Setup-0.1.0-preview.4.exe` from
+   [Releases](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.4).
 3. Open the EXE and select your headphones. Read the test-certificate notice,
    check the consent box, and choose **Install native playback**. Approve the
    Windows administrator prompt.
@@ -97,6 +97,17 @@ bcdedit /set testsigning off
 Re-enable Secure Boot in firmware if you disabled it for this test.
 
 ## If music does not play
+
+The app's **Diagnostics** button shows native service status and recent Windows
+Application-log events. Bluetooth addresses and user-folder paths are redacted
+from its copyable report; review the text before posting it. The native profile
+does not expose raw HCI capture, RSSI or AFH controls. Windows manages the radio.
+
+When playback is installed, closing or minimizing the app keeps it in the system
+tray. Use its menu to reopen it or choose **Exit app**. Exiting does not stop the
+Windows playback service. Update checks run on launch and daily while the tray
+app runs; **Updates** opens the official download page for a newer build. Driver
+updates are not installed silently.
 
 - Check that Windows is using **Headphones (OpenLDAC Audio)** and is not muted.
 - Keep the headset close to the adapter. This preview fixes LDAC at its highest

@@ -7,8 +7,8 @@ $patterns = @{
     'GitHub token' = 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}'
     'API token' = 'sk-[A-Za-z0-9_-]{24,}|xox[baprs]-[A-Za-z0-9-]{20,}'
     'AWS access key' = 'AKIA[0-9A-Z]{16}'
-    'machine path' = '[A-Za-z]:\\Users\\[^\\\s"<>]+'
-    'machine name' = 'DESKTOP-[A-Za-z0-9]{5,}'
+    'machine path' = '[A-Za-z]:[\\/]Users[\\/][^\\/\s"<>]+'
+    'machine name' = 'DESKTOP-[A-Z0-9]{5,15}'
 }
 $findings = [Collections.Generic.List[string]]::new()
 Push-Location $root
@@ -23,18 +23,19 @@ try {
         if ($path -match '\.(jpg|jpeg|png|gif|ico|woff2?)$') { continue }
         $content = [IO.File]::ReadAllText($full)
         foreach ($kind in $patterns.Keys) {
-            if ($content -match $patterns[$kind]) { $findings.Add("${kind}: $path (value withheld)") }
+            if ($content -cmatch $patterns[$kind]) { $findings.Add("${kind}: $path (value withheld)") }
         }
     }
     if ($History) {
+        $publicRefs = @('main') + @(git for-each-ref --format='%(refname)' refs/tags)
         foreach ($kind in $patterns.Keys) {
-            $commits = @(git log main --format='%h' "-G$($patterns[$kind])" -- .)
+            $commits = @(git log @publicRefs --format='%h' "-G$($patterns[$kind])" -- .)
             if ($LASTEXITCODE) { throw 'Could not scan Git history.' }
             if ($commits.Count) { $findings.Add("Historical ${kind}: $($commits -join ', ') (values withheld)") }
         }
     }
     if ($findings.Count) { throw ($findings -join [Environment]::NewLine) }
     "Scanned $($files.Count) public source files. No matching credentials, private-key files, machine paths, or desktop names."
-    if ($History) { 'The same patterns passed across main-branch history.' }
+    if ($History) { 'The same patterns passed across main-branch and public-tag history.' }
     'Windows API calls, public documentation links, and the GitHub author identity remain part of the project.'
 } finally { Pop-Location }

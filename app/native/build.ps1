@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string] $RenderPackage,
     [Parameter(Mandatory)][string] $ServiceBinary,
     [string] $OutputDirectory = 'target/release-native',
-    [string] $Version = '0.1.0-preview.3'
+    [string] $Version = '0.1.0-preview.4'
 )
 $ErrorActionPreference='Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[a-z0-9.]+)?$') { throw 'Use a release version.' }
@@ -35,14 +35,15 @@ try {
     $payload=Join-Path $output 'payload.zip'
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $payload -Force
     $framework=Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'
-    $references=@('System.Xaml.dll','System.ServiceProcess.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
+    $references=@('System.Xaml.dll','System.ServiceProcess.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Net.Http.dll','System.Web.Extensions.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
     $references+=@('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll') | ForEach-Object { "/reference:$(Join-Path $framework "WPF/$_")" }
     $exe=Join-Path $output "OpenLDAC-Setup-$Version.exe"
+    $notices = Join-Path $repo 'release/THIRD_PARTY_NOTICES.txt'
     $versionSource = Join-Path $output 'ReleaseVersion.cs'
     'internal static class ReleaseVersion {{ public const string Value = "{0}"; }}' -f $Version | Set-Content -LiteralPath $versionSource -Encoding UTF8
-    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
+    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
     $sources += Join-Path $repo 'app/branding/BrandMotion.cs'
-    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/win32icon:$repo/app/OpenLDAC.ico" @sources
+    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/resource:$repo/LICENSE,LICENSE.txt" "/resource:$notices,THIRD_PARTY_NOTICES.txt" "/win32icon:$repo/app/OpenLDAC.ico" @sources
     if ($LASTEXITCODE) { throw 'The native setup build failed.' }
     $check=Start-Process -FilePath $exe -ArgumentList '--verify' -PassThru -Wait
     if ($check.ExitCode) { throw 'The embedded package verification failed.' }
