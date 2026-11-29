@@ -17,6 +17,10 @@ Microsoft production signature.
 
 ## Changes
 
+- Tested XM5 USB SBC joint stereo and dual channel at bitpool 27. Dual-channel
+  music was steady at about 360 kbps. The higher-rate XQ preset remains
+  experimental; the normal path respects the receiver's advertised limit.
+
 - Removed a redundant dual-channel encoder pass that accessed beyond its
   scale-factor arrays. Independent FFmpeg checks passed for dual-channel,
   stereo and joint-stereo fixtures. The app explains how to return to ordinary

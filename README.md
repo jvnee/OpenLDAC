@@ -50,8 +50,8 @@ installation, removal, signing requirements and troubleshooting.
 | Codec | Native installer | USB app | Current format |
 | --- | --- | --- | --- |
 | **LDAC** | Tested | Tested | Native: 990 kbps preset, 48 kHz stereo. USB: 330 / 660 / 990 kbps, 48 kHz. |
-| SBC | — | Implemented, experimental | 48 kHz; configurable blocks, subbands, allocation and live bitpool. |
-| SBC XQ | — | Implemented, experimental | Defaults to 48 kHz dual channel, bitpool 38, 492 kbps; customizable. |
+| SBC | — | Tested on two devices; experimental | 48 kHz; configurable blocks, subbands, allocation and live bitpool. |
+| SBC XQ | — | Implemented, experimental | 48 kHz dual channel; bitpool 38 targets 492 kbps. Clamped to the receiver limit unless overridden. |
 | aptX | — | Implemented, experimental | 384 kbps, 48 kHz stereo. |
 | aptX HD | — | Implemented, experimental | 576 kbps, 48 kHz stereo, 24-bit encoder input. |
 | Opus (Android) | — | Implemented, lab-tested | 256 kbps CBR, 48 kHz stereo, 20 ms packets. |

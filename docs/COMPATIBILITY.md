@@ -51,6 +51,12 @@ from packet timing. An override test played steadily at bitpool 51 (about
 SBC XQ and values above a receiver's advertised bitpool remain experimental.
 Accepted configuration and packet counters alone do not establish audible playback.
 
+Sony WH-1000XM5 USB SBC playback was also tested at 48 kHz: joint stereo at
+bitpool 27 (about 201 kbps), and dual channel at bitpool 27 (about 360 kbps).
+The dual-channel stream was reported steady. This validates dual-channel SBC at
+that setting, not the higher-rate XQ preset. Keep the receiver's advertised limit
+unless you are deliberately testing an override.
+
 ## Report a test
 
 Include your Windows build, headset model, Bluetooth chip/USB ID, sample rate,
