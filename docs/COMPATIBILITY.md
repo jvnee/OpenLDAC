@@ -43,6 +43,10 @@ Its code includes Barrot `33FA:0010` and `33FA:0012`, experimental CSR
 These IDs are not the native preview's compatibility list. Intel firmware must
 remain operational across that handoff. See [USB fallback](USB_FALLBACK.md).
 
+Soundcore Mini 3 SBC playback at 48 kHz joint stereo was tested with the UGREEN
+Barrot adapter. A 60-second listening test passed after separating capture polling
+from packet timing. This confirms that combination, not every Soundcore model.
+
 ## Report a test
 
 Include your Windows build, headset model, Bluetooth chip/USB ID, sample rate,

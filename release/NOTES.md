@@ -17,6 +17,12 @@ Microsoft production signature.
 
 ## Changes
 
+- Fixed SBC capture overruns by separating WASAPI polling from codec packet
+  timing, requesting a larger capture buffer and scoping finer Windows timing to
+  playback. Soundcore Mini 3 SBC music passed a 60-second listening test with the
+  UGREEN Barrot adapter. This change is in the USB package; the native installer
+  remains unchanged.
+
 - Updated the USB app in this release with SBC block size, subbands,
   Loudness/SNR allocation, a live bitpool slider and a device-maximum override.
   Reconnect after changing format options or enabling the override. Receiver,

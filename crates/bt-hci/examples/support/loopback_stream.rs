@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Threading::{
 
 const HOP: usize = Rate::Hz48000.samples_per_channel() as usize;
 const CAPTURE_BUFFER_FRAMES: usize = 48_000 / 8;
+const CAPTURE_POLL: Duration = Duration::from_millis(2);
 
 #[path = "sbc_encoder.rs"]
 mod sbc_encoder;
@@ -85,10 +86,12 @@ pub(super) fn produce(
     });
     let mut adaptive = false;
     let mut samples = VecDeque::new();
-    let mut origin = Instant::now() + Duration::from_millis(32);
+    let mut origin = Instant::now() + Duration::from_millis(64);
     let mut encoded_samples = 0;
     let mut next_setting = Instant::now();
     let mut dropped = 0;
+    let mut missing_samples = 0_u64;
+    let mut discarded_samples = 0_u64;
     let mut max_capture = Duration::ZERO;
     let mut max_encode = Duration::ZERO;
     loop {
@@ -98,7 +101,18 @@ pub(super) fn produce(
         if delay >= Duration::from_millis(32) {
             origin += delay;
         }
-        std::thread::sleep((origin + offset).saturating_duration_since(now));
+        // Capture cadence must not depend on codec packet duration. Low SBC
+        // bitpools can put 40 ms in one packet, longer than an engine period.
+        while Instant::now() < origin + offset {
+            let measure = Instant::now();
+            capture.drain(&mut samples)?;
+            max_capture = max_capture.max(measure.elapsed());
+            std::thread::sleep(
+                (origin + offset)
+                    .saturating_duration_since(Instant::now())
+                    .min(CAPTURE_POLL),
+            );
+        }
         if now >= next_setting {
             if let Some(FixedCodec::Sbc(config)) = fixed {
                 next_setting = now + Duration::from_millis(100);
@@ -160,6 +174,7 @@ pub(super) fn produce(
         let measure = Instant::now();
         capture.drain(&mut samples)?;
         let excess = samples.len().saturating_sub(CAPTURE_BUFFER_FRAMES);
+        discarded_samples += excess as u64;
         samples.drain(..excess);
         max_capture = max_capture.max(measure.elapsed());
 
@@ -169,7 +184,10 @@ pub(super) fn produce(
             let mut left = [0.0; 960];
             let mut right = [0.0; 960];
             for (l, r) in left[..hop].iter_mut().zip(&mut right[..hop]) {
-                let frame = samples.pop_front().unwrap_or([0.0; 2]);
+                let frame = samples.pop_front().unwrap_or_else(|| {
+                    missing_samples += 1;
+                    [0.0; 2]
+                });
                 [*l, *r] = match depth {
                     Some(depth) => frame.map(|sample| depth.quantize(sample)),
                     None => frame,
@@ -205,9 +223,13 @@ pub(super) fn produce(
         encoded_samples += batch_samples;
     }
     println!(
-        "Capture used a bounded queue. Dropped {dropped} full batches. Longest capture and encode steps: {:.1} and {:.1} ms.",
+        "Capture used a bounded queue. Dropped {dropped} full batches. Missing PCM frames: {missing_samples}. Longest capture and encode steps: {:.1} and {:.1} ms.",
         max_capture.as_secs_f64() * 1000.0,
         max_encode.as_secs_f64() * 1000.0
+    );
+    let (captured, discontinuities) = capture.capture_counts();
+    println!(
+        "OPENLDAC_CAPTURE frames={captured} discontinuities={discontinuities} discarded={discarded_samples}"
     );
     Ok(())
 }
@@ -226,7 +248,16 @@ fn read_settings(path: &std::path::Path) -> Option<String> {
     (value.len() <= 64).then_some(value)
 }
 
-pub(super) struct AudioPriority(HANDLE);
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+    fn timeEndPeriod(period: u32) -> u32;
+}
+
+pub(super) struct AudioPriority {
+    task: HANDLE,
+    fine_timer: bool,
+}
 
 impl AudioPriority {
     pub(super) fn enter() -> Self {
@@ -240,15 +271,23 @@ impl AudioPriority {
                 std::io::Error::last_os_error()
             );
         }
-        Self(handle)
+        // Scope the finer scheduling request to active audio, including failure paths.
+        let fine_timer = unsafe { timeBeginPeriod(1) } == 0;
+        Self {
+            task: handle,
+            fine_timer,
+        }
     }
 }
 
 impl Drop for AudioPriority {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if self.fine_timer {
+            unsafe { timeEndPeriod(1) };
+        }
+        if !self.task.is_null() {
             // This is the same thread and the task handle returned by MMCSS.
-            unsafe { AvRevertMmThreadCharacteristics(self.0) };
+            unsafe { AvRevertMmThreadCharacteristics(self.task) };
         }
     }
 }

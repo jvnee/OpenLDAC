@@ -40,6 +40,11 @@ The OpenLDAC driver path supports Barrot `33FA:0010` and `33FA:0012`, with exper
 
 ## SBC controls
 
+Capture polling is independent of packet duration. The USB engine requests a
+100 ms WASAPI buffer and drains it every 2 ms between encode deadlines; it scopes
+Windows' finer timer resolution to active playback. These defaults apply to all
+codecs and receivers. Users do not need to tune capture timing for each speaker.
+
 Choose **SBC** or **SBC XQ** and open **Format options** for block size
 (4/8/12/16), subbands (4/8), and Loudness/SNR allocation. These are negotiated with the receiver;
 reconnect after changing them. Unsupported formats are rejected instead of

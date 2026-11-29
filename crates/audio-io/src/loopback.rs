@@ -28,9 +28,14 @@ pub struct Loopback {
     endpoint: Endpoint,
     format: PcmFormat,
     sample_rate: u32,
+    captured_frames: u64,
+    discontinuities: u64,
 }
 
 impl Loopback {
+    pub fn capture_counts(&self) -> (u64, u64) {
+        (self.captured_frames, self.discontinuities)
+    }
     pub fn pcm_format(&self) -> PcmFormat {
         self.format
     }
@@ -67,7 +72,9 @@ impl Loopback {
                 .Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
                     AUDCLNT_STREAMFLAGS_LOOPBACK,
-                    0,
+                    // SBC packets may span 40 ms. The default engine buffer can
+                    // be shorter than the interval between producer drains.
+                    1_000_000,
                     0,
                     format.0,
                     None,
@@ -87,6 +94,8 @@ impl Loopback {
                 endpoint,
                 format: pcm,
                 sample_rate,
+                captured_frames: 0,
+                discontinuities: 0,
             })
         }
     }
@@ -128,7 +137,9 @@ impl Loopback {
         if frames == 0 {
             return Ok(());
         }
+        self.captured_frames += frames as u64;
         if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+            self.discontinuities += 1;
             output.clear();
         }
         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
