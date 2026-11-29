@@ -51,7 +51,7 @@ need Rust, the WDK, or a separate driver download.
 <details>
 <summary>See the setup window</summary>
 
-<p align="center"><img src="docs/assets/setup.jpg" width="680" alt="The OpenLDAC native preview installer, captured from the running Windows application."></p>
+<p align="center"><img src="docs/assets/setup-window.jpg" width="680" alt="The OpenLDAC native preview installer, captured from the running Windows application."></p>
 
 The numbers in setup describe the configured preset and tested format. They are
 not a live bitrate meter.
