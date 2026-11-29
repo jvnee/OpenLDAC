@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="340" viewBox="0 0 1440 340" role="img" aria-labelledby="title desc">
+<title id="title">Windows audio to LDAC, with the app closed</title><desc id="desc">Windows sends audio to the OpenLDAC output. The native background service encodes it, and the Windows Bluetooth stack carries it to the XM5. Moving dots illustrate the path; they are not live telemetry.</desc>
+<rect x="1" y="1" width="1438" height="338" rx="32" fill="#171717" stroke="#363636"/>
+<text x="48" y="65" fill="#ddd" font-family="Segoe UI,Arial,sans-serif" font-size="25" font-weight="600">The app can stay closed.</text>
+<text x="48" y="100" fill="#999" font-family="Segoe UI,Arial,sans-serif" font-size="18">Your Bluetooth adapter stays on its Windows driver.</text>
+<g fill="#252525" stroke="#424242"><rect x="48" y="150" width="282" height="115" rx="24"/><rect x="420" y="150" width="282" height="115" rx="24"/><rect x="792" y="150" width="282" height="115" rx="24"/><rect x="1164" y="150" width="228" height="115" rx="24"/></g>
+<g fill="#eee" font-family="Segoe UI,Arial,sans-serif" font-size="22"><text x="74" y="196">Windows audio</text><text x="446" y="196">OpenLDAC service</text><text x="818" y="196">Windows Bluetooth</text><text x="1190" y="196">Your XM5</text></g>
+<g fill="#999" font-family="Segoe UI,Arial,sans-serif" font-size="17"><text x="74" y="230">Volume and mute included</text><text x="446" y="230">LDAC encoding</text><text x="818" y="230">Native profile driver</text><text x="1190" y="230">Turn on to reconnect</text></g>
+<g stroke="#555" stroke-width="2" fill="none"><path d="M344 207h62m310 0h62m310 0h62"/><path d="m398 201 8 6-8 6m372-12 8 6-8 6m372-12 8 6-8 6"/></g>
+<g fill="#ddd"><circle r="3" cx="344" cy="207"><animate attributeName="cx" values="344;406" dur="2s" repeatCount="indefinite"/><animate attributeName="opacity" values="0;1;1;0" dur="2s" repeatCount="indefinite"/></circle><circle r="3" cx="716" cy="207"><animate attributeName="cx" values="716;778" dur="2s" begin=".3s" repeatCount="indefinite"/><animate attributeName="opacity" values="0;1;1;0" dur="2s" begin=".3s" repeatCount="indefinite"/></circle><circle r="3" cx="1088" cy="207"><animate attributeName="cx" values="1088;1150" dur="2s" begin=".6s" repeatCount="indefinite"/><animate attributeName="opacity" values="0;1;1;0" dur="2s" begin=".6s" repeatCount="indefinite"/></circle></g>
+<text x="48" y="309" fill="#777" font-family="Segoe UI,Arial,sans-serif" font-size="15">Connection diagram · not a live status display</text>
+</svg>

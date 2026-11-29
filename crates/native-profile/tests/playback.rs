@@ -11,6 +11,30 @@ enum Exchange {
 }
 
 #[test]
+fn a_headset_without_ldac_is_rejected_before_opening_media() {
+    let (mut device, history) = headset(895);
+    // A standards-compliant SBC sink from any brand is not an LDAC sink.
+    device.replies = VecDeque::from([
+        vec![0x02, 1, 0x08, 8],
+        vec![0x12, 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53],
+    ]);
+    let error = LdacSession::prepare(device, Rate::Hz48000, Quality::Kbps990)
+        .err()
+        .expect("SBC-only headphones must not be configured as LDAC");
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let operations = history.borrow();
+    assert!(
+        !operations
+            .iter()
+            .any(|event| matches!(event, Exchange::Open(Channel::Media)))
+    );
+    assert!(matches!(
+        operations.last(),
+        Some(Exchange::Close(Channel::Signalling))
+    ));
+}
+
+#[test]
 fn answers_the_headsets_discover_before_waiting_for_our_discover_reply() {
     let (mut device, history) = headset(672);
     // The XM5 opens signalling and asks Discover before replying to ours.

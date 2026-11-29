@@ -1,68 +1,110 @@
-# OpenLDAC for Windows
+<p align="center">
+  <img src="docs/assets/hero.svg" width="100%" alt="OpenLDAC. Your headphones. Windows. LDAC. Turn them on. Keep the app closed.">
+</p>
 
-OpenLDAC sends Windows audio to Bluetooth headphones. LDAC playback has been tested with the Sony WH-1000XM5 and a UGREEN Bluetooth 5.4 adapter (`33FA:0010`). The app works from the profiles reported by the headphones, so it can also connect to compatible speakers and headsets from other brands.
+<p align="center">
+  <a href="https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.1"><img src="docs/assets/download.svg" width="240" height="56" alt="Download the Windows preview"></a>
+  <a href="docs/SETUP.md"><img src="docs/assets/guide.svg" width="182" height="56" alt="Read the setup guide"></a>
+</p>
 
-## Windows app
+<p align="center">Windows 11 x64 · native preview · Test Mode required</p>
 
-Run the build from the repository root with Rust and .NET Framework 4.8 installed.
+OpenLDAC sends Windows audio to LDAC headphones. Install the native preview, choose
+**Headphones (OpenLDAC Audio)** in Windows Sound, and turn your headphones on.
+The background service reconnects with the desktop app closed.
+
+This is an experimental driver release. The WH-1000XM5 and UGREEN Barrot
+`33FA:0010` passed music playback at the 990 kbps preset, Windows volume and mute,
+headset power-cycle reconnect, and playback after a Windows restart. Other
+headphones and laptop radios are experimental. A clean install with the new
+setup EXE on a second PC has not been tested.
+
+## How it works
+
+<img src="docs/assets/connection.svg" width="100%" alt="Windows audio flows through the OpenLDAC background service and native Windows Bluetooth profile to the headphones. This animation is a diagram, not live telemetry.">
+
+Your music goes to the OpenLDAC Windows audio output. A background service
+captures that output, encodes LDAC, and sends it through the native Bluetooth
+audio profile. Windows keeps its Bluetooth radio driver and pairing.
+
+The service starts with Windows. Once setup is done, you do not need to keep the
+app open or approve an administrator prompt each time you listen. Windows volume
+and mute work. LDAC is lossy, including at 990 kbps.
+
+## Setup
+
+1. Read the [Test Mode requirements](docs/SETUP.md#1-prepare-windows).
+2. Pair your headphones in Windows Bluetooth.
+3. Run the [setup EXE](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.1),
+   select your headphones, accept the test-certificate notice, and install.
+4. Select **Headphones (OpenLDAC Audio)** in Windows Sound and play music.
+
+After that, turn your headphones on normally. The background service handles the
+connection. To remove it, open the same EXE, choose **Remove playback**, and restart.
+
+The [full guide](docs/SETUP.md) covers boot settings, installation, removal and
+troubleshooting. The setup EXE includes the driver files and service; you do not
+need Rust, the WDK, or a separate driver download.
+
+<details>
+<summary>See the setup window</summary>
+
+<p align="center"><img src="docs/assets/setup.jpg" width="680" alt="The OpenLDAC native preview installer, captured from the running Windows application."></p>
+
+The numbers in setup describe the configured preset and tested format. They are
+not a live bitrate meter.
+
+</details>
+
+## Headphones and adapters
+
+Choose a paired Classic Bluetooth audio device in setup. OpenLDAC checks the
+headset's advertised codec capabilities before sending media. The native path
+works through the Windows radio driver, so it has no USB chip allowlist.
+
+| | Current status |
+| --- | --- |
+| Sony WH-1000XM5 + UGREEN Barrot `33FA:0010` | Tested at 48 kHz stereo, 990 preset, including reconnect and playback after restart. |
+| Other headphones or speakers with LDAC | Generic selection and A2DP binding implemented. Physical testing needed. |
+| Laptop Bluetooth from Intel, Realtek, MediaTek, Qualcomm, and other vendors | Uses the installed Windows Bluetooth driver. Compatibility still needs testing on each radio/driver combination. |
+| Headphones without LDAC | Keep the original Windows audio driver. The native preview does not encode AAC, SBC, or aptX. |
+
+Only one native headset can be bound at a time in this preview. Check the exact
+headphone model's codec support; a brand name does not establish LDAC support.
+See the [compatibility notes](docs/COMPATIBILITY.md).
+
+## What still needs work
+
+The native service currently uses a fixed 990 kbps preset. Native quality
+selection, automatic bitrate adjustment, battery telemetry, sleep/resume,
+multiple headsets, and other native codecs remain open. The older USB fallback
+has a separate GUI and experimental SBC/aptX encoders; those controls do not
+configure the native service.
+
+The drivers are locally test-signed. Importing a certificate does not make them
+Microsoft-signed or grant an unlimited software license. Turning Test Mode off
+can prevent these drivers from loading after restart. Read
+[driver signing explained](docs/SIGNING.md) before changing that setting.
+
+## Build and contribute
+
+The native pieces are in `driver/windows`, `crates/native-profile`, and
+`app/native`. The driver uses WDF and Windows Bluetooth profile interfaces.
+The service uses a dedicated WASAPI output, buffered capture, and LDAC encoding
+on a separate thread from Bluetooth delivery.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File app/build.ps1
-& .\target\OpenLDAC\OpenLDAC.exe
-```
-
-Keep the files in `target/OpenLDAC` together. Select an adapter and a headset. On first use, Windows approval installs the playback files under Program Files. Setup leaves the Bluetooth driver alone. Use **Pair and play** to create or repair an OpenLDAC pairing. It replaces the saved key after the new pairing succeeds. Use **Start playback** if the headset is already paired with OpenLDAC.
-
-OpenLDAC captures the default Windows playback output and follows its volume and mute controls. The stream panel reports the codec, sample rate, channel mode, PCM bit depth and a three-second average of encoded audio sent to the controller. It shows controller link quality during playback. The battery icon displays the percentage Windows last reported, when available.
-
-The [bitrate report](docs/BITRATE_REPORT.md) distinguishes the requested preset, active codec mode and measured send rate. The [native driver status](docs/STATUS.md#windows-native-profile-feasibility) describes the Windows-owned-radio path and its current test requirements.
-
-**Start playback** prepares the selected adapter after one Windows approval per listening session. With a saved OpenLDAC pairing, you can start with the headphones off. Leave OpenLDAC open and turn them on when you want to listen. If the link drops, the app waits and reconnects in the same session. Stop playback or close the app to return the adapter to Windows. If Windows already has the headphones connected, disconnect them in Windows or turn them off before starting. Some headsets keep just one bond for a radio address, so Windows and OpenLDAC pairings may require separate radios.
-
-With a saved OpenLDAC pairing and a Barrot USB adapter, **Driver options → Start LDAC at Windows sign-in** starts background playback now and at future sign-ins using the selected LDAC bitrate. Setup needs administrator approval once. The background task takes over that USB adapter and waits for the headphones with the app closed. **Turn off background playback** stops it and returns the adapter to Windows. A live reboot test with the UGREEN adapter and WH-1000XM5 played Windows music at the 990 kbps preset.
-
-LDAC runs at 48 kHz stereo. Choose 330, 660 or 990 kbps and 16-, 24- or 32-bit input precision. Both settings can change during playback. If you turn on **Auto bitrate**, the selected bitrate becomes the ceiling. OpenLDAC steps down when the signal stays weak or packets back up, then steps back up as the link clears. Windows controls the format of the source mix.
-
-**Auto (prefer LDAC)** checks the headset's codec capabilities at 48 kHz stereo and prefers LDAC, then aptX HD, aptX, and SBC. You can also select a codec explicitly. aptX, aptX HD, SBC, and SBC XQ are experimental. aptX HD uses 24-bit PCM input. aptX, SBC, and SBC XQ use 16-bit input. XQ requires a headset that advertises the required mode and bitpool. Install Zig or set `OPENLDAC_ZIG` before building to include the optional encoders. Their sources and licenses are in [`vendor/aptx`](vendor/aptx) and [`vendor/sbc`](vendor/sbc).
-
-OpenLDAC starts in Windows Bluetooth mode unless you saved a different adapter with the connection prompt. Select a compatible adapter to use OpenLDAC playback. OpenLDAC temporarily takes over that adapter through WinUSB. **Disconnect** ends playback and restores Windows Bluetooth. If recovery is pending, use **Driver options → Restore Windows Bluetooth**. Reconnect an unplugged adapter in its original USB port first. For a Barrot USB adapter with ID 33FA:0010 and no recovery record, OpenLDAC can use the original Barrot driver if it is still installed. Pairing in OpenLDAC can replace a Windows pairing on the same radio. If Windows sees the headphones after a restore and still cannot connect, remove just those headphones in Windows Bluetooth settings and pair them again in Windows.
-
-The OpenLDAC driver path supports Barrot `33FA:0010` and `33FA:0012`, with experimental support for CSR `0A12:0001` and Intel laptop controllers `8087:0026`, `8087:0029`, `8087:0032`, and `8087:0033`. The Intel path requires operational firmware to survive the handoff. Choose **Windows Bluetooth (built-in or USB)** to keep a laptop or other radio on its Windows driver. Windows handles playback and picks the codec in that mode. More OpenLDAC codecs, more radio families, selectable sample rates, direct LE Audio and Auracast remain open.
-
-## Run the checks
-
-Use PowerShell 7 from the repository root. The two PowerShell probes work without Rust. The remaining checks need Rust 1.85 or later, plus `rustfmt` and `clippy`.
-
-```powershell
-./tools/probe-winsock.ps1
-./tools/measure-loopback.ps1 -TestTone
 cargo fmt --all -- --check
 cargo build --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 ```
 
-Build and run the Windows release diagnostic from the same directory.
+See [build status](docs/STATUS.md), [native playback results](docs/NATIVE_PLAYBACK_REPORT.md),
+[the bridge ABI](docs/DRIVER_IOCTL.md), and [USB fallback instructions](docs/USB_FALLBACK.md).
+Report compatibility results in [Issues](https://github.com/jvnee/OpenLDAC/issues),
+with personal details removed from logs.
 
-```powershell
-cargo build --locked --release -p bt-hci --example probe-winusb
-& .\target\release\examples\probe-winusb.exe --status
-```
-
-`--status` reads the radios Windows owns without switching drivers. To probe a controller that already uses WinUSB, pass its USB interface path. Use `--inquiry` for a Classic scan, `--name <12-digit Bluetooth address>` to check a name, or `--link <12-digit Bluetooth address>` to test opening and closing the Classic data link. `--avdtp <12-digit Bluetooth address>` checks audio capabilities and uses a saved OpenLDAC bond when one exists.
-
-`--pair <12-digit Bluetooth address>` creates an OpenLDAC bond and reads audio capabilities. Run it from a terminal so you can confirm the pairing. Use `--yes` for a scripted test you have already approved. OpenLDAC encrypts link keys with Windows DPAPI and keeps them separate from Windows pairings.
-
-Append `--clip <file.ldac>` to `--pair` or `--avdtp` to try a short reference tone over a secured link. The probe accepts up to 10 seconds of raw stereo LDAC frames at one sample rate. See the [reference clip instructions](docs/LDAC_BITSTREAM.md#reference-playback-clips) for generating a quiet test file.
-
-For an experimental Windows audio stream, append `--loopback 660` or `--loopback 990` to `--avdtp` after creating an OpenLDAC bond. Windows loopback uses the default multimedia output and needs a 48 kHz stereo mix. Run the executable with just `--audio-format` to check the mix without recording audio or taking over the Bluetooth adapter. Stop a live stream with Ctrl+C or use `--seconds 30` for a timed test. Both bitrates played Windows music through the UGREEN Barrot and XM5 in separate 30-second tests.
-
-The loopback probe plays a quiet 440 Hz tone with `-TestTone` and reports audio levels. For the Barrot controller probe and remaining physical tests, see the [build status](docs/STATUS.md). See [decisions](docs/DECISIONS.md), [specification notes](docs/SPEC_NOTES.md), and the [LDAC bitstream notebook](docs/LDAC_BITSTREAM.md) for engineering context.
-
-To use the workspace-local Rust toolchain on this machine, set these variables in your PowerShell session before running the Cargo commands:
-
-```powershell
-$env:RUSTUP_HOME = Join-Path $PWD '.toolchain/rustup'
-$env:CARGO_HOME = Join-Path $PWD '.toolchain/cargo'
-$env:Path = "$(Join-Path $env:CARGO_HOME 'bin');$env:Path"
-```
+OpenLDAC's own code is [MIT licensed](LICENSE). Optional third-party codecs keep
+their [existing licenses](docs/CODEC_LICENSES.md). The native preview does not
+bundle those codec DLLs.

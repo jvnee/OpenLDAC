@@ -89,7 +89,7 @@ function Assert-ProtectedDirectory([string]$path) {
     if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'OpenLDAC state must be stored in an ordinary directory.'
     }
-    $acl = $entry.GetAccessControl()
+    $acl = Get-Acl -LiteralPath $entry.FullName
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($admins, $system)) {
         throw 'OpenLDAC state is not owned by Windows administrators.'
     }

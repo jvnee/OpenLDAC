@@ -1,10 +1,10 @@
-; Diagnostic profile for the WH-1000XM5 Audio Sink child device in a test VM.
+; Native A2DP profile. The installer binds only the selected paired audio child.
 [Version]
 Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=11/28/2026,0.0.14.0
+DriverVer=11/29/2026,0.0.15.0
 CatalogFile=OpenLdacProfileProbe.cat
 PnpLockdown=1
 
@@ -12,6 +12,7 @@ PnpLockdown=1
 %Provider%=Models,NTamd64.10.0...22000
 
 [Models.NTamd64.10.0...22000]
+%ProbeName%=Probe,BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}
 %ProbeName%=Probe,BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0DF0
 
 [Probe.NT]
@@ -47,4 +48,4 @@ OpenLdacProfileProbe.sys=1
 
 [Strings]
 Provider="OpenLDAC"
-ProbeName="OpenLDAC XM5 Bluetooth profile probe"
+ProbeName="OpenLDAC Bluetooth audio profile"

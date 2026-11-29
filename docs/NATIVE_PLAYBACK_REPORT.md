@@ -65,11 +65,11 @@ The first power-cycle test connected without music. Restarting only the profile 
 
 ## Still to verify
 
-One headset power-cycle test passed. Repeated reconnects, native reboot, sleep/resume,
+The listener confirmed playback after restarting Windows, signing in, and turning the XM5 on with the app closed. One headset power-cycle test also passed. Repeated reconnects, sleep/resume,
 long-running playback, other rates and other adapters/headsets are not yet
 accepted. The kernel packages are locally test-signed, not Microsoft release
-signed. After the reconnect passed, both kernel services were enabled for Plug and Play startup and the native service kept on automatic start for the pending reboot test. The native user-mode service is registered for automatic start but that
-alone does not establish that the next boot will play audio.
+signed. After the reconnect passed, both kernel services were enabled for Plug and Play startup and the native service kept on automatic start for the reboot test, which passed. Service registration by itself
+does not establish acceptance on other machines.
 
 The current installed service is OpenLDACNativeLab under Program Files. It uses
 the dedicated OpenLDAC render endpoint rather than capturing unrelated default

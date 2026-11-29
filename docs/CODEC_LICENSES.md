@@ -9,4 +9,4 @@ The optional USB fallback build can include two separately loaded DLLs.
 | `openldac-sbc.dll` | Google libSBC with the OpenLDAC wrapper | [Apache 2.0 source and license](../vendor/sbc) |
 | `openldac-aptx.dll` | libfreeaptx | [LGPL 2.1-or-later source and license](../vendor/aptx) |
 
-The Windows-native diagnostic profile builds without either encoder DLL. The diagnostic is not an audio driver release. The plan’s requirement for an entirely project-owned codec path is still open for SBC. A product release also needs its own redistribution and trademark review.
+The Windows-native diagnostic profile builds without either encoder DLL. The native preview is an experimental test-signed driver release. The plan’s requirement for an entirely project-owned codec path is still open for SBC. Production distribution and trademark review remain open.

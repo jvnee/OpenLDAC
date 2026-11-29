@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="720" viewBox="0 0 1440 720" role="img" aria-labelledby="title desc">
+<title id="title">OpenLDAC. Your headphones. Windows. LDAC.</title>
+<desc id="desc">A monochrome illustration of audio flowing through a Windows background service to headphones. Native Windows preview, tested at 990 kbps.</desc>
+<defs>
+  <linearGradient id="panel" x2="1" y2="1"><stop stop-color="#242424"/><stop offset="1" stop-color="#111"/></linearGradient>
+  <radialGradient id="light"><stop stop-color="#eee" stop-opacity=".08"/><stop offset="1" stop-color="#eee" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="1" y="1" width="1438" height="718" rx="40" fill="#151515" stroke="#383838"/>
+<ellipse cx="1110" cy="330" rx="350" ry="320" fill="url(#light)"/>
+<g fill="none" stroke="#eee" stroke-linecap="round" stroke-width="4" transform="translate(64 57)"><path d="M0 13v14m9-23v32m9-36v40m9-31v22m9-17v12"/></g>
+<text x="120" y="90" fill="#eee" font-family="Segoe UI,Arial,sans-serif" font-size="28" font-weight="600">OpenLDAC</text>
+<text x="64" y="234" fill="#f5f5f5" font-family="Segoe UI,Arial,sans-serif" font-size="82" font-weight="600" letter-spacing="-3">Your headphones.</text>
+<text x="64" y="327" fill="#f5f5f5" font-family="Segoe UI,Arial,sans-serif" font-size="82" font-weight="600" letter-spacing="-3">Windows. LDAC.</text>
+<text x="67" y="391" fill="#aaa" font-family="Segoe UI,Arial,sans-serif" font-size="25">Turn them on. Keep the app closed.</text>
+<g transform="translate(66 470)">
+  <rect width="177" height="42" rx="21" fill="#303030" stroke="#414141"/>
+  <text x="88" y="27" text-anchor="middle" fill="#ddd" font-family="Segoe UI,Arial,sans-serif" font-size="16">Native preview</text>
+  <text x="0" y="95" fill="#888" font-family="Segoe UI,Arial,sans-serif" font-size="17">Windows 11 x64 · Test Mode required</text>
+</g>
+<g transform="translate(944 173)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M17 189v-62a134 134 0 0 1 268 0v62" stroke="#333" stroke-width="27"/>
+  <path d="M17 162v-35a134 134 0 0 1 268 0v35" stroke="#dedede" stroke-width="13"/>
+  <rect x="-6" y="151" width="61" height="119" rx="28" fill="url(#panel)" stroke="#bbb" stroke-width="3"/>
+  <rect x="247" y="151" width="61" height="119" rx="28" fill="url(#panel)" stroke="#bbb" stroke-width="3"/>
+  <path d="M63 204h21m12-18v36m12-47v58m12-40v22m12-60v96m12-74v52m12-38v24m12-49v74m12-50v26m12-33v40m12-26v12h20" stroke="#999" stroke-width="3"/>
+</g>
+<path d="M856 480c37 62 82 82 171 82h180" fill="none" stroke="#555" stroke-width="2" stroke-dasharray="3 9"/>
+<g transform="translate(995 522)"><rect width="251" height="95" rx="22" fill="#242424" stroke="#484848"/><circle cx="25" cy="28" r="4" fill="#ddd"/><text x="40" y="34" fill="#ccc" font-family="Segoe UI,Arial,sans-serif" font-size="16">Tested on WH-1000XM5</text><text x="25" y="69" fill="#f3f3f3" font-family="Segoe UI,Arial,sans-serif" font-size="24">990 kbps</text><text x="143" y="68" fill="#999" font-family="Segoe UI,Arial,sans-serif" font-size="16">48 kHz stereo</text></g>
+</svg>

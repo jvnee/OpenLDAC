@@ -1,0 +1,51 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $ProfilePackage,
+    [Parameter(Mandatory)][string] $RenderPackage,
+    [Parameter(Mandatory)][string] $ServiceBinary,
+    [string] $OutputDirectory = 'target/release-native',
+    [string] $Version = '0.1.0-preview.1'
+)
+$ErrorActionPreference='Stop'
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[a-z0-9.]+)?$') { throw 'Use a release version.' }
+$repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$profile=(Resolve-Path -LiteralPath $ProfilePackage).Path
+$render=(Resolve-Path -LiteralPath $RenderPackage).Path
+$service=(Resolve-Path -LiteralPath $ServiceBinary).Path
+$output=[IO.Path]::GetFullPath($OutputDirectory,$PWD.ProviderPath)
+New-Item -ItemType Directory -Force -Path $output | Out-Null
+$stage=Join-Path $output ('payload-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    foreach ($pair in @(@('OpenLdacProfileProbe',$profile),@('OpenLdacRender',$render))) {
+        $name=$pair[0]; $source=$pair[1]
+        $destination=New-Item -ItemType Directory -Path (Join-Path $stage $name)
+        foreach ($extension in 'inf','sys','cat') {
+            Copy-Item -LiteralPath (Join-Path $source "$name/$name.$extension") -Destination $destination
+        }
+        Copy-Item -LiteralPath (Join-Path $source 'OpenLDAC-Lab-Test.cer') -Destination (Join-Path $destination 'test.cer')
+    }
+    Copy-Item -LiteralPath $service -Destination (Join-Path $stage 'profile-service.exe')
+    Copy-Item -LiteralPath (Join-Path $repo 'driver/windows/install-lab-service.ps1') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Setup.ps1'),(Join-Path $PSScriptRoot 'DeviceSetup.cs') -Destination $stage
+    $files=@(Get-ChildItem $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+        [ordered]@{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
+    })
+    [ordered]@{version=$Version;platform='windows-x64';profile='A2DP Audio Sink';files=$files} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $stage 'manifest.json') -Encoding UTF8
+    $payload=Join-Path $output 'payload.zip'
+    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $payload -Force
+    $framework=Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'
+    $references=@('System.Xaml.dll','System.ServiceProcess.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
+    $references+=@('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll') | ForEach-Object { "/reference:$(Join-Path $framework "WPF/$_")" }
+    $exe=Join-Path $output "OpenLDAC-Setup-$Version.exe"
+    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/win32icon:$repo/app/OpenLDAC.ico" (Join-Path $PSScriptRoot 'SetupApp.cs') (Join-Path $PSScriptRoot 'DeviceSetup.cs')
+    if ($LASTEXITCODE) { throw 'The native setup build failed.' }
+    $check=Start-Process -FilePath $exe -ArgumentList '--verify' -PassThru -Wait
+    if ($check.ExitCode) { throw 'The embedded package verification failed.' }
+    Copy-Item -LiteralPath (Join-Path $repo 'docs/SETUP.md') -Destination (Join-Path $output 'SETUP.md')
+    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $output
+    Get-FileHash -LiteralPath $exe -Algorithm SHA256 | ForEach-Object { '{0}  {1}' -f $_.Hash.ToLowerInvariant(),[IO.Path]::GetFileName($_.Path) } | Set-Content (Join-Path $output 'SHA256SUMS.txt') -Encoding ASCII
+    Get-Item -LiteralPath $exe
+} finally {
+    if ([IO.Path]::GetFullPath($stage).StartsWith($output+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
