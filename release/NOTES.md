@@ -17,6 +17,9 @@ Microsoft production signature.
 
 ## Changes
 
+- Fixed a slider hover/drag crash caused by WPF freezing a shared template
+  transform. Added a regression test that reproduces the frozen-transform case.
+
 - Fixed SBC capture overruns by separating WASAPI polling from codec packet
   timing, requesting a larger capture buffer and scoping finer Windows timing to
   playback. Soundcore Mini 3 SBC music passed a 60-second listening test with the

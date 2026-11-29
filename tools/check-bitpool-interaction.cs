@@ -2,7 +2,9 @@ using System;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Markup;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 internal static class CheckBitpoolInteraction {
@@ -14,6 +16,12 @@ internal static class CheckBitpoolInteraction {
             int previews = 0, commits = 0; double committed = 0;
             var interaction = new BitpoolInteraction(slider, () => previews++, () => { commits++; committed = slider.Value; });
             if (slider.Template.FindName("BitpoolThumb", slider) == null) throw new Exception("Missing thumb");
+            var thumb = (Thumb)slider.Template.FindName("BitpoolThumb", slider);
+            var frozen = new ScaleTransform(); frozen.Freeze(); thumb.RenderTransform = frozen;
+            thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            if (thumb.RenderTransform.IsFrozen || ReferenceEquals(thumb.RenderTransform, frozen)) throw new Exception("Animation retained a shared frozen transform");
+            thumb.RaiseEvent(new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            previews = 0; commits = 0;
             for (int i = 0; i < 20; i++) slider.Value = 20 + i * .15;
             if (previews != 20 || commits != 0 || Math.Abs(slider.Value - 22.85) > 0.000000001) throw new Exception("Motion was delayed or snapped");
             interaction.Flush();

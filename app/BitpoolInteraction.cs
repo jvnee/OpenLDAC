@@ -40,8 +40,15 @@ internal sealed class BitpoolInteraction : IDisposable {
         Flush(); Paint();
     }
     void Paint() {
+        if (disposed || thumb == null) return;
         var scale = thumb.RenderTransform as ScaleTransform;
         if (scale == null) return;
+        // WPF can freeze transforms supplied by a shared control template.
+        // Animate a local mutable copy, never the template's shared instance.
+        if (scale.IsFrozen) {
+            scale = scale.CloneCurrentValue();
+            thumb.RenderTransform = scale;
+        }
         bool motion = SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
         double target = motion ? dragging ? 1.3 : thumb.IsMouseOver ? 1.14 : 1 : 1;
         foreach (var property in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty }) {
