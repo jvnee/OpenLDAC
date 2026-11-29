@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.2"><img src="docs/assets/download.svg" width="240" height="56" alt="Download the Windows preview"></a>
-  <a href="docs/SETUP.md"><img src="docs/assets/guide.svg" width="182" height="56" alt="Read the setup guide"></a>
+  <a href="https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.3"><img src="docs/assets/download.svg" width="282" height="66" alt="Download the Windows preview"></a>
+  <a href="docs/SETUP.md"><img src="docs/assets/guide.svg" width="282" height="66" alt="Read the setup guide"></a>
 </p>
 
 <p align="center">Windows 11 x64 · native preview · Test Mode required</p>
@@ -37,7 +37,7 @@ and mute work. LDAC is lossy, including at 990 kbps.
 
 1. Read the [Test Mode requirements](docs/SETUP.md#1-prepare-windows).
 2. Pair your headphones in Windows Bluetooth.
-3. Run the [setup EXE](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.2),
+3. Run the [setup EXE](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.3),
    select your headphones, accept the test-certificate notice, and install.
 4. Select **Headphones (OpenLDAC Audio)** in Windows Sound and play music.
 
@@ -51,7 +51,7 @@ need Rust, the WDK, or a separate driver download.
 <details>
 <summary>See the setup window</summary>
 
-<p align="center"><img src="docs/assets/setup-window.jpg" width="680" alt="The OpenLDAC native preview installer, captured from the running Windows application."></p>
+<p align="center"><img src="docs/assets/setup-window-v3.png" width="680" alt="The installed OpenLDAC native playback view, exported by the Windows application."></p>
 
 The numbers in setup describe the configured preset and tested format. They are
 not a live bitrate meter.
@@ -95,6 +95,15 @@ The drivers are locally test-signed. Importing a certificate does not make them
 Microsoft-signed or grant an unlimited software license. Turning Test Mode off
 can prevent these drivers from loading after restart. Read
 [driver signing explained](docs/SIGNING.md) before changing that setting.
+
+## The marks
+
+<img src="docs/assets/brand-study.svg" width="100%" alt="OpenLDAC signal and layered glass marks, drawn as animated vectors.">
+
+The layered mark is a clean SVG drawing. The waveform is decorative branding,
+not an audio-level meter. Both animations respect reduced-motion preferences.
+The app can animate its running taskbar icon; a pinned icon stays static while
+the app is closed.
 
 ## Build and contribute
 

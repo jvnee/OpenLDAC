@@ -19,3 +19,5 @@ jobs:
         shell: powershell
       - run: ./tools/audit-public-source.ps1
         shell: powershell
+      - run: ./tools/check-brand-motion.ps1
+        shell: powershell

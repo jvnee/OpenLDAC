@@ -11,6 +11,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Text;
 
 class OpenLdacSetup {
@@ -23,9 +24,18 @@ class OpenLdacSetup {
     static ComboBox headphones;
     static TextBlock adapter;
     static bool busy;
+    static BrandMotion brand;
+    static bool? lastInstalled;
 
     [STAThread] static int Main(string[] args) {
         try {
+            if (args.Length == 2 && args[0] == "--export-preview") {
+                BuildWindow();
+                ExportPreview(args[1]);
+                brand.Dispose();
+                window.Close();
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--verify") {
                 using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
                 using (var zip = new ZipArchive(payload, ZipArchiveMode.Read)) {
@@ -54,6 +64,7 @@ class OpenLdacSetup {
             window = (Window)XamlReader.Load(markup);
         }
         ((TextBlock)window.FindName("Version")).Text = ReleaseVersion.Value + " / test-signed drivers";
+        brand = new BrandMotion(window);
 
         state=(TextBlock)window.FindName("State"); detail=(TextBlock)window.FindName("Detail");
         consent=(CheckBox)window.FindName("Consent"); install=(Button)window.FindName("Install"); remove=(Button)window.FindName("Remove");
@@ -71,6 +82,27 @@ class OpenLdacSetup {
         LoadHeadphones(); Refresh();
     }
     static void Open(string destination) { Process.Start(new ProcessStartInfo(destination) { UseShellExecute=true }); }
+    static void ExportPreview(string path) {
+        // Render the actual view, without a desktop capture, cursor, or non-client chrome.
+        var content = (FrameworkElement)window.Content;
+        window.Content = null;
+        var surface = new Border {
+            Width = 760, Height = 820,
+            Resources = window.Resources,
+            Background = new SolidColorBrush(Color.FromRgb(20, 20, 20)),
+            Child = content
+        };
+        System.Windows.Documents.TextElement.SetForeground(surface, window.Foreground);
+        System.Windows.Documents.TextElement.SetFontFamily(surface, window.FontFamily);
+        surface.Measure(new Size(760, 820));
+        surface.Arrange(new Rect(0, 0, 760, 820));
+        surface.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(1140, 1230, 144, 144, PixelFormats.Pbgra32);
+        bitmap.Render(surface);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) encoder.Save(file);
+    }
     static bool Installed() {
         try { using(var service=new ServiceController(ServiceName)) { var status=service.Status; return true; } }
         catch(InvalidOperationException) { return false; }
@@ -79,7 +111,22 @@ class OpenLdacSetup {
         bool installed=Installed();
         state.Text=installed ? "Native playback is installed." : "LDAC, with the app closed.";
         detail.Text=installed ? "Choose Headphones (OpenLDAC Audio) in Windows Sound. The background service starts with Windows and reconnects when you turn the headset on." : "Install once, select the OpenLDAC audio output, then turn your headphones on to listen. Windows keeps control of your Bluetooth adapter.";
-        install.IsEnabled=!busy && !installed && consent.IsChecked==true && headphones.SelectedItem!=null; remove.IsEnabled=!busy && installed; consent.IsEnabled=!busy && !installed; headphones.IsEnabled=!busy && !installed;
+        install.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        consent.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        remove.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        headphones.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        var installedName = (TextBlock)window.FindName("InstalledHeadphones");
+        installedName.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        var selected = headphones.SelectedItem as OpenLdacDeviceSetup.Headset;
+        installedName.Text = selected == null ? "Saved Bluetooth audio device" : selected.Name;
+        if (lastInstalled != installed) {
+            ((Expander)window.FindName("Requirements")).IsExpanded = !installed;
+            lastInstalled = installed;
+        }
+        install.IsEnabled = !busy && !installed && consent.IsChecked == true && selected != null;
+        remove.IsEnabled = !busy && installed;
+        consent.IsEnabled = !busy;
+        headphones.IsEnabled = !busy;
     }
     static void LoadHeadphones() {
         try { headphones.ItemsSource=OpenLdacDeviceSetup.Headsets(); if(headphones.Items.Count>0) headphones.SelectedIndex=0; else adapter.Text="Pair headphones in Windows Bluetooth, then refresh."; }

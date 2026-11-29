@@ -47,8 +47,8 @@ explains how Windows handles this setting.
 ## 2. Install
 
 1. Pair your headphones in Windows Bluetooth settings and leave them turned on.
-2. Download `OpenLDAC-Setup-0.1.0-preview.2.exe` from
-   [Releases](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.2).
+2. Download `OpenLDAC-Setup-0.1.0-preview.3.exe` from
+   [Releases](https://github.com/jvnee/OpenLDAC/releases/tag/v0.1.0-preview.3).
 3. Open the EXE and select your headphones. Read the test-certificate notice,
    check the consent box, and choose **Install native playback**. Approve the
    Windows administrator prompt.

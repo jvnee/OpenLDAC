@@ -1,18 +1,24 @@
-# OpenLDAC 0.1.0 preview 2
+# OpenLDAC 0.1.0 preview 3
 
 Native LDAC playback with the app closed. Windows keeps control of the Bluetooth
 adapter, and OpenLDAC's background service reconnects when the headphones turn on.
 
-Download `OpenLDAC-Setup-0.1.0-preview.2.exe` and follow the
+Download `OpenLDAC-Setup-0.1.0-preview.3.exe` and follow the
 [setup guide](https://github.com/jvnee/OpenLDAC/blob/main/docs/SETUP.md).
 Compare its SHA-256 with `SHA256SUMS.txt` before running it.
 
-## Changed in preview 2
+## Changed in preview 3
 
-- Replaced the setup image with a clean capture and added visual setup and playback guides.
-- Separated elevated setup execution from the window code.
-- Added a source and history audit for credentials, private keys, and machine-specific data.
-- Clarified which playback path needs Test Mode and Secure Boot off.
+- Redrew the waveform and layered-glass marks as clean vectors.
+- Added smooth decorative animation to the app header and running taskbar icon.
+- Respected Windows' animation preference and stopped motion when the window closes.
+- Rebalanced the app header, button row, and README artwork.
+- Made the connection diagram headphone-neutral.
+- Hid completed installation controls when native playback is already installed.
+
+Pinned icons stay static when the app is closed. The animated mark is branding,
+not a microphone or audio-level display. The Bluetooth service and driver binaries
+are unchanged from preview 2.
 
 ## Included
 

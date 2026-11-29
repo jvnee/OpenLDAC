@@ -44,6 +44,7 @@ internal static class OpenLdac {
             using (var icon = typeof(OpenLdac).Assembly.GetManifestResourceStream("OpenLDAC.ico"))
                 window.Icon = BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             MatchCaption(window);
+            var brand = new BrandMotion(window);
             var controller = new Dashboard(window);
             if (args.Length == 2 && (args[0] == "--snapshot" || args[0] == "--snapshot-stream" || args[0] == "--snapshot-driver" || args[0] == "--snapshot-windows")) {
                 controller.Snapshot(args[1], args[0]);

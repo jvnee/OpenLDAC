@@ -205,9 +205,7 @@
     <Grid>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
         <Border Background="#292929" Width="36" Height="36" CornerRadius="11" Margin="0,0,11,0">
-          <Path x:Name="AppMark" Data="M 6,12 L 6,18 M 11,8 L 11,22 M 16,4 L 16,26 M 21,10 L 21,20 M 26,12 L 26,18"
-                Stroke="{StaticResource Paper}" StrokeThickness="2.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                Width="22" Height="23" Stretch="Uniform" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+          <Image x:Name="BrandSignal" Width="32" Height="32" AutomationProperties.Name="OpenLDAC signal mark" ToolTip="Animated branding, not an audio-level meter."/>
         </Border>
         <TextBlock Text="OpenLDAC" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
       </StackPanel>

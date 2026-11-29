@@ -50,7 +50,7 @@ $installer = Join-Path $PSScriptRoot 'InstallRuntime.ps1'
 $startup = Join-Path $PSScriptRoot 'ConfigureStartup.ps1'
 $manifest = Join-Path $PSScriptRoot 'OpenLDAC.manifest'
 $icon = Join-Path $PSScriptRoot 'OpenLDAC.ico'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth $playbackRuntime
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs')
 if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
 $backgroundSource = Join-Path $PSScriptRoot 'BackgroundPlayback.cs'
 $background = Join-Path $bundle 'OpenLDACBackground.exe'
