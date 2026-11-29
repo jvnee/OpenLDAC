@@ -8,3 +8,7 @@
 *.dmp
 *.pfx
 *.p12
+.env
+.env.*
+*.key
+*.pem

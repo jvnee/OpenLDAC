@@ -23,8 +23,7 @@ internal static class SetupRunner {
     public static int Run(string action,string token) {
         string program=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         OrdinaryDirectory(program);
-        string parent=Path.Combine(program,"OpenLDAC Setup");
-        if(Directory.Exists(parent)) throw new IOException("An earlier setup staging directory exists. Remove it as administrator before retrying.");
+        string parent=Path.Combine(program,"OpenLDAC Setup-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(parent,ProtectedAcl());
         string stage=Path.Combine(parent,Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage,ProtectedAcl());

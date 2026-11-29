@@ -23,6 +23,7 @@ $control = Join-Path $local "sessions/$Session"
 $journal = Join-Path $root 'adapter.json'
 $status = Join-Path $run 'status.txt'
 $stop = Join-Path $control 'stop'
+if ($AtLogon) { $stop = Join-Path $run 'stop' }
 $engine = Join-Path $PSScriptRoot 'openldac-engine.exe'
 $interfaceGuid = '{f6a2782c-9474-47ff-9798-df1d9e95a6b7}'
 $bluetoothClass = [guid]'e0cbf06c-cd8b-4647-bb8a-263b43f0f974'
@@ -143,7 +144,49 @@ function Restore-Adapter($saved) {
     # Select the original driver before changing the interface registration. If selecting
     # the package fails, the WinUSB interface remains available for recovery.
     if ((Property Service) -ne 'BTHUSB' -or (Property DriverInfPath) -ne $saved.Inf) {
-        Install-Model $saved.Inf $saved.Description $bluetoothClass
+        $publishedPath = Join-Path $infRoot $saved.Inf
+        $recordedInf = @($saved.BackupFiles | Where-Object { $_.Path -like '*.inf' })
+        $publishedMatches = Test-Path -LiteralPath $publishedPath
+        if ($publishedMatches -and $recordedInf.Count -eq 1) {
+            $publishedMatches = (Get-FileHash -LiteralPath $publishedPath -Algorithm SHA256).Hash -eq $recordedInf[0].Hash
+        }
+        if ($publishedMatches) {
+            Install-Model $saved.Inf $saved.Description $bluetoothClass
+        } else {
+            if (-not $saved.BackupFiles) { throw 'The original driver package is missing and this recovery record has no verified backup.' }
+            $backup = Join-Path $root ('driver-backup/' + $saved.Inf)
+            Assert-ProtectedDirectory $backup
+            $backupPrefix = [IO.Path]::GetFullPath($backup) + [IO.Path]::DirectorySeparatorChar
+            foreach ($file in $saved.BackupFiles) {
+                $path = [IO.Path]::GetFullPath((Join-Path $backup $file.Path))
+                if (-not $path.StartsWith($backupPrefix,[StringComparison]::OrdinalIgnoreCase) -or
+                    (Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+                    (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.Hash) {
+                    throw 'The Bluetooth driver backup failed verification.'
+                }
+            }
+            $driver = @($saved.BackupFiles | Where-Object { $_.Path -like '*.inf' })
+            if ($driver.Count -ne 1) { throw 'The backup must contain exactly one original INF.' }
+            $driverPath = Join-Path $backup $driver[0].Path
+            & $pnp /add-driver $driverPath | Out-Null
+            if ($LASTEXITCODE) { throw 'Windows could not stage the verified Bluetooth backup.' }
+            $result = [BarrotBinding]::Select($Instance,$driverPath,$saved.Description,$bluetoothClass,$true)
+            if (-not $result) {
+                throw 'Windows could not bind the verified Bluetooth backup.'
+            }
+            if ($result -match 'restart=True$') { & $pnp /restart-device $Instance | Out-Null }
+            $deadline = [DateTime]::UtcNow.AddSeconds(12)
+            do {
+                $published = Property DriverInfPath
+                if ($published -match '^oem[0-9]+\.inf$' -and (Property Service) -eq 'BTHUSB') { break }
+                Start-Sleep -Milliseconds 300
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($published -notmatch '^oem[0-9]+\.inf$' -or
+                (Get-FileHash -LiteralPath (Join-Path $infRoot $published) -Algorithm SHA256).Hash -ne $driver[0].Hash) {
+                throw 'Windows did not publish the expected Bluetooth driver.'
+            }
+            Wait-Driver $published 'BTHUSB'
+        }
     }
     else { Wait-Driver $saved.Inf 'BTHUSB' }
     $key = Open-DeviceParameters
@@ -174,6 +217,14 @@ try {
         throw 'Background playback requires its own scheduled process.'
     }
     if ($Action -ne 'restore') {
+        if (Get-Service -Name 'OpenLDACNativeLab' -ErrorAction SilentlyContinue) {
+            throw 'Remove native playback before using USB playback. Restore Windows Bluetooth remains available.'
+        }
+        $nativeBindings = @(Get-PnpDevice | Where-Object {
+            $_.InstanceId -like 'BTHENUM\*' -and
+            (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction Stop).Data -eq 'OpenLdacProfileProbe'
+        })
+        if ($nativeBindings.Count) { throw 'Native headset recovery must finish before USB playback can take this adapter.' }
         if ($AtLogon) {
             $Owner = $PID
             $OwnerStarted = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
@@ -273,7 +324,13 @@ try {
                     throw 'The adapter has an unexpected interface registry format.'
                 }
                 $before = @($key.GetValue('DeviceInterfaceGUIDs', [string[]]@()))
-                $saved = @{ Instance = $Instance; Inf = $originalInf; Description = $description; HadInterfaces = $hadInterfaces; Interfaces = $before }
+                $backupFiles = @()
+                if ($originalInf -ne 'bth.inf') {
+                    $backupFiles = @(Get-ChildItem -LiteralPath $backup -Recurse -File | ForEach-Object {
+                        @{ Path = $_.FullName.Substring($backup.Length + 1); Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+                    })
+                }
+                $saved = @{ Instance = $Instance; Inf = $originalInf; Description = $description; HadInterfaces = $hadInterfaces; Interfaces = $before; BackupFiles = $backupFiles }
                 $temp = "$journal.$Session.tmp"
                 [IO.File]::WriteAllText($temp, ($saved | ConvertTo-Json -Compress))
                 [IO.File]::Move($temp, $journal)
@@ -312,6 +369,20 @@ try {
                 }
             }
             $engineExit = $player.ExitCode
+            $identityLine = Select-String -LiteralPath $audioLog -Pattern '^OPENLDAC_CONTROLLER ([a-fA-F0-9]{12})$' | Select-Object -Last 1
+            if ($identityLine) {
+                $identityPath = Join-Path $root 'controllers.json'
+                $identities = @{}
+                if (Test-Path -LiteralPath $identityPath) {
+                    $record = Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
+                    foreach ($property in $record.PSObject.Properties) { $identities[$property.Name] = $property.Value }
+                }
+                $identities[$Instance] = $identityLine.Matches[0].Groups[1].Value.ToLowerInvariant()
+                $identityTemp = Join-Path $root ('controllers-' + $Session + '.tmp')
+                [IO.File]::WriteAllText($identityTemp, ($identities | ConvertTo-Json -Compress))
+                if ([IO.File]::Exists($identityPath)) { [IO.File]::Replace($identityTemp,$identityPath,$null) }
+                else { [IO.File]::Move($identityTemp,$identityPath) }
+            }
             $player.Dispose()
             $player = $null
             if (-not $engineExit -or -not (Session-Open)) { break }

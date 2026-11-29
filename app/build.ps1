@@ -5,6 +5,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $bundle = if ([IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory } else { Join-Path $root $OutputDirectory }
 New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+if (-not $IncludeOpus -and (Test-Path -LiteralPath (Join-Path $bundle 'openldac-opus.dll'))) {
+    throw 'This output contains Opus from an earlier build. Use a fresh output directory or request IncludeOpus.'
+}
 
 $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
 if ($cargo) {
@@ -36,6 +39,11 @@ if ($zig) {
     if ($IncludeOpus) { & (Join-Path $root 'tools/build-opus.ps1') -OutputDirectory $bundle -Zig $zig }
 } else {
     if ($IncludeOpus) { throw 'Zig is required for the Opus build.' }
+    foreach ($name in 'openldac-sbc.dll','openldac-aptx.dll','openldac-opus.dll') {
+        if (Test-Path -LiteralPath (Join-Path $bundle $name)) {
+            throw 'This output contains codec DLLs that cannot be rebuilt without Zig. Select a fresh output directory or configure OPENLDAC_ZIG.'
+        }
+    }
     Write-Warning 'Install Zig to build the optional SBC and aptX encoders.'
 }
 
@@ -52,12 +60,18 @@ $installer = Join-Path $PSScriptRoot 'InstallRuntime.ps1'
 $startup = Join-Path $PSScriptRoot 'ConfigureStartup.ps1'
 $manifest = Join-Path $PSScriptRoot 'OpenLDAC.manifest'
 $icon = Join-Path $PSScriptRoot 'OpenLDAC.ico'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
-if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
 $backgroundSource = Join-Path $PSScriptRoot 'BackgroundPlayback.cs'
 $background = Join-Path $bundle 'OpenLDACBackground.exe'
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$background" $backgroundSource
 if ($LASTEXITCODE) { throw 'The OpenLDAC background launcher build failed.' }
 Copy-Item -LiteralPath "$root/target/release/examples/probe-winusb.exe" -Destination "$bundle/openldac-engine.exe"
 Copy-Item -LiteralPath "$PSScriptRoot/Session.ps1", "$PSScriptRoot/BarrotBinding.cs" -Destination $bundle
+$runtimeHashes = Join-Path $bundle 'runtime-hashes.txt'
+$runtimeFiles = @('Session.ps1','BarrotBinding.cs','OpenLDACBackground.exe','openldac-engine.exe','openldac-sbc.dll','openldac-aptx.dll','openldac-opus.dll')
+$runtimeFiles | ForEach-Object {
+    $file = Join-Path $bundle $_
+    if (Test-Path -LiteralPath $file) { $_ + ' ' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+} | Set-Content -LiteralPath $runtimeHashes -Encoding ASCII
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/resource:$runtimeHashes,runtime-hashes.txt" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
+if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
 Get-Item -LiteralPath "$bundle/OpenLDAC.exe"

@@ -236,15 +236,21 @@ impl Source {
             if *endpoint != self.local << 2 {
                 return Ok(Some(vec![label | 3, *signal, 0x12]));
             }
+            let mut codec = self.local_codec.clone();
+            // PipeWire uses a coupled-stream count in SetConfiguration, but
+            // reserves that field as zero in capability advertisements.
+            if codec.len() == 26 && codec[..8] == [0, 0xff, 0xf1, 5, 0, 0, 5, 0x10] {
+                codec[9] = 0;
+            }
             let mut answer = vec![
                 label | 2,
                 *signal,
                 MEDIA_TRANSPORT,
                 0,
                 MEDIA_CODEC,
-                self.local_codec.len() as u8,
+                codec.len() as u8,
             ];
-            answer.extend_from_slice(&self.local_codec);
+            answer.extend_from_slice(&codec);
             return Ok(Some(answer));
         }
         if let [header, DISCOVER, payload @ ..] = packet {

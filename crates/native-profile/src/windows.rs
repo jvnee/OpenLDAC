@@ -9,6 +9,7 @@ use std::{
     },
     path::PathBuf,
     ptr::{null, null_mut},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use windows_sys::{
@@ -118,10 +119,21 @@ unsafe extern "system" fn profile_changed(
     ERROR_SUCCESS
 }
 
-pub struct WindowsLink(File);
+pub struct WindowsLink {
+    file: File,
+    shutdown: Option<&'static AtomicBool>,
+}
 
 impl WindowsLink {
     pub fn connect() -> io::Result<Self> {
+        Self::connect_inner(None)
+    }
+
+    pub fn connect_with_shutdown(shutdown: &'static AtomicBool) -> io::Result<Self> {
+        Self::connect_inner(Some(shutdown))
+    }
+
+    fn connect_inner(shutdown: Option<&'static AtomicBool>) -> io::Result<Self> {
         let paths = interfaces()?;
         let [path] = paths.as_slice() else {
             return Err(io::Error::new(
@@ -134,7 +146,7 @@ impl WindowsLink {
             .write(true)
             .share_mode(0)
             .open(path)
-            .map(Self)
+            .map(|file| Self { file, shutdown })
             .map_err(|error| {
                 io::Error::new(
                     error.kind(),
@@ -144,11 +156,23 @@ impl WindowsLink {
     }
 
     fn request(&self, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
+        // Stop starting Bluetooth operations during shutdown. Close remains available
+        // so the driver can release the two channels before the file is dropped.
+        if code != CLOSE
+            && self
+                .shutdown
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Native playback is stopping",
+            ));
+        }
         let mut written = 0;
         // The file is synchronous, and both buffers stay live until the request returns.
         let ok = unsafe {
             DeviceIoControl(
-                self.0.as_raw_handle().cast(),
+                self.file.as_raw_handle().cast(),
                 code,
                 input.as_ptr().cast(),
                 input.len() as u32,
@@ -353,5 +377,17 @@ mod tests {
             assert!(changes.wait(0).unwrap());
             assert!(!changes.wait(0).unwrap());
         }
+    }
+}
+#[test]
+fn shutdown_prevents_new_driver_operations() {
+    static STOPPING: AtomicBool = AtomicBool::new(true);
+    let link = WindowsLink {
+        file: File::open(std::env::current_exe().unwrap()).unwrap(),
+        shutdown: Some(&STOPPING),
+    };
+    for code in [OPEN, SEND, RECEIVE, POLL] {
+        let error = link.request(code, &[], &mut []).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 }

@@ -19,8 +19,23 @@ $root = Join-Path $programFiles.FullName 'OpenLDAC Native Lab'
 $installed = Join-Path $root 'profile-service.exe'
 $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 
+function Remove-ServiceFiles {
+    if (-not (Test-Path -LiteralPath $root)) { return }
+    $directory = Get-Item -LiteralPath $root -Force
+    $acl = $directory.GetAccessControl()
+    $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    if (($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($admins,$system)) {
+        throw 'The service directory needs manual review before cleanup.'
+    }
+    [IO.File]::Delete($installed)
+    [IO.Directory]::Delete($root, $false)
+}
+
 if ($Remove) {
     if (-not $service) {
+        Remove-ServiceFiles
         Write-Output 'The native lab service is already absent.'
         return
     }
@@ -41,14 +56,7 @@ if ($Remove) {
     }
     & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete $serviceName
     if ($LASTEXITCODE) { throw 'Windows did not remove the native lab service.' }
-    if (Test-Path -LiteralPath $root) {
-        $directory = Get-Item -LiteralPath $root -Force
-        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'The service was removed. Its directory points elsewhere and needs manual review.'
-        }
-        [IO.File]::Delete($installed)
-        [IO.Directory]::Delete($root, $false)
-    }
+    Remove-ServiceFiles
     Write-Output 'The native lab service was removed.'
     return
 }

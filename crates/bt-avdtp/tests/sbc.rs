@@ -57,3 +57,16 @@ fn rtp_carries_whole_sbc_frames_and_advances_by_samples() {
     let second = rtp.sbc_transport_packet(&frames, 115, 250).unwrap();
     assert_eq!(&second[2..8], &[0, 1, 0, 0, 1, 0]);
 }
+
+#[test]
+fn dropped_audio_preserves_source_time_without_skipping_packet_sequence() {
+    let mut rtp = RtpStream::new(0, 0, 1);
+    let mut frames = [0; 115];
+    frames[0] = 0x9c;
+    rtp.sbc_transport_packet(&frames, 115, 250).unwrap();
+    // Two intervening 128-sample batches were dropped upstream.
+    rtp.set_timestamp(384);
+    let next = rtp.sbc_transport_packet(&frames, 115, 250).unwrap();
+    assert_eq!(&next[2..4], &[0, 1]);
+    assert_eq!(&next[4..8], &384_u32.to_be_bytes());
+}

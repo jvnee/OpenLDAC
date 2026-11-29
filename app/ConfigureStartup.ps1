@@ -11,13 +11,31 @@ $install = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OpenLDAC'
 $state = Join-Path $install "state/$sid"
 $marker = Join-Path $state 'startup.txt'
 $control = Join-Path $local "sessions/$id"
-$stop = Join-Path $control 'stop'
+$backgroundControl = Join-Path $state "sessions/$id"
+$stop = Join-Path $backgroundControl 'stop'
 $shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
 $script = Join-Path $runtime 'Session.ps1'
 $launcher = Join-Path $runtime 'OpenLDACBackground.exe'
 
 try {
     if ($id -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid background session ID.' }
+    foreach ($path in $install, (Join-Path $install 'state'), $state) {
+        $entry = Get-Item -LiteralPath $path -Force
+        $acl = $entry.GetAccessControl()
+        $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $acl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($admins,$system)) { throw 'Invalid protected startup state.' }
+        $readOnly = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
+        foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -notin @($admins,$system) -and
+                ([int]$rule.FileSystemRights -band (-bnot $readOnly))) { throw 'Startup state permits unprivileged changes.' }
+        }
+    }
+    foreach ($path in (Join-Path $state 'sessions'), $backgroundControl) {
+        [IO.Directory]::CreateDirectory($path) | Out-Null
+        if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Startup control directory is redirected.' }
+    }
     $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task) {
         $existingActions = @($task.Actions)
@@ -35,12 +53,12 @@ try {
     }
     if (-not $enable) {
         if ($task) {
-            if (-not (Test-Path -LiteralPath $stop)) { throw 'The user stop request is missing.' }
             $scheduler = New-Object -ComObject 'Schedule.Service'
             $scheduler.Connect()
             $folder = $scheduler.GetFolder('\')
             $registered = $folder.GetTask($name)
             $registered.Enabled = $false
+            [IO.File]::WriteAllText($stop, '')
             $until = [DateTime]::UtcNow.AddSeconds(55)
             while ($registered.GetInstances(0).Count -gt 0 -and [DateTime]::UtcNow -lt $until) {
                 Start-Sleep -Milliseconds 300
@@ -77,13 +95,15 @@ try {
             }
         }
     }
+    $identities = Get-Content -LiteralPath (Join-Path $state 'controllers.json') -Raw | ConvertFrom-Json
+    $controller = $identities.PSObject.Properties[$instance].Value
+    if ($controller -notmatch '^[a-fA-F0-9]{12}$') { throw 'Pair once with this adapter before enabling background playback.' }
     if ((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ne $expectedSession -or
         (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash -ne $expectedLauncher -or
-        -not (Get-ChildItem -LiteralPath (Join-Path $state 'bonds') -File -Filter "*-$address.key")) {
+        -not (Test-Path -LiteralPath (Join-Path $state "bonds/$controller-$address.key") -PathType Leaf)) {
         throw 'OpenLDAC needs verified playback files and a saved OpenLDAC pairing.'
     }
     if (-not (Test-Path -LiteralPath $control -PathType Container)) { throw 'The user session folder is missing.' }
-    if (Test-Path -LiteralPath $stop) { throw 'Clear the stop request before enabling background playback.' }
     $arguments = '"{0}" {1} {2} {3} {4}' -f $instance,$id,$address,$rate,$sid
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
@@ -115,6 +135,7 @@ try {
         throw
     }
     try {
+        [IO.File]::Delete($stop)
         $null = $registered.Run($null)
     } catch {
         # Keep the valid sign-in task when Windows cannot start it on demand.

@@ -127,7 +127,7 @@ mod lab {
         };
         let mut last_error = None;
         while !STOP.load(Ordering::Acquire) {
-            let result = match WindowsLink::connect() {
+            let result = match WindowsLink::connect_with_shutdown(&STOP) {
                 Ok(link) => stream(link),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
@@ -206,6 +206,9 @@ mod lab {
                         {
                             session.suspend()?;
                             peer_paused = false;
+                            measured_from = Instant::now();
+                            sent_packets = 0;
+                            sent_codec_bytes = 0;
                         }
                         underruns += 1;
                         primed = false;
@@ -259,7 +262,13 @@ mod lab {
                 peer_paused = false;
             }
             if !session.is_streaming() {
+                measured_from = Instant::now();
+                sent_packets = 0;
+                sent_codec_bytes = 0;
                 continue;
+            }
+            if sent_packets == 0 {
+                measured_from = Instant::now();
             }
             let now = Instant::now();
             let deadline = origin + Duration::from_secs_f64(samples / sample_rate);
@@ -276,7 +285,7 @@ mod lab {
             sent_codec_bytes += packet.bytes.len() as u64;
             samples += hop * f64::from(encoded_hops);
             let elapsed = measured_from.elapsed();
-            if elapsed >= Duration::from_secs(10) {
+            if elapsed >= Duration::from_secs(3) {
                 let kbps = sent_codec_bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1000.0;
                 log(
                     EVENTLOG_INFORMATION_TYPE,

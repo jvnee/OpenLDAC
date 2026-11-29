@@ -26,7 +26,10 @@ fn source_advertises_opus_even_before_configuration_and_cannot_change_mid_transa
         .answer_stream_command(&[0x50, 12, 4])
         .unwrap()
         .unwrap();
-    assert_eq!(&reply[6..], codec);
+    let mut advertised = codec.clone();
+    advertised[9] = 0;
+    assert_eq!(&reply[6..], advertised);
+    assert_eq!(codec[9], 1);
     assert_eq!(source.advertise_codec(&codec), Err(Error::Busy));
 }
 

@@ -27,6 +27,7 @@ pub(super) fn sample_offset(samples: u64) -> Duration {
 }
 
 pub(super) struct Batch {
+    pub first_sample: u64,
     pub codec: Option<FixedCodec>,
     pub bytes: Vec<u8>,
     pub samples: u64,
@@ -209,6 +210,7 @@ pub(super) fn produce(
         max_encode = max_encode.max(measure.elapsed());
         let batch_samples = (frames_per_packet * hop) as u64;
         match sender.try_send(Batch {
+            first_sample: encoded_samples,
             codec: fixed,
             bytes: encoded,
             samples: batch_samples,

@@ -249,6 +249,11 @@ pub struct RtpStream {
 }
 
 impl RtpStream {
+    /// Preserve the source clock when an upstream queue drops encoded audio.
+    pub fn set_timestamp(&mut self, timestamp: u32) {
+        self.timestamp = timestamp;
+    }
+
     pub fn fixed_packet(
         &mut self,
         codec: FixedCodec,

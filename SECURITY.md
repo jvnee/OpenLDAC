@@ -16,10 +16,23 @@ The elevated process validates the selected headset against Windows device
 enumeration before binding its driver. It verifies both the OpenLDAC and Windows
 restore driver models before installation.
 
-Setup leaves its test certificates and staged driver packages installed after
-removal because a loaded driver can still need them until restart. Test Mode
+Setup records the certificate memberships it adds in protected recovery state.
+It retains trust while a driver may be loaded or recovery is pending. After a
+restart, a subsequent removal can clean up recorded additions once the drivers
+are stopped and the headset binding is verified. Pre-existing trust is preserved.
+Staged driver packages remain installed. Test Mode
 permits locally test-signed drivers to load. A trusted local certificate is not
 Microsoft production approval.
+
+USB builds embed a manifest of their playback scripts, engine and codec DLLs.
+The app verifies those files before requesting elevation. Background stop signals
+and driver recovery records stay in administrator-owned state. The unsigned app
+still needs to come from a trusted download source.
+
+The source and reachable Git history are scanned for credential patterns and
+sensitive filenames. `.env` variants, pairing keys, captures and build folders
+are excluded from normal Git additions. Review the [audit record](docs/AUDIT.md)
+for outstanding native driver work.
 
 ## Reporting
 

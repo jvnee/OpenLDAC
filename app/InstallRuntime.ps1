@@ -41,7 +41,27 @@ try {
     if (-not [IO.Directory]::Exists($root)) { New-ProtectedDirectory $root }
     Assert-ProtectedDirectory $root
     $runtime = Join-Path $root $runtimeId
-    if ([IO.Directory]::Exists($runtime)) { Assert-ProtectedDirectory $runtime; exit 0 }
+    $previous = $null
+    if ([IO.Directory]::Exists($runtime)) {
+        Assert-ProtectedDirectory $runtime
+        $valid = $true
+        foreach ($name in $expected.Keys) {
+            $file = Get-Item -LiteralPath (Join-Path $runtime $name) -ErrorAction SilentlyContinue
+            if (-not $file -or $file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $valid = $false
+                break
+            }
+            $acl = $file.GetAccessControl()
+            $allowedRead = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
+            foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -notin @($administrators,$system) -and
+                    ([int]$rule.FileSystemRights -band (-bnot $allowedRead))) { $valid = $false }
+            }
+            if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $administrators -or
+                (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $expected[$name]) { $valid = $false }
+        }
+        if ($valid) { exit 0 }
+    }
     $staging = Join-Path $root ('staging-' + [Guid]::NewGuid().ToString('N'))
     New-ProtectedDirectory $staging
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -63,6 +83,15 @@ try {
             $fileAcl.SetOwner($administrators)
             [IO.File]::SetAccessControl($destination, $fileAcl)
         }
-        [IO.Directory]::Move($staging, $runtime)
+        if ([IO.Directory]::Exists($runtime)) {
+            # Retain damaged files for recovery. A running process may prevent the rename.
+            $previous = Join-Path $root ('damaged-' + [Guid]::NewGuid().ToString('N'))
+            [IO.Directory]::Move($runtime, $previous)
+        }
+        try { [IO.Directory]::Move($staging, $runtime) }
+        catch {
+            if ($previous -and -not [IO.Directory]::Exists($runtime)) { [IO.Directory]::Move($previous, $runtime) }
+            throw
+        }
     } finally { $sha.Dispose() }
 } catch { exit 1 }

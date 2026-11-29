@@ -424,7 +424,7 @@ internal sealed class Dashboard {
             disconnectedSamples = 0;
             if (connectedSamples < 2 || !runtimeReady || automaticPair == null || SelectedPair != automaticPair || autoAttempted || RecoveryAdapter() != null) return;
             autoAttempted = true;
-            if (Devices.HasOpenLdacBond(runtime.StatePath, id) || Devices.HasOpenLdacBond(OpenLdac.Data, id))
+            if (Devices.HasAnyOpenLdacBond(runtime.StatePath, id) || Devices.HasAnyOpenLdacBond(OpenLdac.Data, id))
                 Present("Connected in Windows", "Disconnect these headphones in Windows Bluetooth settings, then start OpenLDAC playback.");
             else Present("Pair once in OpenLDAC", "Use Pair and play to set up automatic playback for these headphones.");
         } catch (IOException) { }
@@ -618,7 +618,7 @@ internal sealed class Dashboard {
         bool enable = !runtime.StartsAtLogon;
         if (enable) {
             if (!runtime.Ready || radio == null || peer == null) return;
-            if (!Devices.HasOpenLdacBond(runtime.StatePath, peer.Id)) {
+            if (!Devices.HasOpenLdacBond(runtime.StatePath, radio.Id, peer.Id)) {
                 Present("OpenLDAC pairing required", "Pair and play once before enabling playback at sign-in.");
                 return;
             }
@@ -742,6 +742,11 @@ internal sealed class Dashboard {
             AudioSettingsChanged();
         }
         for (int i = lines.Length - 1; i >= 0; i--) {
+            if (lines[i] == "OPENLDAC_PAUSED") {
+                Present("Paused", "Playback is paused by your headphones.");
+                UpdateButtons();
+                return;
+            }
             var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD|Opus|Opus-PipeWire) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
             liveCodec = stream.Groups[1].Value.Replace('-', ' ');
@@ -1070,9 +1075,22 @@ internal static partial class Devices {
         return choices.Values.OrderBy(choice => choice.Name).ToList();
     }
 
-    internal static bool HasOpenLdacBond(string root, string address) {
+    internal static bool HasAnyOpenLdacBond(string root, string address) {
         var bonds = Path.Combine(root, "bonds");
         return Directory.Exists(bonds) && Directory.EnumerateFiles(bonds, "*-" + address + ".key").Any();
+    }
+
+    internal static bool HasOpenLdacBond(string root, string instance, string address) {
+        var bonds = Path.Combine(root, "bonds");
+        try {
+            var identities = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(root, "controllers.json")));
+            string controller;
+            return identities != null && identities.TryGetValue(instance, out controller) && controller != null && Regex.IsMatch(controller, "^[a-fA-F0-9]{12}$")
+                && Regex.IsMatch(address, "^[a-fA-F0-9]{12}$") && File.Exists(Path.Combine(bonds, controller + "-" + address + ".key"));
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     [StructLayout(LayoutKind.Sequential)]

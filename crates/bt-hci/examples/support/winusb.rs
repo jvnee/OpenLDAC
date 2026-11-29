@@ -458,6 +458,7 @@ impl Interface {
             addr.try_into()
                 .map_err(|_| "Invalid local Bluetooth address length")?,
         );
+        println!("OPENLDAC_CONTROLLER {}", address.to_hex());
         BondStore::new(address, peer)
     }
 

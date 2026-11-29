@@ -116,8 +116,8 @@ public static class OpenLdacDeviceSetup {
         var bytes=new byte[8192]; uint type,needed;
         return SetupDiGetDeviceRegistryPropertyW(set,ref device,property,out type,bytes,(uint)bytes.Length,out needed) ? Encoding.Unicode.GetString(bytes,0,(int)Math.Min(needed,(uint)bytes.Length)).Split('\0')[0] : "";
     }
-    public static Headset[] Headsets() {
-        var result=new List<Headset>(); IntPtr set=SetupDiGetClassDevsW(IntPtr.Zero,"BTHENUM",IntPtr.Zero,6);
+    public static Headset[] Headsets(bool presentOnly = true) {
+        var result=new List<Headset>(); IntPtr set=SetupDiGetClassDevsW(IntPtr.Zero,"BTHENUM",IntPtr.Zero,presentOnly ? 6u : 4u);
         if(set==new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try {
             for(uint index=0;;index++) {
@@ -150,6 +150,30 @@ public static class OpenLdacDeviceSetup {
         } finally { SetupDiDestroyDeviceInfoList(set); }
         return result.ToArray();
     }
+
+    public static Headset BoundHeadset() {
+        foreach (var headset in Headsets(false)) {
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\" + headset.Instance)) {
+                if (key != null && string.Equals(Convert.ToString(key.GetValue("Service")), "OpenLdacProfileProbe", StringComparison.OrdinalIgnoreCase)) return headset;
+            }
+        }
+        return null;
+    }
+
+    public static bool HasRenderOutput() {
+        IntPtr set = SetupDiGetClassDevsW(IntPtr.Zero, "ROOT", IntPtr.Zero, 4);
+        if (set == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            for (uint index = 0; ; index++) {
+                var device = new Device { Size = (uint)Marshal.SizeOf(typeof(Device)) };
+                if (!SetupDiEnumDeviceInfo(set, index, ref device)) {
+                    if (Marshal.GetLastWin32Error() == 259) return false;
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                if (string.Equals(Property(set, ref device, 1), "ROOT\\OPENLDACRENDER", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        } finally { SetupDiDestroyDeviceInfoList(set); }
+    }
     static string PairedName(string instance) {
         var match=Regex.Match(instance,@"&([0-9A-F]{12})_C",RegexOptions.IgnoreCase);
         if(!match.Success) return "";
@@ -172,7 +196,7 @@ public static class OpenLdacDeviceSetup {
     }
     static bool SelectHeadsetDriver(string instance,string inf,bool apply,out string description) {
         description="";
-        bool present=false; foreach(var headset in Headsets()) if(string.Equals(headset.Instance,instance,StringComparison.OrdinalIgnoreCase)) present=true;
+        bool present=false; foreach(var headset in Headsets(false)) if(string.Equals(headset.Instance,instance,StringComparison.OrdinalIgnoreCase)) present=true;
         if(!present) throw new ArgumentException("Select a currently paired Bluetooth audio device.");
         if(!Path.IsPathRooted(inf)||!File.Exists(inf)) throw new ArgumentException("The driver INF is missing.");
         IntPtr set=CreateSet(); bool built=false;

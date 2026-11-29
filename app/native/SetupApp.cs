@@ -107,12 +107,16 @@ class OpenLdacSetup {
     }
     static bool Installed() {
         try { using(var service=new ServiceController(ServiceName)) { var status=service.Status; return true; } }
-        catch(InvalidOperationException) { return false; }
+        catch(InvalidOperationException) { }
+        return OpenLdacDeviceSetup.BoundHeadset() != null || OpenLdacDeviceSetup.HasRenderOutput();
     }
     static void Refresh() {
         bool installed=Installed();
-        state.Text=installed ? "Native playback is installed." : "LDAC, with the app closed.";
-        detail.Text=installed ? "Choose Headphones (OpenLDAC Audio) in Windows Sound. The background service starts with Windows and reconnects when you turn the headset on." : "Install once, select the OpenLDAC audio output, then turn your headphones on to listen. Windows keeps control of your Bluetooth adapter.";
+        bool ready=false;
+        try { using(var service=new ServiceController(ServiceName)) { ready=service.Status==ServiceControllerStatus.Running && OpenLdacDeviceSetup.BoundHeadset()!=null && OpenLdacDeviceSetup.HasRenderOutput(); } }
+        catch(InvalidOperationException) { }
+        state.Text=ready ? "Native playback is installed." : installed ? "Native playback needs recovery." : "LDAC, with the app closed.";
+        detail.Text=ready ? "Choose Headphones (OpenLDAC Audio) in Windows Sound. The background service starts with Windows and reconnects when you turn the headset on." : installed ? "Reconnect your adapter and headphones, then remove playback to finish recovery. Restart Windows if requested before installing again." : "Install once, select the OpenLDAC audio output, then turn your headphones on to listen. Windows keeps control of your Bluetooth adapter.";
         install.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
         consent.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
         remove.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
@@ -120,7 +124,8 @@ class OpenLdacSetup {
         var installedName = (TextBlock)window.FindName("InstalledHeadphones");
         installedName.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
         var selected = headphones.SelectedItem as OpenLdacDeviceSetup.Headset;
-        installedName.Text = selected == null ? "Saved Bluetooth audio device" : selected.Name;
+        var bound = installed ? OpenLdacDeviceSetup.BoundHeadset() : null;
+        installedName.Text = bound == null ? "Saved Bluetooth audio device" : bound.Name;
         if (lastInstalled != installed) {
             ((Expander)window.FindName("Requirements")).IsExpanded = !installed;
             lastInstalled = installed;

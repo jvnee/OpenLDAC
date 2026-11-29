@@ -31,9 +31,25 @@ internal sealed class PlaybackRuntime {
 
     public PlaybackRuntime(string bundle) {
         source = bundle;
+        var trusted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using (var manifest = typeof(OpenLdac).Assembly.GetManifestResourceStream("runtime-hashes.txt")) {
+            if (manifest == null) throw new InvalidOperationException("The playback manifest is missing. Rebuild the complete app bundle.");
+            using (var reader = new StreamReader(manifest)) {
+                string line;
+                while ((line = reader.ReadLine()) != null) {
+                    var fields = line.Split(' ');
+                    if (fields.Length != 2 || fields[1].Length != 64) throw new InvalidDataException("Invalid playback manifest.");
+                    trusted.Add(fields[0], fields[1]);
+                }
+            }
+        }
         foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "OpenLDACBackground.exe", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll", "openldac-opus.dll"}) {
             var path = Path.Combine(bundle, name);
-            if (File.Exists(path)) hashes.Add(name, HashFile(path));
+            string digest;
+            if (!trusted.TryGetValue(name, out digest)) continue;
+            if (!File.Exists(path) || !string.Equals(HashFile(path), digest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Playback files differ from this app's bundled manifest. Extract the complete release again.");
+            hashes.Add(name, digest);
         }
         using (var sha = SHA256.Create()) {
             var content = Encoding.UTF8.GetBytes(string.Join("\n", hashes.Select(item => item.Key + ":" + item.Value)));
@@ -93,9 +109,6 @@ internal sealed class PlaybackRuntime {
         var session = StartupSession;
         var control = Path.Combine(OpenLdac.Data, "sessions", session);
         Directory.CreateDirectory(control);
-        var stop = Path.Combine(control, "stop");
-        if (enable) File.Delete(stop);
-        else File.WriteAllText(stop, "");
         string script;
         using (var resource = typeof(OpenLdac).Assembly.GetManifestResourceStream("ConfigureStartup.ps1"))
         using (var reader = new StreamReader(resource)) script = reader.ReadToEnd();

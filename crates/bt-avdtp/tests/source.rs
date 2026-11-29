@@ -290,3 +290,26 @@ fn negotiation_can_retry_after_peer_rejection_or_malformed_data() {
     );
     assert_eq!(source.discover().unwrap(), [0x10, 1]);
 }
+
+#[test]
+fn a_rejected_configuration_allows_the_next_endpoint_and_updates_capabilities() {
+    let mut source = Source::new(1).unwrap();
+    let first = source
+        .set_configuration(2, &[0, 0, 0x11, 0x15, 2, 27])
+        .unwrap();
+    assert!(matches!(
+        source.acknowledge(&[first[0] | 3, first[1], 7, 0x29]),
+        Err(Error::Rejected(_))
+    ));
+    assert_eq!(source.stage(), Stage::Idle);
+    let codec = [0, 0, 0x11, 0x15, 2, 51];
+    let second = source.set_configuration(3, &codec).unwrap();
+    // A peer query must not consume our pending SetConfiguration.
+    let reply = source
+        .answer_stream_command(&[0x70, 2, 4])
+        .unwrap()
+        .unwrap();
+    assert_eq!(&reply[6..], &codec);
+    source.acknowledge(&[second[0] | 2, second[1]]).unwrap();
+    assert_eq!(source.stage(), Stage::Configured);
+}

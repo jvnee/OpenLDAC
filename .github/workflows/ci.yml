@@ -17,6 +17,16 @@ jobs:
       - run: cargo test --locked --workspace --all-targets
       - run: ./tools/check-session-safety.ps1
         shell: powershell
+      - run: ./tools/check-native-recovery.ps1
+        shell: powershell
+      - run: ./tools/check-native-sources.ps1
+        shell: powershell
+      - run: ./tools/check-runtime-integrity.ps1
+        shell: powershell
+      - run: ./tools/check-adapter-bonds.ps1
+        shell: powershell
+      - run: ./tools/check-history-audit.ps1
+        shell: powershell
       - run: ./tools/audit-public-source.ps1
         shell: powershell
       - run: ./tools/check-brand-motion.ps1
