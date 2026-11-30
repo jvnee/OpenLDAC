@@ -21,6 +21,12 @@ jobs:
         shell: powershell
       - run: ./tools/check-native-sources.ps1
         shell: powershell
+      - run: ./tools/check-background-stop.ps1
+        shell: powershell
+      - run: ./tools/check-adapter-recovery.ps1
+        shell: powershell
+      - run: ./tools/check-release-privacy-regression.ps1
+        shell: powershell
       - run: ./tools/check-runtime-integrity.ps1
         shell: powershell
       - run: ./tools/check-adapter-bonds.ps1

@@ -45,21 +45,47 @@ NTSTATUS OpenLdacPublishSource(WDFDEVICE device, HANDLE_SDP *record) {
     return status;
 }
 
-NTSTATUS OpenLdacWithdrawSource(WDFDEVICE device, HANDLE_SDP *record) {
-    if (*record == 0) return STATUS_SUCCESS;
-    WDF_MEMORY_DESCRIPTOR input;
-    WDF_REQUEST_SEND_OPTIONS options;
-    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&input, record, sizeof(*record));
-    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
-    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options, WDF_REL_TIMEOUT_IN_MS(RequestTimeoutMs));
-    NTSTATUS status = WdfIoTargetSendIoctlSynchronously(WdfDeviceGetIoTarget(device), NULL,
-        IOCTL_BTH_SDP_REMOVE_RECORD, &input, NULL, &options, NULL);
-    if (NT_SUCCESS(status)) *record = 0;
-    return status;
+// BthPort holds the WDM ReferenceObject while it can call the driver. The
+// cookie table is driver-wide. Holding this lock through the short indication
+// drains admitted callbacks before any registration context can be reused.
+static KSPIN_LOCK RoutesLock;
+static OpenLdacRoutes Routes;
+
+void OpenLdacInitializeRoutes(void) {
+    KeInitializeSpinLock(&RoutesLock);
 }
 
-static void ChannelIndication(PVOID context, INDICATION_CODE indication,
-                              PINDICATION_PARAMETERS_ENHANCED parameters) {
+static NTSTATUS Attach(OpenLdacRoute *route, OpenLdacRoutedCallback callback, void *context) {
+    KIRQL irql;
+    KeAcquireSpinLock(&RoutesLock, &irql);
+    int bound = BindRoute(&Routes, route, callback, context);
+    KeReleaseSpinLock(&RoutesLock, irql);
+    return bound ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static void Detach(OpenLdacRoute *route) {
+    KIRQL irql;
+    KeAcquireSpinLock(&RoutesLock, &irql);
+    DetachRoute(&Routes, route);
+    KeReleaseSpinLock(&RoutesLock, irql);
+}
+
+static void Dispatch(void *cookie, INDICATION_CODE code, void *parameters) {
+    KIRQL irql;
+    KeAcquireSpinLock(&RoutesLock, &irql);
+    DispatchRoute(&Routes, (ULONG_PTR)cookie, code, parameters);
+    KeReleaseSpinLock(&RoutesLock, irql);
+}
+
+static void ServerCallback(PVOID cookie, INDICATION_CODE code, PINDICATION_PARAMETERS parameters) {
+    Dispatch(cookie, code, parameters);
+}
+
+static void ChannelCallback(PVOID cookie, INDICATION_CODE code, PINDICATION_PARAMETERS_ENHANCED parameters) {
+    Dispatch(cookie, code, parameters);
+}
+
+static void ChannelIndication(void *context, unsigned int indication, void *parameters) {
     UNREFERENCED_PARAMETER(parameters);
     OpenLdacChannel *channel = context;
     if (indication == IndicationRemoteDisconnect) {
@@ -68,10 +94,75 @@ static void ChannelIndication(PVOID context, INDICATION_CODE indication,
     }
 }
 
-static void ClearChannel(OpenLdacChannel *channel) {
-    WDFWORKITEM disconnectWork = channel->DisconnectWork;
+static NTSTATUS FormatTeardown(OpenLdacTeardown *io) {
+    if (io->Sdp) return WdfIoTargetFormatRequestForIoctl(io->Target, io->Request,
+        IOCTL_BTH_SDP_REMOVE_RECORD, io->Memory, NULL, NULL, NULL);
+    return WdfIoTargetFormatRequestForInternalIoctlOthers(io->Target, io->Request,
+        IOCTL_INTERNAL_BTH_SUBMIT_BRB, io->Memory, NULL, NULL, NULL, NULL, NULL);
+}
+
+NTSTATUS OpenLdacPrepareTeardown(WDFDEVICE device, OpenLdacTeardown *io, BOOLEAN sdp) {
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
+    attributes.ParentObject = device;
+    io->Sdp = sdp;
+    io->Target = WdfDeviceGetIoTarget(device);
+    NTSTATUS status = WdfRequestCreate(&attributes, io->Target, &io->Request);
+    if (!NT_SUCCESS(status)) return status;
+    status = WdfMemoryCreatePreallocated(&attributes, &io->Buffer,
+        sdp ? sizeof(HANDLE_SDP) : sizeof(io->Buffer), &io->Memory);
+    if (!NT_SUCCESS(status)) return status;
+    status = WdfRequestAllocateTimer(io->Request);
+    return NT_SUCCESS(status) ? FormatTeardown(io) : status;
+}
+
+static NTSTATUS SendTeardown(OpenLdacTeardown *io) {
+    if (io->Used) {
+        WDF_REQUEST_REUSE_PARAMS reuse;
+        WDF_REQUEST_REUSE_PARAMS_INIT(&reuse, WDF_REQUEST_REUSE_NO_FLAGS, STATUS_SUCCESS);
+        NTSTATUS status = WdfRequestReuse(io->Request, &reuse);
+        if (!NT_SUCCESS(status)) return status;
+        status = FormatTeardown(io);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    io->Used = TRUE;
+    WDF_REQUEST_SEND_OPTIONS options;
+    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_SYNCHRONOUS |
+        WDF_REQUEST_SEND_OPTION_IGNORE_TARGET_STATE | WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options, WDF_REL_TIMEOUT_IN_MS(RequestTimeoutMs));
+    WdfRequestSend(io->Request, io->Target, &options);
+    NTSTATUS status = WdfRequestGetStatus(io->Request);
+    return status == STATUS_TIMEOUT ? STATUS_IO_TIMEOUT : status;
+}
+
+NTSTATUS OpenLdacWithdrawSource(OpenLdacTeardown *io, HANDLE_SDP *record) {
+    if (*record == 0) return STATUS_SUCCESS;
+    io->Buffer.Record = *record;
+    NTSTATUS status = SendTeardown(io);
+    if (status == STATUS_SUCCESS) *record = 0;
+    return status;
+}
+
+void OpenLdacDetachChannel(OpenLdacChannel *channel) {
+    Detach(&channel->Route);
+    BTH_PROFILE_DRIVER_INTERFACE *bluetooth = &channel->Bluetooth;
+    if (bluetooth->Interface.InterfaceDereference)
+        bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
+    OpenLdacTeardown *teardown = channel->Teardown;
+    WDFWORKITEM work = channel->DisconnectWork;
     RtlZeroMemory(channel, sizeof(*channel));
-    channel->DisconnectWork = disconnectWork;
+    channel->Teardown = teardown;
+    channel->DisconnectWork = work;
+}
+
+void OpenLdacDetachListener(OpenLdacListener *listener) {
+    Detach(&listener->Route);
+    BTH_PROFILE_DRIVER_INTERFACE *bluetooth = &listener->Bluetooth;
+    if (bluetooth->Interface.InterfaceDereference)
+        bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
+    OpenLdacTeardown *teardown = listener->Teardown;
+    RtlZeroMemory(listener, sizeof(*listener));
+    listener->Teardown = teardown;
 }
 
 static NTSTATUS Submit(WDFIOTARGET target, void *brb, ULONG size) {
@@ -101,34 +192,28 @@ static NTSTATUS PeerInfo(WDFDEVICE device, BTH_DEVICE_INFO *peer) {
     return (peer->flags & BDIF_PAIRED) != 0 ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
 }
 
-static NTSTATUS OpenChannel(WDFDEVICE device, OpenLdacChannel *channel, L2CAP_CHANNEL_HANDLE incoming, USHORT mtu) {
-    if (channel->Handle != NULL) return STATUS_INVALID_DEVICE_STATE;
+static NTSTATUS OpenChannel(WDFDEVICE device, OpenLdacListener *listener, OpenLdacChannel *channel,
+                            L2CAP_CHANNEL_HANDLE incoming, USHORT mtu, WDFREQUEST parent) {
+    if (channel->Handle != NULL || !listener->Handle) return STATUS_INVALID_DEVICE_STATE;
     WDFIOTARGET target = WdfDeviceGetIoTarget(device);
-    BTH_DEVICE_INFO peer = {0};
-    NTSTATUS status = PeerInfo(device, &peer);
-    if (!NT_SUCCESS(status)) return status;
-
+    // D0 entry verified the PDO peer and acquired the Bluetooth interface.
+    // Opening an outgoing channel now has only one potentially pending BRB.
     BTH_PROFILE_DRIVER_INTERFACE *bluetooth = &channel->Bluetooth;
-    status = WdfFdoQueryForInterface(device, &profileInterface, &bluetooth->Interface,
-                                    sizeof(*bluetooth), BTHDDI_PROFILE_DRIVER_INTERFACE_VERSION_FOR_QI, NULL);
-    TraceOpen(device, 2, status);
-    if (!NT_SUCCESS(status)) return status;
-
-#if defined(OPENLDAC_TRACE_BLUETOOTH)
-    struct _BRB_GET_LOCAL_BD_ADDR local = {0};
-    bluetooth->BthInitializeBrb((PBRB)&local, BRB_HCI_GET_LOCAL_BD_ADDR);
-    TraceOpen(device, 7, Submit(target, &local, sizeof(local)));
-#endif
-
+    *bluetooth = listener->Bluetooth;
+    bluetooth->Interface.InterfaceReference(bluetooth->Interface.Context);
+    NTSTATUS status = Attach(&channel->Route, ChannelIndication, channel);
+    if (!NT_SUCCESS(status)) {
+        OpenLdacDetachChannel(channel);
+        return status;
+    }
     struct _BRB_L2CA_OPEN_ENHANCED_CHANNEL *open = (struct _BRB_L2CA_OPEN_ENHANCED_CHANNEL *)
         bluetooth->BthAllocateBrb(incoming == NULL ? BRB_L2CA_OPEN_ENHANCED_CHANNEL :
             BRB_L2CA_OPEN_ENHANCED_CHANNEL_RESPONSE, 'cLdO');
     if (open == NULL) {
-        bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
-        ClearChannel(channel);
+        OpenLdacDetachChannel(channel);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    open->BtAddress = peer.address;
+    open->BtAddress = listener->Peer;
     if (incoming == NULL) open->Psm = AvdtpPsm;
     else {
         open->ChannelHandle = incoming;
@@ -143,29 +228,26 @@ static NTSTATUS OpenChannel(WDFDEVICE device, OpenLdacChannel *channel, L2CAP_CH
     open->ConfigIn.Flags = CFG_MTU;
     open->ConfigIn.Mtu = open->ConfigOut.Mtu;
     open->CallbackFlags = CALLBACK_DISCONNECT;
-    open->Callback = ChannelIndication;
-    open->CallbackContext = channel;
+    open->Callback = ChannelCallback;
+    open->CallbackContext = (void *)channel->Route.Cookie;
     open->ReferenceObject = WdfDeviceWdmGetDeviceObject(device);
     open->IncomingQueueDepth = 8;
 
     TraceOpen(device, 8, (NTSTATUS)open->Hdr.Length);
     TraceOpen(device, 9, (NTSTATUS)open->Hdr.Type);
-    WdfObjectReference(device);
-    status = Submit(target, open, sizeof(*open));
+    status = parent ? OpenLdacSubmitOpen(target, parent, open, sizeof(*open)) : Submit(target, open, sizeof(*open));
     TraceOpen(device, 3, status);
     TraceOpen(device, 4, open->Hdr.Status);
     TraceOpen(device, 5, (NTSTATUS)open->Hdr.BtStatus);
     TraceOpen(device, 6, (NTSTATUS)open->Response);
-    if (!NT_SUCCESS(status) || open->ChannelHandle == NULL) {
+    if (status != STATUS_SUCCESS || open->ChannelHandle == NULL) {
         bluetooth->BthFreeBrb((PBRB)open);
-        bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
-        ClearChannel(channel);
-        WdfObjectDereference(device);
+        OpenLdacDetachChannel(channel);
         return NT_SUCCESS(status) ? STATUS_DEVICE_PROTOCOL_ERROR : status;
     }
     channel->Target = target;
     channel->Device = device;
-    channel->Address = peer.address;
+    channel->Address = listener->Peer;
     channel->Handle = open->ChannelHandle;
     channel->SendMtu = open->OutResults.Params.Mtu;
     channel->ReceiveMtu = open->InResults.Params.Mtu;
@@ -179,21 +261,19 @@ static NTSTATUS OpenChannel(WDFDEVICE device, OpenLdacChannel *channel, L2CAP_CH
     return STATUS_SUCCESS;
 }
 
-NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacChannel *channel) {
-    return OpenChannel(device, channel, NULL, L2CAP_DEFAULT_MTU);
+NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacListener *listener, OpenLdacChannel *channel,
+                             USHORT mtu, WDFREQUEST parent) {
+    return OpenChannel(device, listener, channel, NULL, mtu, parent);
 }
 
-NTSTATUS OpenLdacOpenMediaChannel(WDFDEVICE device, OpenLdacChannel *channel) {
-    return OpenChannel(device, channel, NULL, OpenLdacMediaMtu);
-}
-
-NTSTATUS OpenLdacAcceptChannel(WDFDEVICE device, OpenLdacChannel *channel, L2CAP_CHANNEL_HANDLE incoming) {
+NTSTATUS OpenLdacAcceptChannel(WDFDEVICE device, OpenLdacListener *listener, OpenLdacChannel *channel,
+                               L2CAP_CHANNEL_HANDLE incoming) {
     if (incoming == NULL) return STATUS_INVALID_PARAMETER;
-    return OpenChannel(device, channel, incoming, L2CAP_DEFAULT_MTU);
+    return OpenChannel(device, listener, channel, incoming, L2CAP_DEFAULT_MTU, NULL);
 }
 
 NTSTATUS OpenLdacStartListener(WDFDEVICE device, OpenLdacListener *listener,
-    PFNBTHPORT_INDICATION_CALLBACK callback, void *context) {
+    OpenLdacRoutedCallback callback, void *context) {
     if (listener->Handle != NULL || listener->Psm != 0) return STATUS_INVALID_DEVICE_STATE;
     BTH_DEVICE_INFO peer = {0};
     NTSTATUS status = PeerInfo(device, &peer);
@@ -202,8 +282,11 @@ NTSTATUS OpenLdacStartListener(WDFDEVICE device, OpenLdacListener *listener,
     status = WdfFdoQueryForInterface(device, &profileInterface, &bluetooth->Interface,
         sizeof(*bluetooth), BTHDDI_PROFILE_DRIVER_INTERFACE_VERSION_FOR_QI, NULL);
     if (!NT_SUCCESS(status)) return status;
-    WdfObjectReference(device);
-    listener->DeviceReferenced = TRUE;
+    status = Attach(&listener->Route, callback, context);
+    if (!NT_SUCCESS(status)) {
+        OpenLdacDetachListener(listener);
+        return status;
+    }
     listener->Peer = peer.address;
     struct _BRB_PSM psm = {0};
     bluetooth->BthInitializeBrb((PBRB)&psm, BRB_REGISTER_PSM);
@@ -216,8 +299,8 @@ NTSTATUS OpenLdacStartListener(WDFDEVICE device, OpenLdacListener *listener,
         bluetooth->BthInitializeBrb((PBRB)&server, BRB_L2CA_REGISTER_SERVER);
         server.BtAddress = peer.address;
         server.PSM = listener->Psm;
-        server.IndicationCallback = callback;
-        server.IndicationCallbackContext = context;
+        server.IndicationCallback = ServerCallback;
+        server.IndicationCallbackContext = (void *)listener->Route.Cookie;
         server.ReferenceObject = WdfDeviceWdmGetDeviceObject(device);
         status = Submit(WdfDeviceGetIoTarget(device), &server, sizeof(server));
         TraceOpen(device, 12, status);
@@ -230,33 +313,28 @@ NTSTATUS OpenLdacStartListener(WDFDEVICE device, OpenLdacListener *listener,
 NTSTATUS OpenLdacStopListener(WDFDEVICE device, OpenLdacListener *listener) {
     BTH_PROFILE_DRIVER_INTERFACE *bluetooth = &listener->Bluetooth;
     if (bluetooth->Interface.InterfaceDereference == NULL) return STATUS_SUCCESS;
-    WDFIOTARGET target = WdfDeviceGetIoTarget(device);
-    NTSTATUS status = STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(device);
+    OpenLdacTeardown *io = listener->Teardown;
     if (listener->Handle != NULL) {
-        struct _BRB_L2CA_UNREGISTER_SERVER server = {0};
-        bluetooth->BthInitializeBrb((PBRB)&server, BRB_L2CA_UNREGISTER_SERVER);
-        server.ServerHandle = listener->Handle;
-        server.BtAddress = listener->Peer;
-        server.Psm = listener->Psm;
-        status = Submit(target, &server, sizeof(server));
-        // Keep the callback context alive if cancellation did not establish
-        // that the port has stopped calling us. A later stop can retry.
-        if (!NT_SUCCESS(status)) return status;
+        struct _BRB_L2CA_UNREGISTER_SERVER *server = &io->Buffer.Server;
+        bluetooth->BthInitializeBrb((PBRB)server, BRB_L2CA_UNREGISTER_SERVER);
+        server->ServerHandle = listener->Handle;
+        server->BtAddress = listener->Peer;
+        server->Psm = listener->Psm;
+        NTSTATUS status = SendTeardown(io);
+        if (status != STATUS_SUCCESS) return status;
         listener->Handle = NULL;
     }
     if (listener->Psm != 0) {
-        struct _BRB_PSM psm = {0};
-        bluetooth->BthInitializeBrb((PBRB)&psm, BRB_UNREGISTER_PSM);
-        psm.Psm = listener->Psm;
-        NTSTATUS released = Submit(target, &psm, sizeof(psm));
-        if (!NT_SUCCESS(released)) return released;
+        struct _BRB_PSM *psm = &io->Buffer.Psm;
+        bluetooth->BthInitializeBrb((PBRB)psm, BRB_UNREGISTER_PSM);
+        psm->Psm = listener->Psm;
+        NTSTATUS status = SendTeardown(io);
+        if (status != STATUS_SUCCESS) return status;
         listener->Psm = 0;
     }
-    BOOLEAN referenced = listener->DeviceReferenced;
-    bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
-    RtlZeroMemory(listener, sizeof(*listener));
-    if (referenced) WdfObjectDereference(device);
-    return status;
+    OpenLdacDetachListener(listener);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS OpenLdacRejectChannel(WDFDEVICE device, OpenLdacListener *listener,
@@ -325,22 +403,17 @@ NTSTATUS OpenLdacReadPacket(OpenLdacChannel *channel, void *packet, ULONG capaci
 NTSTATUS OpenLdacCloseChannel(OpenLdacChannel *channel) {
     if (channel->Handle == NULL) return STATUS_SUCCESS;
 
-    struct _BRB_L2CA_CLOSE_CHANNEL close = {0};
-    BTH_PROFILE_DRIVER_INTERFACE *bluetooth = &channel->Bluetooth;
-    bluetooth->BthInitializeBrb((PBRB)&close, BRB_L2CA_CLOSE_CHANNEL);
-    close.BtAddress = channel->Address;
-    close.ChannelHandle = channel->Handle;
-    NTSTATUS status = WdfIoTargetGetState(channel->Target) == WdfIoTargetStarted
-        ? Submit(channel->Target, &close, sizeof(close)) : STATUS_DEVICE_NOT_READY;
+    OpenLdacTeardown *io = channel->Teardown;
+    struct _BRB_L2CA_CLOSE_CHANNEL *close = &io->Buffer.Channel;
+    channel->Bluetooth.BthInitializeBrb((PBRB)close, BRB_L2CA_CLOSE_CHANNEL);
+    close->BtAddress = channel->Address;
+    close->ChannelHandle = channel->Handle;
+    NTSTATUS status = SendTeardown(io);
     TraceOpen(channel->Device, 15, status);
-    if (!NT_SUCCESS(status) && status != STATUS_NO_SUCH_DEVICE && status != STATUS_DEVICE_REMOVED &&
-        status != STATUS_DELETE_PENDING && status != STATUS_INVALID_HANDLE) {
+    if (status != STATUS_SUCCESS) {
         InterlockedExchange(&channel->Disconnected, TRUE);
         return status;
     }
-    WDFDEVICE device = channel->Device;
-    bluetooth->Interface.InterfaceDereference(bluetooth->Interface.Context);
-    ClearChannel(channel);
-    WdfObjectDereference(device);
-    return status;
+    OpenLdacDetachChannel(channel);
+    return STATUS_SUCCESS;
 }

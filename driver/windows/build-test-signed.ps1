@@ -42,7 +42,7 @@ try {
 
     foreach ($name in $packages) {
         $directory = (New-Item -ItemType Directory -Path (Join-Path $work $name)).FullName
-        foreach ($extension in 'inf', 'sys', 'pdb') {
+        foreach ($extension in 'inf', 'sys') {
             Copy-Item -LiteralPath (Join-Path $build "$name.$extension") -Destination $directory
         }
 

@@ -29,7 +29,7 @@ internal static class BackgroundPlayback {
             }
             var command = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"" + script
                 + "\" -Action play -Instance \"" + args[0] + "\" -Session " + args[1] + " -Address " + args[2]
-                + " -Bitrate " + args[3] + " -Codec ldac -Owner " + owner + " -OwnerSid " + args[4];
+                + " -Bitrate " + args[3] + " -Codec ldac -AtLogon -Owner " + owner + " -OwnerSid " + args[4];
             using (var worker = Process.Start(new ProcessStartInfo {
                 FileName = shell,
                 Arguments = command,

@@ -143,18 +143,24 @@ function Open-DeviceParameters {
 function Restore-Adapter($saved) {
     # Select the original driver before changing the interface registration. If selecting
     # the package fails, the WinUSB interface remains available for recovery.
-    if ((Property Service) -ne 'BTHUSB' -or (Property DriverInfPath) -ne $saved.Inf) {
-        $publishedPath = Join-Path $infRoot $saved.Inf
-        $recordedInf = @($saved.BackupFiles | Where-Object { $_.Path -like '*.inf' })
-        $publishedMatches = Test-Path -LiteralPath $publishedPath
-        if ($publishedMatches -and $recordedInf.Count -eq 1) {
-            $publishedMatches = (Get-FileHash -LiteralPath $publishedPath -Algorithm SHA256).Hash -eq $recordedInf[0].Hash
-        }
+    $publishedPath = Join-Path $infRoot $saved.Inf
+    $recordedInf = @($saved.BackupFiles | Where-Object { $_.Path -like '*.inf' })
+    if ($saved.BackupFiles -and $recordedInf.Count -ne 1) { throw 'The recovery record must identify exactly one original driver INF.' }
+    $publishedMatches = Test-Path -LiteralPath $publishedPath
+    if ($publishedMatches -and $recordedInf.Count -eq 1) {
+        $publishedMatches = (Get-FileHash -LiteralPath $publishedPath -Algorithm SHA256).Hash -eq $recordedInf[0].Hash
+    }
+    if (-not $publishedMatches -or (Property Service) -ne 'BTHUSB' -or (Property DriverInfPath) -ne $saved.Inf) {
         if ($publishedMatches) {
             Install-Model $saved.Inf $saved.Description $bluetoothClass
         } else {
             if (-not $saved.BackupFiles) { throw 'The original driver package is missing and this recovery record has no verified backup.' }
-            $backup = Join-Path $root ('driver-backup/' + $saved.Inf)
+            $backupDirectory = $saved.Inf
+            if ($saved.BackupDirectory) {
+                if ($saved.BackupDirectory -notmatch '^oem[0-9]+\.inf-[a-f0-9]{32}$') { throw 'Invalid original driver backup directory.' }
+                $backupDirectory = $saved.BackupDirectory
+            }
+            $backup = Join-Path $root ('driver-backup/' + $backupDirectory)
             Assert-ProtectedDirectory $backup
             $backupPrefix = [IO.Path]::GetFullPath($backup) + [IO.Path]::DirectorySeparatorChar
             foreach ($file in $saved.BackupFiles) {
@@ -213,7 +219,7 @@ try {
     try { $locked = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'Another OpenLDAC session is using the adapter.' }
-    if ($AtLogon -and ($Action -ne 'play' -or $Owner -ne 0 -or $OwnerStarted -ne 0)) {
+    if ($AtLogon -and $Action -ne 'play') {
         throw 'Background playback requires its own scheduled process.'
     }
     if ($Action -ne 'restore') {
@@ -225,7 +231,9 @@ try {
             (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction Stop).Data -eq 'OpenLdacProfileProbe'
         })
         if ($nativeBindings.Count) { throw 'Native headset recovery must finish before USB playback can take this adapter.' }
-        if ($AtLogon) {
+        # The hidden scheduled launcher supplies its own lifetime. Older direct
+        # scheduled PowerShell actions keep running until the protected stop file.
+        if ($AtLogon -and $Owner -eq 0 -and $OwnerStarted -eq 0) {
             $Owner = $PID
             $OwnerStarted = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
         }
@@ -309,7 +317,10 @@ try {
                 $backupRoot = Join-Path $root 'driver-backup'
                 [IO.Directory]::CreateDirectory($backupRoot) | Out-Null
                 Assert-ProtectedDirectory $backupRoot
-                $backup = Join-Path $backupRoot $originalInf
+                # OEM INF numbers can be reused after package removal. Keep each
+                # transaction's export separate from earlier retained backups.
+                $backupDirectory = $originalInf + '-' + $Session
+                $backup = Join-Path $backupRoot $backupDirectory
                 [IO.Directory]::CreateDirectory($backup) | Out-Null
                 Assert-ProtectedDirectory $backup
                 & $pnp /export-driver $originalInf $backup | Out-Null
@@ -330,7 +341,7 @@ try {
                         @{ Path = $_.FullName.Substring($backup.Length + 1); Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
                     })
                 }
-                $saved = @{ Instance = $Instance; Inf = $originalInf; Description = $description; HadInterfaces = $hadInterfaces; Interfaces = $before; BackupFiles = $backupFiles }
+                $saved = @{ Instance = $Instance; Inf = $originalInf; Description = $description; HadInterfaces = $hadInterfaces; Interfaces = $before; BackupFiles = $backupFiles; BackupDirectory = $backupDirectory }
                 $temp = "$journal.$Session.tmp"
                 [IO.File]::WriteAllText($temp, ($saved | ConvertTo-Json -Compress))
                 [IO.File]::Move($temp, $journal)

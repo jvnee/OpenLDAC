@@ -28,6 +28,7 @@ try {
     Copy-Item -LiteralPath $service -Destination (Join-Path $stage 'profile-service.exe')
     Copy-Item -LiteralPath (Join-Path $repo 'driver/windows/install-lab-service.ps1') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Setup.ps1'),(Join-Path $PSScriptRoot 'DeviceSetup.cs') -Destination $stage
+    & (Join-Path $repo 'tools/check-release-privacy.ps1') -Directory $stage
     $files=@(Get-ChildItem $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
         [ordered]@{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
     })

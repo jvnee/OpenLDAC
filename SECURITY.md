@@ -32,7 +32,13 @@ still needs to come from a trusted download source.
 The source and reachable Git history are scanned for credential patterns and
 sensitive filenames. `.env` variants, pairing keys, captures and build folders
 are excluded from normal Git additions. Review the [audit record](docs/AUDIT.md)
-for outstanding native driver work.
+for implementation evidence and pending hardware acceptance.
+
+The preview installer was repackaged after a binary audit found personal source
+and symbol folder paths inside its compressed driver images. Driver executable
+sections and the audio service were preserved. The revised package uses a fresh
+local test certificate and updated checksums. No matching credentials or private
+keys were found. Release scans now inspect driver images and compressed entries.
 
 ## Reporting
 

@@ -128,6 +128,12 @@ impl Channel {
         command(DISCONNECT, id, &words(&[remote, self.local]), &[])
     }
 
+    /// True only once a channel has never connected or completed disconnection.
+    /// Unlike is_open(), this stays false while a disconnect response is pending.
+    pub fn is_disconnected(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
     pub fn is_open(&self) -> bool {
         self.remote_mtu().is_some()
     }

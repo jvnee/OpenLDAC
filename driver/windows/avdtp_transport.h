@@ -6,9 +6,31 @@
 #include <bthioctl.h>
 #include <bthddi.h>
 
+#include "callback_route.h"
+#include "open_operation.h"
+
+typedef struct OpenLdacTeardown {
+    WDFREQUEST Request;
+    WDFMEMORY Memory;
+    WDFIOTARGET Target;
+    BOOLEAN Sdp;
+    BOOLEAN Used;
+    union {
+        struct _BRB_L2CA_CLOSE_CHANNEL Channel;
+        struct _BRB_L2CA_UNREGISTER_SERVER Server;
+        struct _BRB_PSM Psm;
+        HANDLE_SDP Record;
+    } Buffer;
+} OpenLdacTeardown;
+
+NTSTATUS OpenLdacPrepareTeardown(WDFDEVICE device, OpenLdacTeardown *io, BOOLEAN sdp);
+void OpenLdacInitializeRoutes(void);
+
 enum { OpenLdacMediaMtu = 895 };
 
 typedef struct OpenLdacChannel {
+    OpenLdacRoute Route;
+    OpenLdacTeardown *Teardown;
     WDFWORKITEM DisconnectWork;
     WDFDEVICE Device;
     WDFIOTARGET Target;
@@ -26,18 +48,19 @@ typedef struct OpenLdacListener {
     L2CAP_SERVER_HANDLE Handle;
     BTH_ADDR Peer;
     USHORT Psm;
-    BOOLEAN DeviceReferenced;
+    OpenLdacRoute Route;
+    OpenLdacTeardown *Teardown;
 } OpenLdacListener;
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacStartListener(WDFDEVICE device, OpenLdacListener *listener,
-    PFNBTHPORT_INDICATION_CALLBACK callback, void *context);
+    OpenLdacRoutedCallback callback, void *context);
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacStopListener(WDFDEVICE device, OpenLdacListener *listener);
 
 _IRQL_requires_(PASSIVE_LEVEL)
-NTSTATUS OpenLdacAcceptChannel(WDFDEVICE device, OpenLdacChannel *channel, L2CAP_CHANNEL_HANDLE incoming);
+NTSTATUS OpenLdacAcceptChannel(WDFDEVICE device, OpenLdacListener *listener, OpenLdacChannel *channel, L2CAP_CHANNEL_HANDLE incoming);
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacRejectChannel(WDFDEVICE device, OpenLdacListener *listener,
@@ -47,16 +70,14 @@ _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacPublishSource(WDFDEVICE device, _Out_ HANDLE_SDP *record);
 
 _IRQL_requires_(PASSIVE_LEVEL)
-NTSTATUS OpenLdacWithdrawSource(WDFDEVICE device, _Inout_ HANDLE_SDP *record);
-
-// Call at PASSIVE_LEVEL from the Bluetooth profile device, serialized with
-// device removal. Start with a zeroed channel and close it before releasing
-// the profile device. All packet buffers must reside in nonpaged memory.
-_IRQL_requires_(PASSIVE_LEVEL)
-NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacChannel *channel);
+NTSTATUS OpenLdacWithdrawSource(OpenLdacTeardown *io, _Inout_ HANDLE_SDP *record);
 
 _IRQL_requires_(PASSIVE_LEVEL)
-NTSTATUS OpenLdacOpenMediaChannel(WDFDEVICE device, OpenLdacChannel *channel);
+NTSTATUS OpenLdacOpenChannel(WDFDEVICE device, OpenLdacListener *listener, OpenLdacChannel *channel,
+                             USHORT mtu, WDFREQUEST parent);
+
+void OpenLdacDetachChannel(OpenLdacChannel *channel);
+void OpenLdacDetachListener(OpenLdacListener *listener);
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS OpenLdacGetLocalAddress(OpenLdacChannel *channel, _Out_ BTH_ADDR *address);

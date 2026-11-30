@@ -6,10 +6,10 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+ldac-core = { path = "../ldac-core" }
 bt-avdtp = { path = "../bt-avdtp" }
 bt-l2cap = { path = "../bt-l2cap" }
 
 [target.'cfg(windows)'.dev-dependencies]
 audio-io = { path = "../audio-io" }
-ldac-core = { path = "../ldac-core" }
 windows-sys = { version = "0.59", features = ["Win32_Devices_Bluetooth", "Win32_Devices_Usb", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Threading"] }

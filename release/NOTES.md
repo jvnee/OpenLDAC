@@ -17,6 +17,12 @@ Microsoft production signature.
 
 ## Changes
 
+- Repackaged the native installer to remove personal source and symbol build
+  paths from driver metadata. The drivers' executable sections and audio service
+  are unchanged. Local test certificates and checksums were regenerated.
+  Cancellation and rundown fixes in the source still need hardware acceptance
+  before being included in a native download.
+
 - Tested XM5 USB SBC joint stereo and dual channel at bitpool 27. Dual-channel
   music was steady at about 360 kbps. The higher-rate XQ preset remains
   experimental; the normal path respects the receiver's advertised limit.

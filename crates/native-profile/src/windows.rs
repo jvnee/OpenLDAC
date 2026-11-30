@@ -22,9 +22,10 @@ use windows_sys::{
             CM_Register_Notification, CM_Unregister_Notification, CR_BUFFER_SMALL, CR_SUCCESS,
             HCMNOTIFICATION,
         },
-        Foundation::{ERROR_SUCCESS, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{ERROR_IO_PENDING, ERROR_SUCCESS, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Storage::FileSystem::FILE_FLAG_OVERLAPPED,
         System::{
-            IO::DeviceIoControl,
+            IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED},
             Threading::{CreateEventW, SetEvent, WaitForSingleObject},
         },
     },
@@ -145,6 +146,7 @@ impl WindowsLink {
             .read(true)
             .write(true)
             .share_mode(0)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
             .open(path)
             .map(|file| Self { file, shutdown })
             .map_err(|error| {
@@ -168,22 +170,61 @@ impl WindowsLink {
                 "Native playback is stopping",
             ));
         }
+        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        overlapped.hEvent = event.as_raw_handle();
+        let handle = self.file.as_raw_handle().cast();
         let mut written = 0;
-        // The file is synchronous, and both buffers stay live until the request returns.
+        // Retain both buffers, OVERLAPPED and event until actual completion,
+        // including a cancellation that raced successful channel creation.
         let ok = unsafe {
             DeviceIoControl(
-                self.file.as_raw_handle().cast(),
+                handle,
                 code,
                 input.as_ptr().cast(),
                 input.len() as u32,
                 output.as_mut_ptr().cast(),
                 output.len() as u32,
                 &mut written,
-                null_mut(),
+                &mut overlapped,
             )
         };
-        if ok == 0 {
-            let error = io::Error::last_os_error();
+        let mut completed = ok != 0;
+        let mut error = if completed {
+            None
+        } else {
+            Some(io::Error::last_os_error())
+        };
+        if error.as_ref().and_then(io::Error::raw_os_error) == Some(ERROR_IO_PENDING as i32) {
+            let mut cancelled = false;
+            loop {
+                let wait = unsafe { WaitForSingleObject(event.as_raw_handle(), 50) };
+                if wait == WAIT_OBJECT_0 {
+                    break;
+                }
+                if !cancelled
+                    && (wait != WAIT_TIMEOUT
+                        || (code != CLOSE
+                            && self
+                                .shutdown
+                                .is_some_and(|flag| flag.load(Ordering::Acquire))))
+                {
+                    unsafe { CancelIoEx(handle, &overlapped) };
+                    cancelled = true;
+                }
+            }
+            completed = unsafe { GetOverlappedResult(handle, &overlapped, &mut written, 0) } != 0;
+            error = if completed {
+                None
+            } else {
+                Some(io::Error::last_os_error())
+            };
+        }
+        if let Some(error) = error {
             if code != POLL || !matches!(error.raw_os_error(), Some(121 | 1460)) {
                 eprintln!("Native Bluetooth request {code:#x} failed: {error}");
             }

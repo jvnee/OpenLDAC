@@ -36,6 +36,9 @@ typedef struct ProfileContext {
     OpenLdacChannel Channels[ChannelCount];
     HANDLE_SDP SdpRecord;
     OpenLdacListener Listener;
+    OpenLdacTeardown Teardown[ChannelCount];
+    OpenLdacTeardown ListenerTeardown;
+    OpenLdacTeardown SdpTeardown;
     WDFWORKITEM IncomingWork;
     WDFWORKITEM DisconnectWork;
     KSPIN_LOCK PendingLock;
@@ -43,6 +46,8 @@ typedef struct ProfileContext {
     ULONG PendingHead;
     ULONG PendingCount;
     BOOLEAN Powered;
+    KEVENT IncomingDone;
+    BOOLEAN Removing;
 } ProfileContext;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(ProfileContext, ProfileGetContext);
@@ -67,11 +72,15 @@ EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL OpenLdacProbe;
 EVT_WDF_FILE_CLEANUP OpenLdacCleanup;
 EVT_WDF_DEVICE_D0_ENTRY OpenLdacD0Entry;
 EVT_WDF_DEVICE_D0_EXIT OpenLdacD0Exit;
+EVT_WDF_DEVICE_SELF_MANAGED_IO_CLEANUP OpenLdacRemove;
+EVT_WDF_DEVICE_SELF_MANAGED_IO_INIT OpenLdacInitialize;
+EVT_WDF_IO_QUEUE_IO_STOP OpenLdacStopRequest;
 EVT_WDF_WORKITEM OpenLdacIncomingWork;
 EVT_WDF_WORKITEM OpenLdacDisconnectedWork;
-static void IncomingIndication(PVOID context, INDICATION_CODE indication, PINDICATION_PARAMETERS parameters);
+static void IncomingIndication(void *context, unsigned int indication, void *parameters);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registryPath) {
+    OpenLdacInitializeRoutes();
     WDF_DRIVER_CONFIG config;
     WDF_DRIVER_CONFIG_INIT(&config, OpenLdacAddDevice);
     return WdfDriverCreate(driver, registryPath, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
@@ -94,15 +103,21 @@ NTSTATUS OpenLdacAddDevice(WDFDRIVER driver, PWDFDEVICE_INIT init) {
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&power);
     power.EvtDeviceD0Entry = OpenLdacD0Entry;
     power.EvtDeviceD0Exit = OpenLdacD0Exit;
+    power.EvtDeviceSelfManagedIoCleanup = OpenLdacRemove;
+    power.EvtDeviceSelfManagedIoInit = OpenLdacInitialize;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &power);
 
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, ProfileContext);
     attributes.ExecutionLevel = WdfExecutionLevelPassive;
+    WDF_OBJECT_ATTRIBUTES requestAttributes;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&requestAttributes, OpenLdacOperation);
+    WdfDeviceInitSetRequestAttributes(init, &requestAttributes);
     WDFDEVICE device;
     status = WdfDeviceCreate(&init, &attributes, &device);
     if (!NT_SUCCESS(status)) return status;
     ProfileContext *context = ProfileGetContext(device);
+    KeInitializeEvent(&context->IncomingDone, NotificationEvent, TRUE);
     WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
     attributes.ParentObject = device;
     status = WdfWaitLockCreate(&attributes, &context->Lock);
@@ -117,12 +132,22 @@ NTSTATUS OpenLdacAddDevice(WDFDRIVER driver, PWDFDEVICE_INIT init) {
     work.AutomaticSerialization = FALSE;
     status = WdfWorkItemCreate(&work, &attributes, &context->DisconnectWork);
     if (!NT_SUCCESS(status)) return status;
-    for (ULONG index = 0; index < ChannelCount; ++index)
+    for (ULONG index = 0; index < ChannelCount; ++index) {
         context->Channels[index].DisconnectWork = context->DisconnectWork;
+        context->Channels[index].Teardown = &context->Teardown[index];
+        status = OpenLdacPrepareTeardown(device, &context->Teardown[index], FALSE);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    context->Listener.Teardown = &context->ListenerTeardown;
+    status = OpenLdacPrepareTeardown(device, &context->ListenerTeardown, FALSE);
+    if (!NT_SUCCESS(status)) return status;
+    status = OpenLdacPrepareTeardown(device, &context->SdpTeardown, TRUE);
+    if (!NT_SUCCESS(status)) return status;
 
     WDF_IO_QUEUE_CONFIG queue;
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
     queue.EvtIoDeviceControl = OpenLdacProbe;
+    queue.EvtIoStop = OpenLdacStopRequest;
     status = WdfIoQueueCreate(device, &queue, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
     if (!NT_SUCCESS(status)) return status;
     return WdfDeviceCreateDeviceInterface(device, &probeInterface, NULL);
@@ -145,18 +170,20 @@ void OpenLdacDisconnectedWork(WDFWORKITEM work) {
     WdfWaitLockRelease(context->Lock);
 }
 
-static void IncomingIndication(PVOID opaque, INDICATION_CODE indication, PINDICATION_PARAMETERS parameters) {
+static void IncomingIndication(void *opaque, unsigned int indication, void *raw) {
+    PINDICATION_PARAMETERS parameters = raw;
     if (indication != IndicationRemoteConnect) return;
     ProfileContext *context = opaque;
     KIRQL previous;
     KeAcquireSpinLock(&context->PendingLock, &previous);
-    BOOLEAN queued = context->PendingCount < PendingConnectionLimit;
+    BOOLEAN queued = !context->Removing && context->Powered && context->PendingCount < PendingConnectionLimit;
     if (queued) {
         ULONG index = (context->PendingHead + context->PendingCount) % PendingConnectionLimit;
         context->Pending[index] = (IncomingConnection){
             parameters->BtAddress, parameters->ConnectionHandle, parameters->Parameters.Connect.Request.PSM
         };
         ++context->PendingCount;
+        KeClearEvent(&context->IncomingDone);
     }
     KeReleaseSpinLock(&context->PendingLock, previous);
     if (queued) WdfWorkItemEnqueue(context->IncomingWork);
@@ -169,6 +196,7 @@ void OpenLdacIncomingWork(WDFWORKITEM work) {
         KIRQL previous;
         KeAcquireSpinLock(&context->PendingLock, &previous);
         if (context->PendingCount == 0) {
+            KeSetEvent(&context->IncomingDone, IO_NO_INCREMENT, FALSE);
             KeReleaseSpinLock(&context->PendingLock, previous);
             return;
         }
@@ -183,7 +211,7 @@ void OpenLdacIncomingWork(WDFWORKITEM work) {
             if (InterlockedCompareExchange(&signal->Disconnected, 0, 0)) CloseChannels(context);
             if (incoming.Peer == context->Listener.Peer && incoming.Psm == context->Listener.Psm &&
                 signal->Handle == NULL) {
-                OpenLdacAcceptChannel(device, signal, incoming.Handle);
+                OpenLdacAcceptChannel(device, &context->Listener, signal, incoming.Handle);
             } else {
                 OpenLdacRejectChannel(device, &context->Listener, incoming.Peer, incoming.Handle);
             }
@@ -203,10 +231,16 @@ NTSTATUS OpenLdacD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous) {
     UNREFERENCED_PARAMETER(previous);
     ProfileContext *context = ProfileGetContext(device);
     WdfWaitLockAcquire(context->Lock, NULL);
-    NTSTATUS status = OpenLdacStartListener(device, &context->Listener, IncomingIndication, context);
+    NTSTATUS status = CloseChannels(context);
+    if (status == STATUS_SUCCESS) status = OpenLdacWithdrawSource(&context->SdpTeardown, &context->SdpRecord);
+    if (status == STATUS_SUCCESS) status = OpenLdacStopListener(device, &context->Listener);
+    if (status == STATUS_SUCCESS) status = OpenLdacStartListener(device, &context->Listener, IncomingIndication, context);
     if (NT_SUCCESS(status)) status = OpenLdacPublishSource(device, &context->SdpRecord);
     if (!NT_SUCCESS(status)) OpenLdacStopListener(device, &context->Listener);
-    context->Powered = NT_SUCCESS(status);
+    KIRQL irql;
+    KeAcquireSpinLock(&context->PendingLock, &irql);
+    context->Powered = status == STATUS_SUCCESS;
+    KeReleaseSpinLock(&context->PendingLock, irql);
     WdfWaitLockRelease(context->Lock);
     return status;
 }
@@ -215,14 +249,50 @@ NTSTATUS OpenLdacD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
     UNREFERENCED_PARAMETER(next);
     ProfileContext *context = ProfileGetContext(device);
     WdfWaitLockAcquire(context->Lock, NULL);
+    KIRQL irql;
+    KeAcquireSpinLock(&context->PendingLock, &irql);
     context->Powered = FALSE;
+    KeReleaseSpinLock(&context->PendingLock, irql);
     CloseChannels(context);
-    OpenLdacWithdrawSource(device, &context->SdpRecord);
+    OpenLdacWithdrawSource(&context->SdpTeardown, &context->SdpRecord);
     OpenLdacStopListener(device, &context->Listener);
     WdfWaitLockRelease(context->Lock);
     WdfWorkItemFlush(context->IncomingWork);
     WdfWorkItemFlush(context->DisconnectWork);
     return STATUS_SUCCESS;
+}
+
+void OpenLdacRemove(WDFDEVICE device) {
+    ProfileContext *context = ProfileGetContext(device);
+    KIRQL irql;
+    KeAcquireSpinLock(&context->PendingLock, &irql);
+    context->Removing = TRUE;
+    context->Powered = FALSE;
+    KeReleaseSpinLock(&context->PendingLock, irql);
+    // Stop callbacks routing into WDF state even if BthPort refuses teardown.
+    // A revoked cookie is never reassigned. Its ReferenceObject protects the
+    // driver entry point while BthPort can still deliver a late callback.
+    WdfWaitLockAcquire(context->Lock, NULL);
+    OpenLdacWithdrawSource(&context->SdpTeardown, &context->SdpRecord);
+    OpenLdacStopListener(device, &context->Listener);
+    CloseChannels(context);
+    OpenLdacDetachListener(&context->Listener);
+    for (ULONG index = 0; index < ChannelCount; ++index)
+        OpenLdacDetachChannel(&context->Channels[index]);
+    WdfWaitLockRelease(context->Lock);
+    WdfWorkItemFlush(context->IncomingWork);
+    WdfWorkItemFlush(context->DisconnectWork);
+}
+
+NTSTATUS OpenLdacInitialize(WDFDEVICE device) {
+    UNREFERENCED_PARAMETER(device);
+    return STATUS_SUCCESS;
+}
+
+void OpenLdacStopRequest(WDFQUEUE queue, WDFREQUEST request, ULONG flags) {
+    UNREFERENCED_PARAMETER(queue);
+    UNREFERENCED_PARAMETER(flags);
+    KeSetEvent(&OpenLdacGetOperation(request)->Cancel, IO_NO_INCREMENT, FALSE);
 }
 
 static NTSTATUS Discover(WDFDEVICE device, ProfileContext *context, WDFREQUEST request, ULONG_PTR *written) {
@@ -238,7 +308,7 @@ static NTSTATUS Discover(WDFDEVICE device, ProfileContext *context, WDFREQUEST r
     RtlZeroMemory(reply, sizeof(*reply));
     UCHAR *response = (UCHAR *)(reply + 1);
     ULONG received = 0;
-    status = OpenLdacOpenChannel(device, channel);
+    status = OpenLdacOpenChannel(device, &context->Listener, channel, L2CAP_DEFAULT_MTU, request);
     if (NT_SUCCESS(status)) {
         reply->Version = ProfileAbi;
         reply->PeerAddress = channel->Address;
@@ -307,8 +377,8 @@ static NTSTATUS Bridge(WDFDEVICE device, ProfileContext *context, WDFREQUEST req
             channel->Inbound = FALSE;
             status = STATUS_SUCCESS;
         } else {
-            status = index == MediaChannel ? OpenLdacOpenMediaChannel(device, channel)
-                                           : OpenLdacOpenChannel(device, channel);
+            status = OpenLdacOpenChannel(device, &context->Listener, channel,
+                index == MediaChannel ? OpenLdacMediaMtu : L2CAP_DEFAULT_MTU, request);
         }
         if (!NT_SUCCESS(status)) return status;
         *reply = (ChannelReply){ProfileAbi, channel->SendMtu, channel->ReceiveMtu};
@@ -341,12 +411,28 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
     WDFDEVICE device = WdfIoQueueGetDevice(queue);
     ProfileContext *context = ProfileGetContext(device);
     ULONG_PTR written = 0;
-    if (code == IOCTL_OPENLDAC_OPEN) {
-        WdfWorkItemFlush(context->DisconnectWork);
-        WdfWorkItemFlush(context->IncomingWork);
+    NTSTATUS status = OpenLdacBeginOpen(request);
+    if (!NT_SUCCESS(status)) {
+        WdfRequestComplete(request, status);
+        return;
     }
-    WdfWaitLockAcquire(context->Lock, NULL);
-    NTSTATUS status;
+    if (code == IOCTL_OPENLDAC_OPEN) {
+        status = OpenLdacWaitOpen(request, &context->IncomingDone);
+    }
+    BOOLEAN acquired = FALSE;
+    while (status == STATUS_SUCCESS && !acquired) {
+        LONGLONG timeout = WDF_REL_TIMEOUT_IN_MS(10);
+        status = WdfWaitLockAcquire(context->Lock, &timeout);
+        acquired = status == STATUS_SUCCESS;
+        if (!acquired && status == STATUS_TIMEOUT) status = STATUS_SUCCESS;
+        if (KeReadStateEvent(&OpenLdacGetOperation(request)->Cancel)) status = STATUS_CANCELLED;
+    }
+    if (!acquired || status != STATUS_SUCCESS) {
+        if (acquired) WdfWaitLockRelease(context->Lock);
+        if (OpenLdacEndOpen(request)) status = STATUS_CANCELLED;
+        WdfRequestComplete(request, status);
+        return;
+    }
     if (!context->Powered) status = STATUS_DEVICE_NOT_READY;
     else if (code == IOCTL_OPENLDAC_DISCOVER) {
         if (inLength != 0 || outLength != sizeof(DiscoveryReply) + L2CAP_DEFAULT_MTU)
@@ -359,5 +445,6 @@ void OpenLdacProbe(WDFQUEUE queue, WDFREQUEST request, size_t outLength, size_t 
         status = Bridge(device, context, request, outLength, inLength, code, &written);
     }
     WdfWaitLockRelease(context->Lock);
+    if (OpenLdacEndOpen(request)) status = STATUS_CANCELLED;
     WdfRequestCompleteWithInformation(request, status, NT_SUCCESS(status) ? written : 0);
 }

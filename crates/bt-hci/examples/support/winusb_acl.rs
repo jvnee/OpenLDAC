@@ -7,10 +7,7 @@ use std::time::{Duration, Instant};
 
 use bt_avdtp::{
     Source,
-    a2dp::{
-        FixedCodec, LdacClip, OpusVariant, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig,
-        ldac_stereo,
-    },
+    a2dp::{FixedCodec, LdacClip, OpusVariant, RtpStream, ldac_stereo},
 };
 use bt_hci::acl::{AclCredits, AclLink, Error as AclError, UsbAclPackets, fragment};
 use bt_hci::adaptive::AdaptiveBitrate;
@@ -18,7 +15,7 @@ use bt_hci::inquiry::Address;
 use bt_hci::link::{MEDIA_PACKET_TYPES, ReadRssi};
 use bt_hci::pairing::{Action, LinkKey, Pairing};
 use bt_hci::{BufferSize, EventError, UsbEvents};
-use bt_l2cap::{AVDTP_PSM, Channel, Frame};
+use bt_l2cap::{Channel, Frame};
 use ldac_core::{Channels, Rate, encode::Quality};
 use windows_sys::Win32::Devices::Usb::{UsbdPipeTypeBulk, WinUsb_ReadPipe, WinUsb_WritePipe};
 use windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT;
@@ -29,21 +26,24 @@ use super::{EventPipe, Interface, TIMEOUT_MS, check, usb_error};
 #[path = "loopback_stream.rs"]
 mod live_audio;
 
+#[path = "avdtp_session.rs"]
+mod avdtp_session;
+use avdtp_session::{Signalling, Wire, candidates, highest_quality, media_payload_limit};
+
+impl Wire for Session<'_> {
+    fn send(&mut self, frame: &[u8]) -> Result<(), String> {
+        Session::send(self, frame)
+    }
+    fn receive(&mut self, deadline: Instant) -> Result<Vec<u8>, String> {
+        Session::receive(self, deadline)
+    }
+}
+
 const POLL_MS: u32 = 100;
 const AUTH_ACL_POLL_MS: u32 = 5;
 const MEDIA_POLL_MS: u32 = 2;
 
-#[derive(Clone, Copy)]
-pub enum CodecChoice {
-    Auto,
-    Ldac,
-    Sbc,
-    SbcXq,
-    Aptx,
-    AptxHd,
-    Opus,
-    OpusPipeWire,
-}
+pub use avdtp_session::CodecChoice;
 
 #[derive(Clone, Copy)]
 pub enum Playback<'a> {
@@ -88,45 +88,7 @@ impl Session<'_> {
         first_id: u8,
         control: Option<(&mut Channel, &mut Source)>,
     ) -> Result<Channel, String> {
-        let mut channel = Channel::new(AVDTP_PSM, cid, 672, first_id)
-            .map_err(description("Create L2CAP channel"))?;
-        self.send(
-            &channel
-                .connect()
-                .map_err(description("Open L2CAP channel"))?,
-        )?;
-        println!("Sent L2CAP Connection Request for local CID 0x{cid:04x}.");
-        let mut control = control;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !channel.is_open() {
-            let packet = self.receive(deadline)?;
-            let frame = Frame::parse(&packet).map_err(description("Parse L2CAP frame"))?;
-            if frame.cid == 1 {
-                if let Some((control, _)) = control.as_mut() {
-                    self.signalling(control, Some(&mut channel), &packet)?;
-                } else {
-                    self.signalling(&mut channel, None, &packet)?;
-                }
-            } else if let Some((control, source)) = control.as_mut() {
-                if let Ok(command) = control.receive(&packet) {
-                    if let Some(answer) = source
-                        .answer_stream_command(command)
-                        .map_err(description("Answer command while opening media"))?
-                    {
-                        self.send(
-                            &control
-                                .send(&answer)
-                                .map_err(description("Build media-open control answer"))?,
-                        )?;
-                    }
-                }
-            }
-        }
-        println!(
-            "L2CAP channel 0x{cid:04x} opened (remote MTU {}).",
-            channel.remote_mtu().unwrap_or_default()
-        );
-        Ok(channel)
+        Signalling(self).open_channel(cid, first_id, control)
     }
 
     pub(super) fn discover(&mut self, playback: Option<Playback<'_>>) -> Result<(), String> {
@@ -171,8 +133,7 @@ impl Session<'_> {
         let has_aptx = bundle
             .as_ref()
             .is_some_and(|path| path.with_file_name("openldac-aptx.dll").is_file());
-        let mut fallbacks = Vec::new();
-        let mut rejected = false;
+        let mut compatible = Vec::new();
         for sink in sinks {
             let request = source
                 .get_capabilities(sink)
@@ -191,104 +152,31 @@ impl Session<'_> {
                 println!("Audio sink {sink} advertises LDAC stereo at {ldac_rates:?} Hz.");
             }
             if let Some(playback) = playback {
-                let selected = match playback.codec() {
-                    CodecChoice::Opus | CodecChoice::OpusPipeWire => FixedCodec::select_opus(
-                        &caps,
-                        if matches!(playback.codec(), CodecChoice::Opus) {
-                            OpusVariant::Android
-                        } else {
-                            OpusVariant::PipeWire
-                        },
-                    )
-                    .ok(),
-                    CodecChoice::Sbc | CodecChoice::SbcXq => {
-                        let xq = matches!(playback.codec(), CodecChoice::SbcXq);
-                        playback
-                            .sbc_options()
-                            .map_or_else(
-                                || SbcConfig::select(&caps, xq),
-                                |options| SbcConfig::select_with(&caps, xq, options),
-                            )
-                            .ok()
-                            .map(FixedCodec::Sbc)
-                    }
-                    CodecChoice::Aptx | CodecChoice::AptxHd => FixedCodec::select_aptx(
-                        &caps,
-                        matches!(playback.codec(), CodecChoice::AptxHd),
-                    )
-                    .ok(),
-                    CodecChoice::Ldac | CodecChoice::Auto => {
-                        if let Ok(codec) = ldac_stereo(&caps, playback.rate()) {
-                            let configure = source
-                                .set_configuration(sink, &codec)
-                                .map_err(description("Build LDAC configuration"))?;
-                            if self.play(&mut source, &mut channel, &configure, (playback, None))? {
-                                return Ok(());
-                            }
-                            rejected = true;
-                        }
-                        if matches!(playback.codec(), CodecChoice::Auto) {
-                            let candidates = [
-                                has_aptx
-                                    .then(|| FixedCodec::select_aptx(&caps, true).ok())
-                                    .flatten(),
-                                has_aptx
-                                    .then(|| FixedCodec::select_aptx(&caps, false).ok())
-                                    .flatten(),
-                                has_sbc
-                                    .then(|| {
-                                        SbcConfig::select(&caps, false).ok().map(FixedCodec::Sbc)
-                                    })
-                                    .flatten(),
-                            ];
-                            for (rank, codec) in candidates.into_iter().enumerate() {
-                                if let Some(codec) = codec {
-                                    fallbacks.push((rank, sink, codec));
-                                }
-                            }
-                        }
-                        None
-                    }
-                };
-                if let Some(codec) = selected {
-                    let configure = source
-                        .set_configuration(sink, &codec.capability())
-                        .map_err(description("Build AVDTP Set Configuration"))?;
-                    if self.play(
-                        &mut source,
-                        &mut channel,
-                        &configure,
-                        (playback, Some(codec)),
-                    )? {
-                        return Ok(());
-                    }
-                    rejected = true;
-                }
+                compatible.extend(candidates(
+                    playback.codec(),
+                    sink,
+                    &caps,
+                    playback.rate(),
+                    playback.sbc_options(),
+                    (has_sbc, has_aptx),
+                ));
             }
         }
         if let Some(playback) = playback {
-            fallbacks.sort_by_key(|(rank, _, _)| *rank);
-            for (_, sink, codec) in fallbacks {
-                let configure = source
-                    .set_configuration(sink, &codec.capability())
-                    .map_err(description("Build fallback codec configuration"))?;
-                if self.play(
-                    &mut source,
-                    &mut channel,
-                    &configure,
-                    (playback, Some(codec)),
-                )? {
-                    return Ok(());
-                }
-                rejected = true;
+            if compatible.is_empty() {
+                return Err(format!(
+                    "No free sink advertised the selected codec at {} Hz.",
+                    playback.rate()
+                ));
             }
-            if rejected {
-                return Err("The headset rejected the compatible codec configurations. Try another codec or reconnect the headset.".into());
-            }
-            return Err(format!(
-                "No free sink advertised the selected codec at {} Hz.",
-                playback.rate()
-            ));
+            let prepared =
+                Signalling(self).select(&mut source, &mut channel, compatible, |codec, mtu| {
+                    media_settings(playback, codec, mtu)
+                })?;
+            let Some((media, settings)) = prepared else {
+                return Err("The headset rejected the compatible codec configurations or its media MTU cannot carry them. Try another codec or reconnect the headset.".into());
+            };
+            self.play(&mut source, &mut channel, media, playback, settings)?;
         }
         // Disconnecting the ACL link closes all its L2CAP channels.
         Ok(())
@@ -298,9 +186,10 @@ impl Session<'_> {
         &mut self,
         source: &mut Source,
         control: &mut Channel,
-        configure: &[u8],
-        (playback, sbc): (Playback<'_>, Option<FixedCodec>),
-    ) -> Result<bool, String> {
+        mut media: Channel,
+        playback: Playback<'_>,
+        (mtu, sbc, quality): (u16, Option<FixedCodec>, Quality),
+    ) -> Result<(), String> {
         let _stop = if matches!(
             playback,
             Playback::Loopback {
@@ -312,27 +201,10 @@ impl Session<'_> {
         } else {
             None
         };
-        let response = self.exchange(source, control, None, configure)?;
-        match source.acknowledge(&response) {
-            Ok(()) => (),
-            Err(bt_avdtp::Error::Rejected(_)) => return Ok(false),
-            Err(error) => return Err(description("Set AVDTP configuration")(error)),
-        }
-        let open = source.open().map_err(description("Build AVDTP Open"))?;
-        let response = self.exchange(source, control, None, &open)?;
-        source
-            .acknowledge(&response)
-            .map_err(description("Open AVDTP stream"))?;
-        let mut media = self.open_channel(0x41, 16, Some((control, source)))?;
-        source
-            .media_connected()
-            .map_err(description("Register AVDTP media channel"))?;
         let peer_mtu = media.remote_mtu().ok_or("Missing peer media MTU.")?;
-        let mtu = peer_mtu.min(675);
         match playback {
             Playback::Clip(clip) => self.play_clip(source, control, &mut media, mtu, clip)?,
             Playback::Loopback {
-                quality,
                 limit,
                 stop_file,
                 bitrate_file,
@@ -365,7 +237,6 @@ impl Session<'_> {
         let response = self.exchange(source, control, Some(&mut media), &close)?;
         source
             .acknowledge(&response)
-            .map(|()| true)
             .map_err(description("Close AVDTP stream"))
     }
 
@@ -415,20 +286,10 @@ impl Session<'_> {
         control: &mut Channel,
         media: &mut Channel,
         mtu: u16,
-        (quality, bitrate_file, mut sbc): (Quality, Option<&std::path::Path>, Option<FixedCodec>),
+        (quality, bitrate_file, sbc): (Quality, Option<&std::path::Path>, Option<FixedCodec>),
         stop: (Option<Duration>, Option<&std::path::Path>, bool),
     ) -> Result<(), String> {
-        let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
-        if let Some(FixedCodec::Sbc(config)) = sbc {
-            sbc = Some(FixedCodec::Sbc(
-                config
-                    .fit_payload(payload_limit)
-                    .map_err(description("Limit SBC to the media MTU"))?,
-            ));
-        }
-        if sbc.is_some_and(|codec| codec.frame_bytes() > payload_limit) {
-            return Err("The media channel is too small for the selected codec.".into());
-        }
+        let payload_limit = media_payload_limit(sbc, mtu);
         if let Some(FixedCodec::Sbc(config)) = sbc {
             println!(
                 "OPENLDAC_SBC {} {} {} {} {} {} {}",
@@ -445,14 +306,6 @@ impl Session<'_> {
                 config.encoder_mode()
             );
         }
-        let quality = if sbc.is_some() || quality.frame_bytes() <= payload_limit {
-            quality
-        } else if bitrate_file.is_some() {
-            highest_quality(payload_limit).ok_or("The peer media MTU cannot carry LDAC audio.")?
-        } else {
-            return Err("The peer media MTU is too small for the selected LDAC bitrate.".into());
-        };
-
         let radio_limit = AtomicU32::new(990);
         std::thread::scope(|scope| {
             let (sender, receiver) = mpsc::sync_channel(10);
@@ -519,7 +372,7 @@ impl Session<'_> {
         let mut origin = started;
         let mut resyncs = 0;
         let mut max_usb = Duration::ZERO;
-        let payload_limit = usize::from(mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN);
+        let payload_limit = media_payload_limit(sbc, mtu);
         let maximum_kbps = sbc.map_or_else(
             || highest_quality(payload_limit).map_or(0, |quality| quality.frame_bytes() * 3),
             FixedCodec::bitrate_kbps,
@@ -551,22 +404,7 @@ impl Session<'_> {
                 if sent % 4 == 0 || source.stage() != bt_avdtp::Stage::Streaming {
                     self.check_events()?;
                     if let Some(packet) = self.read_acl_frame()? {
-                        let frame = Frame::parse(&packet)
-                            .map_err(description("Read L2CAP during playback"))?;
-                        if frame.cid == 1 {
-                            self.signalling(control, Some(media), &packet)?;
-                        } else if let Ok(command) = control.receive(&packet) {
-                            if let Some(answer) = source
-                                .answer_stream_command(command)
-                                .map_err(description("Answer playback control"))?
-                            {
-                                self.send(
-                                    &control
-                                        .send(&answer)
-                                        .map_err(description("Build playback control answer"))?,
-                                )?;
-                            }
-                        }
+                        Signalling(self).route(source, control, Some(media), &packet)?;
                     }
                 }
                 if source.stage() != bt_avdtp::Stage::Streaming {
@@ -677,10 +515,24 @@ impl Session<'_> {
     }
 }
 
-fn highest_quality(payload_limit: usize) -> Option<Quality> {
-    [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
-        .into_iter()
-        .find(|quality| quality.frame_bytes() <= payload_limit)
+fn media_settings(
+    playback: Playback<'_>,
+    codec: Option<FixedCodec>,
+    mtu: u16,
+) -> Option<(u16, Option<FixedCodec>, Quality)> {
+    if let Playback::Clip(clip) = playback {
+        let _packets = clip.packets(mtu).ok()?;
+        return Some((mtu, codec, Quality::Kbps990));
+    }
+    let Playback::Loopback {
+        quality,
+        bitrate_file,
+        ..
+    } = playback
+    else {
+        unreachable!()
+    };
+    avdtp_session::validate_live(codec, quality, bitrate_file.is_some(), mtu)
 }
 
 struct RadioControl<'a> {
@@ -1112,73 +964,14 @@ impl<'a> Session<'a> {
             .map_err(description("Assemble USB ACL packet"))
     }
 
-    fn signalling(
-        &mut self,
-        channel: &mut Channel,
-        additional: Option<&mut Channel>,
-        packet: &[u8],
-    ) -> Result<(), String> {
-        let frame = Frame::parse(packet).map_err(description("Inspect L2CAP signalling"))?;
-        log_signalling("Received", frame.payload);
-        for reply in channel
-            .on_signalling(packet)
-            .map_err(description("Process L2CAP signalling"))?
-        {
-            log_signalling("Sending", &reply[4..]);
-            self.send(&reply)?;
-        }
-        if let Some(additional) = additional {
-            for reply in additional
-                .on_additional_signalling(packet)
-                .map_err(description("Process media channel signalling"))?
-            {
-                log_signalling("Sending", &reply[4..]);
-                self.send(&reply)?;
-            }
-        }
-        Ok(())
-    }
-
     fn exchange(
         &mut self,
         source: &mut Source,
         channel: &mut Channel,
-        mut additional: Option<&mut Channel>,
+        additional: Option<&mut Channel>,
         request: &[u8],
     ) -> Result<Vec<u8>, String> {
-        self.send(
-            &channel
-                .send(request)
-                .map_err(description("Build AVDTP L2CAP frame"))?,
-        )?;
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let packet = self.receive(deadline)?;
-            let frame = Frame::parse(&packet).map_err(description("Parse L2CAP frame"))?;
-            if frame.cid == 1 {
-                self.signalling(channel, additional.as_deref_mut(), &packet)?;
-            } else {
-                let reply = match channel.receive(&packet) {
-                    Err(bt_l2cap::Error::Address) => continue,
-                    other => other.map_err(description("Read AVDTP signalling"))?,
-                };
-                let matching = matches!(reply, [header, signal, ..]
-                    if header & 3 != 0 && header >> 4 == request[0] >> 4 && *signal == request[1]);
-                if let Some(answer) = source
-                    .answer_stream_command(reply)
-                    .map_err(description("Answer peer AVDTP command"))?
-                {
-                    self.send(
-                        &channel
-                            .send(&answer)
-                            .map_err(description("Build AVDTP answer"))?,
-                    )?;
-                }
-                if matching {
-                    return Ok(reply.to_vec());
-                }
-            }
-        }
+        Signalling(self).exchange(source, channel, additional, request)
     }
 }
 
