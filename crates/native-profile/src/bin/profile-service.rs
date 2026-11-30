@@ -139,7 +139,10 @@ mod lab {
                 }
                 last_error = message;
             }
-            for _ in 0..20 {
+            // A configured profile remains present while its headset reconnects.
+            // Retry promptly so a completed Bluetooth connection is not followed
+            // by an additional two-second polling delay.
+            for _ in 0..3 {
                 if STOP.load(Ordering::Acquire) {
                     return;
                 }
@@ -164,6 +167,10 @@ mod lab {
         let hop = f64::from(rate.samples_per_channel());
         let sample_rate = f64::from(rate.hertz());
         let mut session = LdacSession::prepare(link, rate, Quality::Kbps990)?;
+        // Complete the potentially slow peer Start transaction before producing
+        // encoded audio. Startup must not fill and overflow the live queue.
+        session.start()?;
+        capture.activate();
         log(
             EVENTLOG_INFORMATION_TYPE,
             &format!(
@@ -286,11 +293,12 @@ mod lab {
             samples += hop * f64::from(encoded_hops);
             let elapsed = measured_from.elapsed();
             if elapsed >= Duration::from_secs(3) {
+                let (drops, resets, frames, gaps, inserted, discarded) = capture.diagnostics();
                 let kbps = sent_codec_bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1000.0;
                 log(
                     EVENTLOG_INFORMATION_TYPE,
                     &format!(
-                        "Native LDAC: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send.",
+                        "Native LDAC: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames.",
                         elapsed.as_secs_f64(),
                         peak_lateness.as_secs_f64() * 1000.0,
                         peak_send.as_secs_f64() * 1000.0

@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia,
-    eRender,
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -30,11 +30,15 @@ pub struct Loopback {
     sample_rate: u32,
     captured_frames: u64,
     discontinuities: u64,
+    timeline: crate::capture_timeline::CaptureTimeline,
 }
 
 impl Loopback {
     pub fn capture_counts(&self) -> (u64, u64) {
         (self.captured_frames, self.discontinuities)
+    }
+    pub fn inserted_frames(&self) -> u64 {
+        self.timeline.inserted_frames()
     }
     pub fn pcm_format(&self) -> PcmFormat {
         self.format
@@ -72,9 +76,9 @@ impl Loopback {
                 .Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
                     AUDCLNT_STREAMFLAGS_LOOPBACK,
-                    // SBC packets may span 40 ms. The default engine buffer can
-                    // be shorter than the interval between producer drains.
-                    1_000_000,
+                    // Keep captured samples available through short scheduling
+                    // stalls. Normal producer polling still drains every few ms.
+                    2_000_000,
                     0,
                     format.0,
                     None,
@@ -96,6 +100,7 @@ impl Loopback {
                 sample_rate,
                 captured_frames: 0,
                 discontinuities: 0,
+                timeline: crate::capture_timeline::CaptureTimeline::new(sample_rate),
             })
         }
     }
@@ -112,9 +117,24 @@ impl Loopback {
                 let mut data = null_mut();
                 let mut frames = 0;
                 let mut flags = 0;
+                let mut position = 0;
                 self.capture
-                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                    .GetBuffer(
+                        &mut data,
+                        &mut frames,
+                        &mut flags,
+                        Some(&mut position),
+                        None,
+                    )
                     .map_err(operation("Read WASAPI packet"))?;
+                let position =
+                    (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0).then_some(position);
+                self.timeline.before_packet(
+                    output,
+                    position,
+                    frames as usize,
+                    flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
+                );
                 let copied = self.copy_packet(output, data, frames as usize, flags);
                 let released = self
                     .capture
@@ -140,7 +160,6 @@ impl Loopback {
         self.captured_frames += frames as u64;
         if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
             self.discontinuities += 1;
-            output.clear();
         }
         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
             output.extend(std::iter::repeat_n([0.0; 2], frames));

@@ -98,6 +98,42 @@ and suspended adapter removal, profile rebinding and sleep/resume remain pending
 These preliminary hardware checks do not establish those outcomes. The new native
 kernel remains outside the public installer until those checks finish.
 
+### Listening follow-up and capture correction
+
+The subsequent listening test confirmed Windows volume/mute and headset
+pause/play/next/previous controls. Playback initially had brief clicks and
+cutouts, which returned during a power-on reconnect. The acceptance result was
+therefore kept open. Measurements showed PCM clock resets, occasional underruns
+and encoded queue drops during stream setup.
+
+Capture now preserves queued audio across WASAPI discontinuity notifications.
+It consults device positions only to fill bounded, explicitly flagged gaps.
+Continuous packets never synthesize silence from position changes. Encoding
+starts after the Bluetooth Start transaction, preventing setup delays from
+overflowing the encoded queue. The active threads request high MMCSS audio
+priority and the WASAPI buffer retains 200 ms of capture headroom. Retry polling
+after a connection failure was reduced from two seconds to 300 ms.
+
+After these corrections, the user confirmed steady music without clicks and
+clean recovery after a service restart with the XM5 left on. Recent three-second
+windows held approximately 990 kbps with zero underruns, encoded queue drops,
+inserted silence, discarded PCM frames or extra clock resets. One initial PCM
+reset establishes the capture clock. Earlier timestamp-padding behavior was
+corrected after reconnect testing exposed unnecessary padding on continuous
+packets. Regression tests cover that case, real gaps, invalid/rewound positions
+and empty capture packets.
+
+Further XM5 power-button cycles are excluded because the user reported an
+unreliable button. The user also confirmed automatic, steady recovery after
+unplugging the UGREEN adapter for five seconds during playback, and separately
+after pausing playback, unplugging and reconnecting the adapter, then resuming.
+Windows sleep/resume also returned automatically and remained steady with the
+headset left on. The latest measured windows showed approximately 990 kbps,
+zero underruns, zero queue drops and no additional PCM resets. Profile rebinding
+remains a separate acceptance check. These measurements establish behavior on
+this test PC and headset. The workspace's 99 Rust tests, strict Clippy checks
+and formatting checks passed after the capture changes.
+
 ## Release privacy correction
 
 The expanded binary scan found personal source and symbol folder paths in the

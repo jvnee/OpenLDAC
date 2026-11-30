@@ -2,7 +2,7 @@ use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -25,6 +25,18 @@ pub struct CaptureWorker {
     pub receiver: Receiver<EncodedAudio>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<io::Result<()>>>,
+    counters: Arc<CaptureCounters>,
+    active: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct CaptureCounters {
+    queue_drops: AtomicU64,
+    buffer_resets: AtomicU64,
+    captured_frames: AtomicU64,
+    capture_discontinuities: AtomicU64,
+    inserted_frames: AtomicU64,
+    discarded_frames: AtomicU64,
 }
 
 impl CaptureWorker {
@@ -33,6 +45,10 @@ impl CaptureWorker {
         let (ready, format) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let counters = Arc::new(CaptureCounters::default());
+        let diagnostics = counters.clone();
+        let active = Arc::new(AtomicBool::new(false));
+        let activated = active.clone();
         let thread = thread::Builder::new()
             .name("native audio capture".into())
             .spawn(move || {
@@ -57,6 +73,17 @@ impl CaptureWorker {
                 if ready.send(Ok(rate)).is_err() {
                     return Ok(());
                 }
+                // Negotiate before encoding. Keep WASAPI drained while waiting
+                // so connection setup cannot fill the encoded queue with stale audio.
+                let mut waiting = std::collections::VecDeque::new();
+                while !activated.load(Ordering::Acquire) {
+                    if stopping.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    capture.drain(&mut waiting).map_err(io::Error::other)?;
+                    waiting.clear();
+                    thread::sleep(Duration::from_millis(2));
+                }
                 let hop = usize::from(rate.samples_per_channel());
                 let mut encoder = Stereo::new(rate, Quality::Kbps990);
                 let mut buffer = PlaybackBuffer::new(rate.hertz());
@@ -79,12 +106,25 @@ impl CaptureWorker {
                     capture
                         .drain(buffer.capture_queue())
                         .map_err(io::Error::other)?;
-                    if !buffer.read(&mut pcm[..hop]) {
+                    let (frames, gaps) = capture.capture_counts();
+                    diagnostics.captured_frames.store(frames, Ordering::Relaxed);
+                    diagnostics
+                        .capture_discontinuities
+                        .store(gaps, Ordering::Relaxed);
+                    diagnostics
+                        .inserted_frames
+                        .store(capture.inserted_frames(), Ordering::Relaxed);
+                    let available = buffer.read(&mut pcm[..hop]);
+                    diagnostics
+                        .discarded_frames
+                        .store(buffer.discarded_frames(), Ordering::Relaxed);
+                    if !available {
                         thread::sleep(Duration::from_millis(1));
                         continue;
                     }
                     discontinuity |= buffer.needs_clock_reset();
                     if buffer.needs_clock_reset() {
+                        diagnostics.buffer_resets.fetch_add(1, Ordering::Relaxed);
                         origin = Instant::now();
                         samples = 0;
                     }
@@ -103,7 +143,10 @@ impl CaptureWorker {
                         discontinuity,
                     }) {
                         Ok(()) => discontinuity = false,
-                        Err(TrySendError::Full(_)) => discontinuity = true,
+                        Err(TrySendError::Full(_)) => {
+                            diagnostics.queue_drops.fetch_add(1, Ordering::Relaxed);
+                            discontinuity = true;
+                        }
                         Err(TrySendError::Disconnected(_)) => return Ok(()),
                     }
                     samples += hop as u64;
@@ -114,6 +157,8 @@ impl CaptureWorker {
             receiver,
             stop,
             thread: Some(thread),
+            counters,
+            active,
         };
         match format.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(rate)) => Ok((worker, rate)),
@@ -138,6 +183,23 @@ impl CaptureWorker {
                 Err(io::Error::other("native audio capture stopped"))
             }
         }
+    }
+
+    pub fn activate(&self) {
+        self.active.store(true, Ordering::Release);
+    }
+
+    pub fn diagnostics(&self) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            self.counters.queue_drops.load(Ordering::Relaxed),
+            self.counters.buffer_resets.load(Ordering::Relaxed),
+            self.counters.captured_frames.load(Ordering::Relaxed),
+            self.counters
+                .capture_discontinuities
+                .load(Ordering::Relaxed),
+            self.counters.inserted_frames.load(Ordering::Relaxed),
+            self.counters.discarded_frames.load(Ordering::Relaxed),
+        )
     }
 }
 

@@ -8,6 +8,7 @@ pub struct PlaybackBuffer {
     limit: usize,
     ready: bool,
     clock_reset: bool,
+    discarded: u64,
 }
 
 impl PlaybackBuffer {
@@ -18,6 +19,7 @@ impl PlaybackBuffer {
             limit: (sample_rate as usize / 8).max(1),
             ready: false,
             clock_reset: false,
+            discarded: 0,
         }
     }
 
@@ -34,6 +36,7 @@ impl PlaybackBuffer {
         }
         let excess = self.frames.len().saturating_sub(self.limit);
         if excess != 0 {
+            self.discarded += excess as u64;
             self.frames.drain(..excess);
             self.ready = false;
         }
@@ -61,6 +64,10 @@ impl PlaybackBuffer {
 
     pub fn needs_clock_reset(&self) -> bool {
         self.clock_reset
+    }
+
+    pub fn discarded_frames(&self) -> u64 {
+        self.discarded
     }
 }
 

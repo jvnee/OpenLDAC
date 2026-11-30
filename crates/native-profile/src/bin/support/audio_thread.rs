@@ -2,7 +2,10 @@ use std::{io, marker::PhantomData, rc::Rc};
 
 use windows_sys::Win32::{
     Foundation::HANDLE,
-    System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW},
+    System::Threading::{
+        AVRT_PRIORITY_HIGH, AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+        AvSetMmThreadPriority,
+    },
 };
 
 #[link(name = "winmm")]
@@ -27,6 +30,9 @@ impl AudioThread {
         if task.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // Ask MMCSS to favor the active capture and sender within its audio
+        // scheduling budget. Windows retains ownership of CPU scheduling.
+        unsafe { AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH) };
         // Keep finer waits scoped to active audio; restore the request in Drop.
         let fine_timer = unsafe { timeBeginPeriod(1) } == 0;
         Ok(Self {
