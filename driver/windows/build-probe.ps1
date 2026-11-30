@@ -15,10 +15,15 @@ $Wdk = (Resolve-Path -LiteralPath $Wdk).Path
 $Sdk = (Resolve-Path -LiteralPath $Sdk).Path
 $Zig = (Resolve-Path -LiteralPath $Zig).Path
 if ($Cargo) { $Cargo = (Resolve-Path -LiteralPath $Cargo).Path }
+if (-not $Linker) {
+    $localLinker = Join-Path $PSScriptRoot '../../captures/wdk/msvc-linker/bin/link.exe'
+    if (Test-Path -LiteralPath $localLinker -PathType Leaf) { $Linker = $localLinker }
+}
 if ($Linker) {
     $Linker = (Resolve-Path -LiteralPath $Linker).Path
     $linkerOptions = @('/kernel')
 } else {
+    Write-Warning 'Using the experimental LLVM driver linker. Hardware acceptance used the Microsoft kernel linker; pass Linker for the verified build path.'
     $Linker = $Zig
     $linkerOptions = @('lld-link')
 }

@@ -54,7 +54,7 @@ OpenLDAC state without claiming the remote registration was removed. Cancellatio
 keeps buffers alive until actual lower completion, so a noncompleting lower driver
 can still delay shutdown. Hardware testing must cover unplug while active and
 suspended, profile rebinding, and stop racing channel open. These acceptance
-checks are pending; the updated kernel code has not been installed by this audit.
+checks are pending. The initial installation results are recorded below.
 
 - [Bluetooth Echo sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/bluetooth-echo-l2cap-profile-driver/)
 - [Synchronous internal requests](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfiotarget/nf-wdfiotarget-wdfiotargetsendinternalioctlotherssynchronously)
@@ -76,6 +76,27 @@ ignored local folders.
 
 Hardware acceptance of the modified USB routing, kernel lifetime, recovery,
 certificate lifecycle and startup paths remains pending.
+
+## Initial hardware acceptance
+
+On the Barrot USB adapter and the saved XM5 profile, the acceptance service and
+driver hashes were checked against the staged package. Windows reported a healthy
+version `0.0.16.0` native profile with problem code zero. The adapter remained on
+Microsoft's BTHUSB driver. Three service-stop cycles during connection setup with
+the headset off completed in 9,892 ms, 9,824 ms and 9,471 ms. The service was left
+running afterward. The measured shutdown was bounded on this controller.
+Lower-driver cancellation took several seconds.
+
+The first acceptance package reused the old driver version and Windows retained
+its cached binary. The diagnostic update therefore uses a new driver version and
+the Microsoft kernel linker used by the working native build. The build helper
+prefers that linker when it is available locally; its LLVM fallback is explicitly
+experimental. Installed hashes must match before an acceptance result is counted.
+
+The user deferred listening tests. Audible playback, power-on reconnect, active
+and suspended adapter removal, profile rebinding and sleep/resume remain pending.
+These preliminary hardware checks do not establish those outcomes. The new native
+kernel remains outside the public installer until those checks finish.
 
 ## Release privacy correction
 
