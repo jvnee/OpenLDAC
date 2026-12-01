@@ -19,6 +19,9 @@ internal static class CheckDesktopCompanion {
         string path = "C:" + @"\Users\example\Documents\report.txt";
         string report = NativeDiagnostics.Redact(address + " " + path + " BTHENUM\\DEV_0123456789AB");
         Assert(!report.Contains(address) && !report.Contains("example") && !report.Contains("0123456789AB"));
+        string spacedPath = "C:" + @"\Users\Two Names\Documents\report.txt";
+        Assert(!NativeDiagnostics.Redact(spacedPath).Contains("Two Names"));
+        Assert(!NativeDiagnostics.Redact(spacedPath.Replace('\\', '/')).Contains("Two Names"));
         Assert(NativeDiagnostics.Redact("LDAC 990 kbps")=="LDAC 990 kbps");
         Assert(NativeDiagnostics.Read().Contains("Playback service:"));
         CheckBattery();

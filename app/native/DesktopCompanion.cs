@@ -320,7 +320,7 @@ internal static class ReleaseUpdates {
 internal static class NativeDiagnostics {
     internal static string Redact(string text) {
         text = Regex.Replace(text ?? "", @"(?i)(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?<=DEV_)[0-9a-f]{12}", "[address removed]");
-        text = Regex.Replace(text, @"(?i)[A-Z]:[\\/]Users[\\/][^\\/\s]+", "[user folder]");
+        text = Regex.Replace(text, @"(?i)[A-Z]:[\\/]Users[\\/][^\\/\r\n""<>]+", "[user folder]");
         return text;
     }
 
