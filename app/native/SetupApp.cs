@@ -24,11 +24,15 @@ class OpenLdacSetup {
     static ComboBox headphones;
     static TextBlock adapter;
     static bool busy;
+    static bool previewMode;
     static BrandMotion brand;
     static bool? lastInstalled;
 
     [STAThread] static int Main(string[] args) {
         try {
+#if LOCAL_PREVIEW
+            if (args.Length > 0 && (args[0] == "--install" || args[0] == "--remove" || args[0] == "--check")) return 2;
+#endif
             if (args.Length == 2 && args[0] == "--export-preview") {
                 BuildWindow();
                 ExportPreview(args[1]);
@@ -49,9 +53,19 @@ class OpenLdacSetup {
                 if(token.Length>4096 || (token.Length>0 && !System.Text.RegularExpressions.Regex.IsMatch(token,@"^[A-Za-z0-9+/=]+$"))) return 2;
                 return SetupRunner.Run(args[0].Substring(2),token);
             }
-            if (args.Length != 0) return 2;
+            bool preview = args.Length == 1 && args[0] == "--preview";
+#if LOCAL_PREVIEW
+            preview = true;
+#endif
+            if (args.Length != 0 && !preview) return 2;
+            previewMode = preview;
             BuildWindow();
-            using (var companion = new DesktopCompanion(window, Installed)) new Application().Run(window);
+            if (preview) {
+                // Local visual testing never offers driver installation/removal.
+                install.Visibility = remove.Visibility = consent.Visibility = Visibility.Collapsed;
+                ((TextBlock)window.FindName("Version")).Text += " · local preview";
+            }
+            using (var companion = new DesktopCompanion(window, Installed, () => busy)) new Application().Run(window);
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message, "OpenLDAC", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -115,17 +129,17 @@ class OpenLdacSetup {
         bool ready=false;
         try { using(var service=new ServiceController(ServiceName)) { ready=service.Status==ServiceControllerStatus.Running && OpenLdacDeviceSetup.BoundHeadset()!=null && OpenLdacDeviceSetup.HasRenderOutput(); } }
         catch(InvalidOperationException) { }
-        state.Text=ready ? "Native playback is installed." : installed ? "Native playback needs recovery." : "LDAC, with the app closed.";
+        state.Text=ready ? "Native playback is ready." : installed ? "Native playback needs recovery." : "LDAC, with the app closed.";
         detail.Text=ready ? "Choose Headphones (OpenLDAC Audio) in Windows Sound. The background service starts with Windows and reconnects when you turn the headset on." : installed ? "Reconnect your adapter and headphones, then remove playback to finish recovery. Restart Windows if requested before installing again." : "Install once, select the OpenLDAC audio output, then turn your headphones on to listen. Windows keeps control of your Bluetooth adapter.";
-        install.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
-        consent.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
-        remove.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        install.Visibility = installed || previewMode ? Visibility.Collapsed : Visibility.Visible;
+        consent.Visibility = installed || previewMode ? Visibility.Collapsed : Visibility.Visible;
+        remove.Visibility = installed && !previewMode ? Visibility.Visible : Visibility.Collapsed;
         headphones.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
         var installedName = (TextBlock)window.FindName("InstalledHeadphones");
-        installedName.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        installedName.Visibility = Visibility.Visible;
         var selected = headphones.SelectedItem as OpenLdacDeviceSetup.Headset;
         var bound = installed ? OpenLdacDeviceSetup.BoundHeadset() : null;
-        installedName.Text = bound == null ? "Saved Bluetooth audio device" : bound.Name;
+        installedName.Text = bound != null ? bound.Name : selected != null ? selected.Name : "Bluetooth headphones";
         if (lastInstalled != installed) {
             ((Expander)window.FindName("Requirements")).IsExpanded = !installed;
             lastInstalled = installed;

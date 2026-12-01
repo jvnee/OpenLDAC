@@ -62,7 +62,7 @@ internal sealed class BrandMotion : IDisposable {
         if (disposed) return;
         double phase = frame * Math.PI * 2 / FrameCount;
         if (signals[frame] == null) signals[frame] = BrandVisuals.Signal(phase);
-        if (window.WindowState != WindowState.Minimized && lastFrame != frame) {
+        if (lastFrame < 0 || (window.IsVisible && window.WindowState != WindowState.Minimized && lastFrame != frame)) {
             if (signal != null) signal.Source = signals[frame];
             if (glass != null) {
                 if (layers[frame] == null) layers[frame] = BrandVisuals.Glass(phase);
@@ -77,9 +77,13 @@ internal sealed class BrandMotion : IDisposable {
     }
 
     void MatchCaption(object sender, EventArgs args) {
+        StyleCaption(window);
+    }
+
+    internal static void StyleCaption(Window target) {
         if (SystemParameters.HighContrast) return;
         int background = 0x181818, foreground = 0xf0f0f0;
-        IntPtr handle = new WindowInteropHelper(window).Handle;
+        IntPtr handle = new WindowInteropHelper(target).Handle;
         DwmSetWindowAttribute(handle, 35, ref background, sizeof(int));
         DwmSetWindowAttribute(handle, 36, ref foreground, sizeof(int));
     }

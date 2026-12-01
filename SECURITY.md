@@ -29,16 +29,14 @@ The app verifies those files before requesting elevation. Background stop signal
 and driver recovery records stay in administrator-owned state. The unsigned app
 still needs to come from a trusted download source.
 
-The source and reachable Git history are scanned for credential patterns and
-sensitive filenames. `.env` variants, pairing keys, captures and build folders
-are excluded from normal Git additions. Review the [audit record](docs/AUDIT.md)
-for implementation evidence and pending hardware acceptance.
+Source, Git history and release packages are checked for credentials and private
+files. Local pairing data, recordings and build files stay outside the repository.
 
-The preview installer was repackaged after a binary audit found personal source
-and symbol folder paths inside its compressed driver images. Driver executable
-sections and the audio service were preserved. The revised package uses a fresh
-local test certificate and updated checksums. No matching credentials or private
-keys were found. Release scans now inspect driver images and compressed entries.
+An earlier preview installer contained local build-folder paths in driver debug
+metadata. The installer was repackaged to remove those paths, with fresh test
+certificates and checksums. Its executable code stayed unchanged. The checks
+found no credentials or private keys. Package scans now include compressed files
+and driver metadata.
 
 ## Reporting
 

@@ -298,10 +298,11 @@ mod lab {
                 log(
                     EVENTLOG_INFORMATION_TYPE,
                     &format!(
-                        "Native LDAC: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames.",
+                        "Native LDAC: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames. Format: {} Hz stereo.",
                         elapsed.as_secs_f64(),
                         peak_lateness.as_secs_f64() * 1000.0,
-                        peak_send.as_secs_f64() * 1000.0
+                        peak_send.as_secs_f64() * 1000.0,
+                        rate.hertz()
                     ),
                 );
                 measured_from = Instant::now();

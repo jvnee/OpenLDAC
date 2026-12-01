@@ -42,8 +42,9 @@ try {
     $notices = Join-Path $repo 'release/THIRD_PARTY_NOTICES.txt'
     $versionSource = Join-Path $output 'ReleaseVersion.cs'
     'internal static class ReleaseVersion {{ public const string Value = "{0}"; }}' -f $Version | Set-Content -LiteralPath $versionSource -Encoding UTF8
-    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
+    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs', 'PlaybackStatus.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
     $sources += Join-Path $repo 'app/branding/BrandMotion.cs'
+    $sources += Join-Path $repo 'app/HeadphoneBattery.cs'
     & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/resource:$repo/LICENSE,LICENSE.txt" "/resource:$notices,THIRD_PARTY_NOTICES.txt" "/win32icon:$repo/app/OpenLDAC.ico" @sources
     if ($LASTEXITCODE) { throw 'The native setup build failed.' }
     $check=Start-Process -FilePath $exe -ArgumentList '--verify' -PassThru -Wait

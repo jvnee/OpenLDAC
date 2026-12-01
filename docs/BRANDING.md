@@ -1,7 +1,7 @@
 # Marks and motion
 
 The primary mark is a seven-bar waveform. The secondary mark is four overlapping
-glass panels, rebuilt as vector geometry from the supplied concept.
+glass panels. Both marks use vector geometry.
 
 - [Signal SVG](assets/signal-mark.svg)
 - [Glass SVG](assets/glass-mark.svg)

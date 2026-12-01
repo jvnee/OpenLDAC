@@ -14,19 +14,19 @@ adapter stays on its Windows driver.
 
 ## Features
 
-- **Automatic playback.** The native service starts with Windows and reconnects when the headphones turn on.
-- **Windows volume and mute.** Use the controls you already use.
-- **Tray controls.** Open setup, diagnostics, or update checks from its menu. Exiting the tray app leaves the audio service running.
-- **Connection diagnostics.** Read service status and recent playback events. Reports redact Bluetooth addresses and user-folder names before you copy them.
-- **Daily update checks.** While the tray app runs, it checks the official GitHub release and tells you when a newer build is available.
-- **Native or USB.** The native installer keeps Windows Bluetooth pairing. The separate USB app offers experimental codec choices through WinUSB.
+- The native service starts with Windows and reconnects when your headphones turn on.
+- Windows volume and mute work with the OpenLDAC output.
+- Open setup, diagnostics and update checks from the tray. Exiting the app leaves playback running.
+- Read service status and recent playback events. Copyable reports remove Bluetooth addresses and user-folder names.
+- The tray app checks GitHub for updates on launch and once a day.
+- The native installer keeps Windows Bluetooth pairing. A separate USB app offers experimental codec choices through WinUSB.
 
 <details>
 <summary>See the Windows app</summary>
 
 <p align="center"><img src="docs/assets/setup-window-v4-rounded.png" width="680" alt="OpenLDAC native playback window with diagnostics and update controls."></p>
 
-The displayed codec preset and tested format are configuration information, not live telemetry. The animated waveform is branding, not an audio-level meter.
+This screenshot shows the published installer. Its codec preset and tested format are configuration information. A revised view with battery reporting and measured throughput is under local testing. The waveform is decorative.
 
 </details>
 

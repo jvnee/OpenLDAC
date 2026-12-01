@@ -72,6 +72,6 @@ $runtimeFiles | ForEach-Object {
     $file = Join-Path $bundle $_
     if (Test-Path -LiteralPath $file) { $_ + ' ' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
 } | Set-Content -LiteralPath $runtimeHashes -Encoding ASCII
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/resource:$runtimeHashes,runtime-hashes.txt" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/resource:$runtimeHashes,runtime-hashes.txt" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth (Join-Path $PSScriptRoot 'HeadphoneBattery.cs') $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
 if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
 Get-Item -LiteralPath "$bundle/OpenLDAC.exe"
