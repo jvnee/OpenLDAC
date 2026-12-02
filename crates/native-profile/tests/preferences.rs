@@ -1,7 +1,113 @@
 use ldac_core::encode::Quality;
 use native_profile::playback::{
-    Adaptive, Command, Latency, Mode, Reason, Request, Retry, Settings, device_key,
+    Adaptive, Command, DeliveryWindow, Latency, Mode, Pressure, Reason, Request, Retry, Settings,
+    device_key,
 };
+
+#[test]
+fn adaptive_ignores_an_isolated_slow_send_but_tracks_recurring_pressure() {
+    use std::time::Duration;
+    let mut delivery = DeliveryWindow::default();
+    for index in 0..180 {
+        delivery.record(
+            Duration::ZERO,
+            Duration::from_millis(if index == 0 { 12 } else { 1 }),
+        );
+    }
+    assert_eq!(delivery.pressure(false, false), Pressure::Clear);
+    for _ in 0..4 {
+        delivery.record(Duration::ZERO, Duration::from_millis(12));
+    }
+    assert_eq!(delivery.pressure(false, false), Pressure::Strained);
+    assert_eq!(delivery.pressure(true, false), Pressure::Critical);
+    let mut policy = Adaptive::new(Mode::Auto, Quality::Kbps990);
+    for _ in 0..3 {
+        policy.observe_delivery(true, Pressure::Strained);
+        policy.observe_delivery(true, Pressure::Clear);
+    }
+    assert_eq!(policy.quality(), Quality::Kbps660);
+    assert_eq!(
+        policy.observe_delivery(true, Pressure::Critical),
+        Quality::Kbps330
+    );
+}
+
+#[test]
+fn failed_quality_probes_back_off_instead_of_repeating_every_thirty_seconds() {
+    let mut policy = Adaptive::new(Mode::Auto, Quality::Kbps990);
+    policy.observe_delivery(true, Pressure::Critical);
+    for _ in 0..30 {
+        policy.observe_delivery(true, Pressure::Clear);
+    }
+    assert_eq!(policy.quality(), Quality::Kbps990);
+    policy.observe_delivery(true, Pressure::Critical);
+    for _ in 0..59 {
+        assert_eq!(
+            policy.observe_delivery(true, Pressure::Clear),
+            Quality::Kbps660
+        );
+    }
+    assert_eq!(
+        policy.observe_delivery(true, Pressure::Clear),
+        Quality::Kbps990
+    );
+    policy.observe_delivery(true, Pressure::Critical);
+    for _ in 0..119 {
+        assert_eq!(
+            policy.observe_delivery(true, Pressure::Clear),
+            Quality::Kbps660
+        );
+    }
+    assert_eq!(
+        policy.observe_delivery(true, Pressure::Clear),
+        Quality::Kbps990
+    );
+    let mut locked = Adaptive::new(Mode::High, Quality::Kbps990);
+    for _ in 0..100 {
+        assert_eq!(
+            locked.observe_delivery(true, Pressure::Critical),
+            Quality::Kbps990
+        );
+    }
+}
+
+#[test]
+fn only_transport_timeouts_reduce_the_tier_retained_for_reconnect() {
+    use std::io::{Error, ErrorKind};
+    let mut policy = Adaptive::new(Mode::Auto, Quality::Kbps990);
+    for kind in [
+        ErrorKind::NotConnected,
+        ErrorKind::Interrupted,
+        ErrorKind::PermissionDenied,
+    ] {
+        assert_eq!(policy.send_failed(&Error::from(kind)), Quality::Kbps990);
+    }
+    assert_eq!(
+        policy.send_failed(&Error::from_raw_os_error(121)),
+        Quality::Kbps660
+    );
+    assert_eq!(
+        policy.send_failed(&Error::from(ErrorKind::TimedOut)),
+        Quality::Kbps330
+    );
+    let mut locked = Adaptive::new(Mode::High, Quality::Kbps990);
+    assert_eq!(
+        locked.send_failed(&Error::from_raw_os_error(1460)),
+        Quality::Kbps990
+    );
+}
+
+#[test]
+fn pressure_at_the_probe_boundary_keeps_failed_probe_attribution() {
+    let mut policy = Adaptive::new(Mode::Auto, Quality::Kbps990);
+    policy.observe_delivery(true, Pressure::Critical);
+    for _ in 0..39 { policy.observe_delivery(true, Pressure::Clear); }
+    policy.observe_delivery(true, Pressure::Strained);
+    policy.observe_delivery(true, Pressure::Strained);
+    assert_eq!(policy.quality(), Quality::Kbps660);
+    for _ in 0..59 { assert_eq!(policy.observe_delivery(true, Pressure::Clear), Quality::Kbps660); }
+    assert_eq!(policy.observe_delivery(true, Pressure::Clear), Quality::Kbps990);
+}
 
 #[test]
 fn preferences_round_trip_and_reject_unknown_fields() {

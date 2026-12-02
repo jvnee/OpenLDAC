@@ -15,8 +15,9 @@ throughput measurements. Compatibility reports can be reviewed, copied or saved;
 sharing is optional. The controls communicate with the installed service without
 an administrator prompt. Setup and removal still require administrator access.
 
-These additions have automated coverage. Listening tests for live quality
-transitions and each latency preset remain open. The older native playback build
+These additions have automated coverage. Live 660/990 kbps quality selection and
+ordinary-user control access passed locally. Automatic quality reduction under
+pressure and longer listening with each latency preset remain open. The older native playback build
 passed Windows volume/mute, headset media controls, service restart, adapter
 removal and sleep/resume checks on the WH-1000XM5/UGREEN Barrot combination.
 Other headphones and radios need physical testing.

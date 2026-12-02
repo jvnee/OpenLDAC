@@ -136,12 +136,55 @@ pub const fn quality_from_code(code: u8) -> Option<Quality> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Pressure {
+    Clear,
+    Strained,
+    Critical,
+}
+
+/// One delivery window. A single slow packet is not sustained congestion.
+#[derive(Default)]
+pub struct DeliveryWindow {
+    packets: u32,
+    slow: u32,
+    late: u32,
+    stalled: bool,
+}
+impl DeliveryWindow {
+    pub fn record(&mut self, late: std::time::Duration, send: std::time::Duration) {
+        use std::time::Duration;
+        self.packets = self.packets.saturating_add(1);
+        self.slow = self
+            .slow
+            .saturating_add(u32::from(send >= Duration::from_millis(8)));
+        self.late = self
+            .late
+            .saturating_add(u32::from(late >= Duration::from_millis(24)));
+        self.stalled |= send >= Duration::from_millis(40) || late >= Duration::from_millis(120);
+    }
+    pub fn pressure(&self, dropped: bool, reset: bool) -> Pressure {
+        if dropped || reset || self.stalled {
+            Pressure::Critical
+        } else if (self.slow >= 3 && u64::from(self.slow) * 50 >= u64::from(self.packets))
+            || self.late >= 3
+        {
+            Pressure::Strained
+        } else {
+            Pressure::Clear
+        }
+    }
+}
+
 pub struct Adaptive {
     mode: Mode,
     ceiling: u8,
     tier: u8,
     weak: u8,
     clear: u8,
+    recovery_wait: u8,
+    probe: u8,
+    failed_probes: u8,
 }
 impl Adaptive {
     pub fn resume(mode: Mode, ceiling: Quality, previous: Quality) -> Self {
@@ -159,6 +202,9 @@ impl Adaptive {
             tier: (mode as u8).max(1).max(ceiling),
             weak: 0,
             clear: 0,
+            recovery_wait: 30,
+            probe: 0,
+            failed_probes: 0,
         }
     }
     pub fn quality(&self) -> Quality {
@@ -179,27 +225,67 @@ impl Adaptive {
     }
     /// Called once for each completed active one-second delivery window.
     pub fn observe(&mut self, active: bool, pressure: bool) -> Quality {
+        self.observe_delivery(
+            active,
+            if pressure {
+                Pressure::Strained
+            } else {
+                Pressure::Clear
+            },
+        )
+    }
+    pub fn observe_delivery(&mut self, active: bool, pressure: Pressure) -> Quality {
         if self.mode != Mode::Auto || !active {
             self.weak = 0;
             self.clear = 0;
             return self.quality();
         }
-        if pressure {
+        let probing = self.probe > 0;
+        if probing && pressure == Pressure::Clear && self.weak == 0 {
+            self.probe -= 1;
+            if self.probe == 0 {
+                self.failed_probes = 0;
+                self.recovery_wait = 30;
+            }
+        }
+        if pressure != Pressure::Clear {
             self.clear = 0;
-            self.weak += 1;
-            if self.weak == 2 {
+            self.weak = self.weak.saturating_add(2);
+            if self.weak >= 4 || pressure == Pressure::Critical {
+                if probing {
+                    self.failed_probes = (self.failed_probes + 1).min(2);
+                    self.recovery_wait = 30 << self.failed_probes;
+                }
                 self.tier = (self.tier + 1).min(3);
                 self.weak = 0;
+                self.probe = 0;
             }
         } else {
-            self.weak = 0;
-            self.clear += 1;
-            if self.clear == 30 {
+            self.weak = self.weak.saturating_sub(1);
+            if self.weak != 0 {
+                self.clear = 0;
+                return self.quality();
+            }
+            self.clear = self.clear.saturating_add(1);
+            if self.clear >= self.recovery_wait {
+                if self.tier > self.ceiling {
+                    self.probe = 10;
+                }
                 self.tier = self.tier.saturating_sub(1).max(self.ceiling);
                 self.clear = 0;
             }
         }
         self.quality()
+    }
+    /// A delivery timeout is pressure; unplugging or stopping is not.
+    pub fn send_failed(&mut self, error: &std::io::Error) -> Quality {
+        if error.kind() == std::io::ErrorKind::TimedOut
+            || matches!(error.raw_os_error(), Some(121 | 1460))
+        {
+            self.observe_delivery(true, Pressure::Critical)
+        } else {
+            self.quality()
+        }
     }
     pub fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {

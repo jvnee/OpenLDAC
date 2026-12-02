@@ -8,6 +8,16 @@ using System.Windows.Threading;
 internal static class ReleaseVersion { internal const string Value = "0.1.0-preview.4"; }
 internal static class CheckDesktopCompanion {
     [STAThread] static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--live-update") {
+            Console.WriteLine("TLS default: " + System.Net.ServicePointManager.SecurityProtocol);
+            try {
+                var request = (System.Threading.Tasks.Task<string>)typeof(DesktopCompanion).GetMethod("LatestRelease", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
+                Console.WriteLine("Release: " + request.GetAwaiter().GetResult()); return 0;
+            } catch (Exception error) {
+                for (var cause = error; cause != null; cause = cause.InnerException) Console.WriteLine(cause.GetType().Name + ": " + cause.Message);
+                return 1;
+            }
+        }
         Assert(ReleaseUpdates.IsNewer("v0.1.0-preview.10", "0.1.0-preview.4"));
         Assert(ReleaseUpdates.IsNewer("v0.1.0", "0.1.0-preview.4"));
         Assert(!ReleaseUpdates.IsNewer("v0.1.0-preview.4", "0.1.0"));
@@ -15,6 +25,9 @@ internal static class CheckDesktopCompanion {
         Assert(!ReleaseUpdates.IsNewer("v0.0.9", "0.1.0-preview.4"));
         Assert(!ReleaseUpdates.IsNewer("https://untrusted.invalid/update.exe", "0.1.0"));
         Assert(!ReleaseUpdates.Valid("v1.2.3\n"));
+        System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls;
+        ReleaseUpdates.ConfigureTransport();
+        Assert(System.Net.ServicePointManager.SecurityProtocol == System.Net.SecurityProtocolType.Tls12);
         string address = "01:23:45:67:89:ab";
         string path = "C:" + @"\Users\example\Documents\report.txt";
         string report = NativeDiagnostics.Redact(address + " " + path + " BTHENUM\\DEV_0123456789AB");
@@ -53,6 +66,10 @@ internal static class CheckDesktopCompanion {
         panel.Update(reply, true, null);
         Assert(quality[1].IsChecked == true && !quality[1].IsEnabled);
         reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
+        var rates = (TextBlock[])typeof(PlaybackPanel).GetField("qualityRates", flags).GetValue(panel);
+        panel.Update(reply, false, null, 48000); Assert(rates[1].Text == "990" && rates[2].Text == "660");
+        panel.Update(reply, false, null, 44100); Assert(rates[1].Text == "909" && rates[2].Text == "606");
+        panel.Update(reply, false, null); Assert(rates[1].Text == "909/990");
         latency[2].IsChecked = true;
         Assert(saves == 2 && saved.Mode == 1 && saved.Latency == 2);
         reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
@@ -104,6 +121,7 @@ internal static class CheckDesktopCompanion {
         var companion = new DesktopCompanion(window, () => true);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(DesktopCompanion);
+        Assert(((System.Windows.Forms.NotifyIcon)type.GetField("tray", flags).GetValue(companion)).ContextMenuStrip == null);
         var sample = PlaybackStatus.Parse("Native LDAC: 990.2 kbps codec payload over 3.0 s, 563 packets, 0 underruns, 0 buffer clock resets, 1.7 ms peak lateness, 1.2 ms peak send. Format: 48000 Hz stereo.", DateTime.UtcNow);
         sample.ServiceRunning = true;
         type.GetField("snapshot", flags).SetValue(companion, sample);
@@ -141,6 +159,14 @@ internal static class CheckDesktopCompanion {
         Assert(!flyout.ShowInTaskbar);
         var compact = (PlaybackPanel)type.GetField("compactPanel", flags).GetValue(companion);
         Assert(((Button)typeof(PlaybackPanel).GetField("pause", flags).GetValue(compact)).IsEnabled);
+        Assert(flyout.ActualWidth <= 340 && flyout.ActualHeight < 370);
+        var menu = (ContextMenu)type.GetField("flyoutMenu", flags).GetValue(companion);
+        menu.IsOpen = true; flyout.UpdateLayout();
+        Assert(menu.IsOpen && menu.Items.Count == 7 && menu.Template != null);
+        menu.IsOpen = false;
+        flyout.Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => {}));
+        var area = (Rect)type.GetField("flyoutArea", flags).GetValue(companion);
+        Assert(flyout.Top + flyout.ActualHeight <= area.Bottom && flyout.Left + flyout.ActualWidth <= area.Right);
         type.GetMethod("ShowFlyout", flags).Invoke(companion, null);
         Assert(!flyout.IsVisible);
         var timer = (DispatcherTimer)type.GetField("statusTimer", flags).GetValue(companion);

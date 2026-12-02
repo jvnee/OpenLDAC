@@ -22,12 +22,15 @@ internal sealed class DesktopCompanion : IDisposable {
     readonly Forms.NotifyIcon tray;
     readonly DispatcherTimer updateTimer;
     readonly DispatcherTimer statusTimer;
-    readonly Forms.ToolStripMenuItem trayStatus;
-    readonly Forms.ToolStripMenuItem trayBattery;
     readonly PlaybackPanel playbackPanel;
     PlaybackPanel compactPanel;
     Window flyout;
-    TextBlock flyoutName, flyoutStatus, flyoutBattery, flyoutRate;
+    Rect flyoutArea;
+    Point flyoutAnchor;
+    TextBlock flyoutName, flyoutStatus, flyoutBattery, flyoutRate, flyoutUpdate;
+    string updateMessage;
+    ContextMenu flyoutMenu;
+    bool showDownloads;
     PlaybackControlReply controls = new PlaybackControlReply { Error = "Waiting for playback controls." };
     bool controlBusy;
     bool nativeReady;
@@ -54,30 +57,13 @@ internal sealed class DesktopCompanion : IDisposable {
             Icon = System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location),
             Visible = true
         };
-        var menu = new Forms.ContextMenuStrip();
-        menu.ShowImageMargin = false;
-        menu.BackColor = System.Drawing.Color.FromArgb(32, 32, 32);
-        menu.ForeColor = System.Drawing.Color.WhiteSmoke;
-        menu.Renderer = new Forms.ToolStripProfessionalRenderer(new TrayColors());
-        trayStatus = new Forms.ToolStripMenuItem("Checking playback") { Enabled = false };
-        trayBattery = new Forms.ToolStripMenuItem("Battery unavailable") { Enabled = false };
-        menu.Items.Add(trayStatus);
-        menu.Items.Add(trayBattery);
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Open OpenLDAC", null, (s, e) => Show());
-        menu.Items.Add("Windows sound", null, (s, e) => Open("ms-settings:sound"));
-        menu.Items.Add("Diagnostics", null, async (s, e) => await ShowDiagnostics());
-        menu.Items.Add("Compatibility report", null, (s, e) => ShowCompatibility());
-        menu.Items.Add("Check for updates", null, async (s, e) => await CheckUpdates(true));
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit app", null, (s, e) => { quitting = true; window.Close(); });
-        tray.ContextMenuStrip = menu;
-        tray.MouseUp += (s, e) => { if (e.Button == Forms.MouseButtons.Left) ShowFlyout(); };
+        tray.MouseUp += (s, e) => { if (e.Button == Forms.MouseButtons.Left || e.Button == Forms.MouseButtons.Right) ShowFlyout(); };
         window.Closing += Closing;
         window.Closed += (s, e) => Dispose();
         window.StateChanged += (s, e) => { if (window.WindowState == WindowState.Minimized) window.Hide(); };
         ((Button)window.FindName("Diagnostics")).Click += async (s, e) => await ShowDiagnostics();
         ((Button)window.FindName("Updates")).Click += async (s, e) => await CheckUpdates(true);
+        ((Button)window.FindName("ReleasePage")).Click += (s, e) => Open(Releases.AbsoluteUri);
         ((Button)window.FindName("Compatibility")).Click += (s, e) => ShowCompatibility();
         ((Button)window.FindName("MinimizeTray")).Click += (s, e) => window.Hide();
         ((Button)window.FindName("Refresh")).Click += async (s, e) => { nextBattery = nextPoll = DateTime.MinValue; await RefreshStatus(); };
@@ -184,16 +170,14 @@ internal sealed class DesktopCompanion : IDisposable {
                 fill.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation(from, width, TimeSpan.FromMilliseconds(180)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
         }
         ((TextBlock)window.FindName("BatteryValue")).Text = battery.HasValue ? battery.Value.ToString() : "—";
-        trayStatus.Text = status + (streaming ? " · LDAC " + snapshot.Rate(now) + " kbps" : "");
-        trayBattery.Text = battery.HasValue ? "Battery " + battery.Value + "% · Windows report" : "Battery unavailable";
         tray.Text = ("OpenLDAC · " + status).Substring(0, Math.Min(63, ("OpenLDAC · " + status).Length));
         if (controls.Available && !controls.Preferences.Enabled) {
             ((TextBlock)window.FindName("ConnectionState")).Text = "Playback paused";
             ((TextBlock)window.FindName("State")).Text = "Automatic playback is paused.";
             ((TextBlock)window.FindName("Detail")).Text = "Resume playback below or from the tray. Your settings are saved for these headphones.";
-            trayStatus.Text = "Playback paused"; tray.Text = "OpenLDAC · Playback paused";
+            tray.Text = "OpenLDAC · Playback paused";
         }
-        playbackPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage);
+        playbackPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage, snapshot.SampleRate);
         PaintFlyout();
     }
 
@@ -227,48 +211,73 @@ internal sealed class DesktopCompanion : IDisposable {
         flyoutBatteryBadge.ToolTip = battery.HasValue ? battery.Value + "% reported by Windows" : "Battery unavailable";
         System.Windows.Automation.AutomationProperties.SetName(flyoutBatteryBadge, battery.HasValue ? "Battery " + battery.Value + " percent" : "Battery unavailable");
         flyoutRate.Text = ((TextBlock)window.FindName("MeasuredRate")).Text + " kbps";
-        compactPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage);
+        compactPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage, snapshot.SampleRate);
     }
     void ShowFlyout() {
         if (disposed || setupBusy()) return;
         if (flyout == null) {
-            flyout = new Window { Width = 390, SizeToContent = SizeToContent.Height, MaxHeight = 760,
+            flyout = new Window { Width = 340, SizeToContent = SizeToContent.Height, MaxHeight = 640,
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
                 Background = Brushes.Transparent, Foreground = Brushes.WhiteSmoke, ShowInTaskbar = false,
                 Resources = window.Resources, FontFamily = window.FontFamily, Title = "OpenLDAC playback" };
-            var content = new StackPanel { Margin = new Thickness(22) };
-            flyoutStatus = new TextBlock { FontSize = 12, Foreground = Brushes.Silver };
-            flyoutName = new TextBlock { FontSize = 23, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 9, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+            var content = new StackPanel { Margin = new Thickness(18) };
+            flyoutStatus = new TextBlock { FontSize = 11, Foreground = Brushes.Silver, VerticalAlignment = VerticalAlignment.Center };
+            flyoutName = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
             flyoutBattery = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             flyoutBatteryFill = new Border { Background = Brushes.DimGray, CornerRadius = new CornerRadius(6), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
             var batteryGrid = new Grid(); batteryGrid.Children.Add(flyoutBatteryFill); batteryGrid.Children.Add(flyoutBattery);
             flyoutBatteryBadge = new Border { Width = 44, Height = 23, BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(48, 48, 48)), CornerRadius = new CornerRadius(7), Child = batteryGrid, HorizontalAlignment = HorizontalAlignment.Right };
             var header = new DockPanel(); DockPanel.SetDock(flyoutBatteryBadge, Dock.Right); header.Children.Add(flyoutBatteryBadge); header.Children.Add(flyoutStatus);
-            flyoutRate = new TextBlock { FontSize = 20, Margin = new Thickness(0, 13, 0, 17) };
+            flyoutRate = new TextBlock { FontSize = 17, Margin = new Thickness(0, 6, 0, 15) };
             content.Children.Add(header); content.Children.Add(flyoutName); content.Children.Add(flyoutRate);
             compactPanel = new PlaybackPanel(SavePreferences, RetryPlayback, true); content.Children.Add(compactPanel.View);
-            var open = new Button { Content = "Open settings", Margin = new Thickness(0, 18, 0, 0) };
-            open.Click += (s, e) => { flyout.Hide(); Show(); }; content.Children.Add(open);
+            flyoutUpdate = new TextBlock { FontSize = 11, Foreground = Brushes.Silver, TextWrapping = TextWrapping.Wrap, LineHeight = 17, Margin = new Thickness(2, 10, 2, 0), Visibility = Visibility.Collapsed };
+            content.Children.Add(flyoutUpdate);
+            var footer = new Grid { Margin = new Thickness(0, 16, 0, 0) };
+            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); footer.ColumnDefinitions.Add(new ColumnDefinition()); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            footer.Children.Add(compactPanel.QuickPause);
+            var open = new Button { Content = "Settings", Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 0) };
+            open.Click += (s, e) => { flyout.Hide(); Show(); }; Grid.SetColumn(open, 1); footer.Children.Add(open);
+            var more = new Button { Content = "···", ToolTip = "More options", Padding = new Thickness(11, 7, 11, 7), Margin = new Thickness(0) };
+            System.Windows.Automation.AutomationProperties.SetName(more, "More options"); Grid.SetColumn(more, 2); footer.Children.Add(more); content.Children.Add(footer);
+            flyoutMenu = new ContextMenu { Style = (Style)window.Resources["TrayMenu"], ItemContainerStyle = (Style)window.Resources["TrayMenuItem"], PlacementTarget = more, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+            Action<string, Func<Task>> action = (label, run) => { var item = new MenuItem { Header = label }; item.Click += async (s, e) => await run(); flyoutMenu.Items.Add(item); };
+            action("Reconnect audio", RetryPlayback);
+            action("Windows sound", () => { flyout.Hide(); Open("ms-settings:sound"); return Task.FromResult(0); });
+            action("Diagnostics", () => { flyout.Hide(); return ShowDiagnostics(); });
+            action("Compatibility report", () => { flyout.Hide(); ShowCompatibility(); return Task.FromResult(0); });
+            action("Check for updates", () => CheckUpdates(true));
+            action("Downloads", () => { flyout.Hide(); Open(Releases.AbsoluteUri); return Task.FromResult(0); });
+            action("Exit app", () => { quitting = true; window.Close(); return Task.FromResult(0); });
+            more.Click += (s, e) => { flyoutMenu.IsOpen = !flyoutMenu.IsOpen; };
+            flyoutMenu.Closed += (s, e) => { if (!disposed && !flyout.IsActive) flyout.Hide(); };
             var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
             flyout.Content = new Border { CornerRadius = new CornerRadius(22), BorderBrush = new SolidColorBrush(Color.FromRgb(74, 74, 74)), BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(26, 26, 26)), Child = scroll };
-            flyout.Deactivated += (s, e) => { if (!disposed && flyout != null) flyout.Hide(); };
+            flyout.Deactivated += (s, e) => { if (!disposed && flyout != null && !flyoutMenu.IsOpen) flyout.Hide(); };
+            flyout.SizeChanged += (s, e) => PositionFlyout();
             flyout.PreviewKeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Escape) { flyout.Hide(); e.Handled = true; } };
         }
         if (flyout.IsVisible) { flyout.Hide(); return; }
-        PaintFlyout(); flyout.BeginAnimation(UIElement.OpacityProperty, null); flyout.Opacity = 0; flyout.Show(); flyout.UpdateLayout();
+        PaintFlyout(); PaintUpdate(); flyout.BeginAnimation(UIElement.OpacityProperty, null); flyout.Opacity = 0; flyout.Show(); flyout.UpdateLayout();
         var cursor = Forms.Control.MousePosition; var area = Forms.Screen.FromPoint(cursor).WorkingArea;
         var source = PresentationSource.FromVisual(flyout); var transform = source.CompositionTarget.TransformFromDevice;
         Point start = transform.Transform(new Point(area.Left, area.Top)), end = transform.Transform(new Point(area.Right, area.Bottom));
         Point anchor = transform.Transform(new Point(cursor.X, cursor.Y));
+        flyoutArea = new Rect(start, end); flyoutAnchor = anchor;
         flyout.MaxHeight = Math.Max(100, Math.Min(760, end.Y - start.Y - 16));
-        flyout.Width = Math.Max(100, Math.Min(390, end.X - start.X - 16));
+        flyout.Width = Math.Max(100, Math.Min(340, end.X - start.X - 16));
         flyout.UpdateLayout();
-        flyout.Left = Math.Max(start.X + 8, Math.Min(end.X - flyout.ActualWidth - 8, anchor.X - flyout.ActualWidth + 24));
-        flyout.Top = Math.Max(start.Y + 8, Math.Min(end.Y - flyout.ActualHeight - 8, anchor.Y - flyout.ActualHeight - 12));
+        PositionFlyout();
         flyout.Opacity = 1;
         if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
             flyout.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)) { FillBehavior = FillBehavior.Stop });
         flyout.Activate(); nextPoll = DateTime.MinValue; var refresh = RefreshStatus();
+    }
+
+    void PositionFlyout() {
+        if (flyout == null || flyoutArea.IsEmpty || flyoutArea.Width == 0) return;
+        flyout.Left = Math.Max(flyoutArea.Left + 8, Math.Min(flyoutArea.Right - flyout.ActualWidth - 8, flyoutAnchor.X - flyout.ActualWidth + 24));
+        flyout.Top = Math.Max(flyoutArea.Top + 8, Math.Min(flyoutArea.Bottom - flyout.ActualHeight - 8, flyoutAnchor.Y - flyout.ActualHeight - 12));
     }
 
     void ShowCompatibility() {
@@ -300,24 +309,33 @@ internal sealed class DesktopCompanion : IDisposable {
     async Task CheckUpdates(bool interactive) {
         if (checking || disposed) return;
         checking = true;
+        if (interactive) { updateMessage = "Checking for updates…"; showDownloads = false; PaintUpdate(); }
         try {
             var release = await LatestRelease();
             if (disposed) return;
             if (ReleaseUpdates.IsNewer(release, ReleaseVersion.Value)) {
-                if (interactive) {
-                    if (MessageBox.Show(window, "OpenLDAC " + release + " is available. Open the official download page?", "OpenLDAC update", MessageBoxButton.YesNo) == MessageBoxResult.Yes) Open(Releases.AbsoluteUri);
-                } else {
+                updateMessage = release + " is available."; showDownloads = true;
+                if (!interactive) {
                     tray.BalloonTipTitle = "OpenLDAC update available";
-                    tray.BalloonTipText = release + " is available. Choose Check for updates from the tray menu to download it.";
+                    tray.BalloonTipText = release + " is available. Open More options in the tray panel to check updates.";
                     tray.ShowBalloonTip(7000);
                 }
-            } else if (interactive) MessageBox.Show(window, "You have the latest published build.", "OpenLDAC");
+            } else if (interactive) { updateMessage = "You have the latest published build."; showDownloads = false; }
         } catch (Exception error) {
-            if (interactive && !disposed) MessageBox.Show(window, "Could not check for updates. " + error.Message, "OpenLDAC");
-        } finally { checking = false; }
+            if (interactive) { updateMessage = error is TaskCanceledException ? "The update check timed out. Try again or open downloads." : "Couldn’t reach GitHub. Try again or open downloads."; showDownloads = true; }
+        } finally { checking = false; if (!disposed) PaintUpdate(); }
+    }
+
+    void PaintUpdate() {
+        var label = (TextBlock)window.FindName("UpdateStatus");
+        label.Text = updateMessage ?? ""; label.Visibility = updateMessage == null ? Visibility.Collapsed : Visibility.Visible;
+        ((Button)window.FindName("ReleasePage")).Visibility = showDownloads ? Visibility.Visible : Visibility.Collapsed;
+        ((Button)window.FindName("Updates")).IsEnabled = !checking;
+        if (flyoutUpdate != null) { flyoutUpdate.Text = updateMessage ?? ""; flyoutUpdate.Visibility = label.Visibility; }
     }
 
     static async Task<string> LatestRelease() {
+        ReleaseUpdates.ConfigureTransport();
         using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
         using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 256 * 1024 }) {
             client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenLDAC/" + ReleaseVersion.Value);
@@ -416,28 +434,20 @@ internal sealed class DesktopCompanion : IDisposable {
         window.Closing -= Closing;
         updateTimer.Stop();
         statusTimer.Stop();
+        if (flyoutMenu != null) flyoutMenu.IsOpen = false;
         if (flyout != null) { flyout.Close(); flyout = null; }
         tray.Visible = false;
         var icon = tray.Icon;
-        var menu = tray.ContextMenuStrip;
         tray.Dispose();
         if (icon != null) icon.Dispose();
-        if (menu != null) menu.Dispose();
     }
 }
 
-internal sealed class TrayColors : Forms.ProfessionalColorTable {
-    public override System.Drawing.Color ToolStripDropDownBackground { get { return System.Drawing.Color.FromArgb(32, 32, 32); } }
-    public override System.Drawing.Color MenuItemSelected { get { return System.Drawing.Color.FromArgb(64, 64, 64); } }
-    public override System.Drawing.Color MenuItemSelectedGradientBegin { get { return MenuItemSelected; } }
-    public override System.Drawing.Color MenuItemSelectedGradientEnd { get { return MenuItemSelected; } }
-    public override System.Drawing.Color MenuItemBorder { get { return System.Drawing.Color.Gray; } }
-    public override System.Drawing.Color MenuBorder { get { return System.Drawing.Color.FromArgb(80, 80, 80); } }
-    public override System.Drawing.Color SeparatorDark { get { return System.Drawing.Color.FromArgb(70, 70, 70); } }
-    public override System.Drawing.Color SeparatorLight { get { return ToolStripDropDownBackground; } }
-}
-
 internal static class ReleaseUpdates {
+    internal static void ConfigureTransport() {
+        // This Framework HttpClient compatibility path rejects SystemDefault.
+        System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
+    }
     internal static bool Valid(string tag) { return tag != null && Regex.IsMatch(tag, @"\Av?\d{1,5}\.\d{1,5}\.\d{1,5}(?:-preview\.\d{1,5})?\z"); }
     internal static bool IsNewer(string candidate, string current) {
         if (!Valid(candidate) || !Valid(current)) return false;

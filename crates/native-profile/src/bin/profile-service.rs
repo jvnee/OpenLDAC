@@ -22,7 +22,7 @@ mod lab {
 
     use super::capture_worker::CaptureWorker;
     use ldac_core::encode::Quality;
-    use native_profile::playback::{Adaptive, Control, Phase, Retry};
+    use native_profile::playback::{Adaptive, Control, DeliveryWindow, Phase, Pressure, Retry};
     use native_profile::{
         LdacSession,
         windows::{ProfileChanges, WindowsLink},
@@ -249,9 +249,9 @@ mod lab {
             as usize;
         let mut reserve = std::collections::VecDeque::with_capacity(reserve_frames + 2);
         let mut observed_from = Instant::now();
-        let settled_from = observed_from;
-        let (mut delivery_late, mut delivery_send, mut delivery_resets, mut previous_drops) =
-            (Duration::ZERO, Duration::ZERO, 0_u64, 0_u64);
+        let mut settled_from = observed_from;
+        let mut delivery = DeliveryWindow::default();
+        let (mut delivery_reset, mut previous_drops) = (false, 0_u64);
         let mut primed = false;
         while !STOP.load(Ordering::Acquire) {
             if !control.settings().enabled || generation != control.generation() {
@@ -313,7 +313,7 @@ mod lab {
             }
             if packet.discontinuity {
                 clock_resets += 1;
-                delivery_resets += 1;
+                delivery_reset = true;
                 origin = Instant::now();
                 samples = 0.0;
             }
@@ -331,6 +331,7 @@ mod lab {
                     peer_paused = was_streaming;
                     if !peer_paused {
                         origin = Instant::now();
+                        settled_from = origin;
                         last_sound = origin;
                         samples = 0.0;
                     }
@@ -341,6 +342,7 @@ mod lab {
                 if !session.is_streaming() && !peer_paused {
                     session.start()?;
                     origin = Instant::now();
+                    settled_from = origin;
                     samples = 0.0;
                 }
             } else if now.saturating_duration_since(last_sound) >= Duration::from_secs(3) {
@@ -351,6 +353,11 @@ mod lab {
                 peer_paused = false;
             }
             if !session.is_streaming() {
+                delivery = DeliveryWindow::default();
+                delivery_reset = false;
+                previous_drops = capture.diagnostics().0;
+                observed_from = Instant::now();
+                adaptive.observe_delivery(false, Pressure::Clear);
                 measured_from = Instant::now();
                 sent_packets = 0;
                 sent_codec_bytes = 0;
@@ -363,34 +370,35 @@ mod lab {
             let deadline = origin + Duration::from_secs_f64(samples / sample_rate);
             let late = now.saturating_duration_since(deadline);
             peak_lateness = peak_lateness.max(late);
-            delivery_late = delivery_late.max(late);
             if late >= Duration::from_millis(32) {
                 origin += late;
             }
             thread::sleep(deadline.saturating_duration_since(now));
             let send_started = Instant::now();
-            session.send_encoded(&packet.bytes)?;
+            if let Err(error) = session.send_encoded(&packet.bytes) {
+                capture.stop();
+                let before = adaptive.quality();
+                let quality = adaptive.send_failed(&error);
+                control.effective(quality, adaptive.reason(before));
+                return Err(error);
+            }
             let send_time = send_started.elapsed();
             peak_send = peak_send.max(send_time);
-            delivery_send = delivery_send.max(send_time);
+            delivery.record(late, send_time);
             control.sent(packet.quality);
             control.phase(Phase::Streaming);
             if observed_from.elapsed() >= Duration::from_secs(1) {
                 let drops = capture.diagnostics().0;
                 let active = last_sound.elapsed() < Duration::from_secs(1)
                     && settled_from.elapsed() >= Duration::from_secs(2);
-                let pressure = delivery_late >= Duration::from_millis(24)
-                    || delivery_send >= Duration::from_millis(8)
-                    || delivery_resets > 0
-                    || drops != previous_drops;
+                let pressure = delivery.pressure(drops != previous_drops, delivery_reset);
                 let before = adaptive.quality();
-                let quality = adaptive.observe(active, pressure);
+                let quality = adaptive.observe_delivery(active, pressure);
                 let reason = adaptive.reason(before);
                 control.effective(quality, reason);
                 observed_from = Instant::now();
-                delivery_late = Duration::ZERO;
-                delivery_send = Duration::ZERO;
-                delivery_resets = 0;
+                delivery = DeliveryWindow::default();
+                delivery_reset = false;
                 previous_drops = drops;
             }
             sent_packets += 1;

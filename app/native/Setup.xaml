@@ -3,7 +3,15 @@
         MinWidth='700' MinHeight='700' Background='#151515' Foreground='#F2F2F2'
         FontFamily='Segoe UI' UseLayoutRounding='True' WindowStartupLocation='CenterScreen'>
   <Window.Resources>
+    <Style x:Key='TrayMenu' TargetType='ContextMenu'>
+      <Setter Property='OverridesDefaultStyle' Value='True'/><Setter Property='Foreground' Value='#EEEEEE'/><Setter Property='FontFamily' Value='Segoe UI'/><Setter Property='FontSize' Value='12'/>
+      <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ContextMenu'><Border Background='#252525' BorderBrush='#4A4A4A' BorderThickness='1' CornerRadius='14' Padding='6'><StackPanel IsItemsHost='True'/></Border></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key='TrayMenuItem' TargetType='MenuItem'>
+      <Setter Property='Padding' Value='14,9'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='MenuItem'><Border x:Name='item' Background='Transparent' CornerRadius='8' Padding='{TemplateBinding Padding}'><ContentPresenter ContentSource='Header' RecognizesAccessKey='True'/></Border><ControlTemplate.Triggers><Trigger Property='IsHighlighted' Value='True'><Setter TargetName='item' Property='Background' Value='#3C3C3C'/></Trigger><Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.45'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
     <SolidColorBrush x:Key='Muted' Color='#AEAEAE'/>
+    <Style x:Key='KeyboardFocus' TargetType='Control'><Setter Property='Template'><Setter.Value><ControlTemplate><Border BorderBrush='#9C9C9C' BorderThickness='1' CornerRadius='8'/></ControlTemplate></Setter.Value></Setter></Style>
     <Style TargetType='TextBlock'><Setter Property='TextWrapping' Value='Wrap'/></Style>
     <Style x:Key='Label' TargetType='TextBlock'><Setter Property='Foreground' Value='{StaticResource Muted}'/><Setter Property='FontSize' Value='12'/></Style>
     <Style TargetType='Button'>
@@ -34,7 +42,7 @@
     </Style>
     <Style TargetType='ComboBoxItem'><Setter Property='Foreground' Value='#EEEEEE'/><Setter Property='Padding' Value='10'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBoxItem'><Border x:Name='item' Padding='{TemplateBinding Padding}' CornerRadius='8' Background='Transparent'><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property='IsHighlighted' Value='True'><Setter TargetName='item' Property='Background' Value='#444444'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
     <Style TargetType='Expander'><Setter Property='Foreground' Value='#DDDDDD'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Expander'><StackPanel>
-      <ToggleButton x:Name='toggle' Focusable='True' HorizontalContentAlignment='Stretch' IsChecked='{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}'><ToggleButton.Template><ControlTemplate TargetType='ToggleButton'><Border x:Name='focus' Background='Transparent' Padding='2,10' BorderThickness='1' BorderBrush='Transparent' CornerRadius='8'><DockPanel><TextBlock x:Name='arrow' Text='+' FontSize='18' DockPanel.Dock='Right' Margin='12,0,2,0' Foreground='#AAAAAA'/><TextBlock Text='{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}' Foreground='#DDDDDD' FontSize='14'/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Setter TargetName='arrow' Property='Text' Value='−'/></Trigger><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='focus' Property='BorderBrush' Value='#BBBBBB'/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template></ToggleButton>
+      <ToggleButton x:Name='toggle' Focusable='True' FocusVisualStyle='{StaticResource KeyboardFocus}' HorizontalContentAlignment='Stretch' IsChecked='{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}'><ToggleButton.Template><ControlTemplate TargetType='ToggleButton'><Border x:Name='focus' Background='Transparent' Padding='14,12' BorderThickness='1' BorderBrush='Transparent' CornerRadius='8'><DockPanel><TextBlock x:Name='arrow' Text='+' FontSize='18' DockPanel.Dock='Right' Margin='12,0,2,0' Foreground='#AAAAAA'/><TextBlock Text='{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}' Foreground='#DDDDDD' FontSize='14'/></DockPanel></Border><ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Setter TargetName='arrow' Property='Text' Value='−'/></Trigger><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='focus' Property='Background' Value='#272727'/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template></ToggleButton>
       <ContentPresenter x:Name='body' Visibility='Collapsed' Margin='2,8,2,4'/>
       </StackPanel><ControlTemplate.Triggers><Trigger Property='IsExpanded' Value='True'><Setter TargetName='body' Property='Visibility' Value='Visible'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
   </Window.Resources>
@@ -74,6 +82,7 @@
         <StackPanel Grid.Column='1'><TextBlock Text='Radio signal' Style='{StaticResource Label}'/><TextBlock Text='Managed by Windows' FontSize='13' Margin='0,5,0,0' ToolTip='Windows does not expose RSSI or AFH through this native profile.'/></StackPanel>
       </Grid>
       <WrapPanel><Button x:Name='Compatibility' Content='Compatibility report' Padding='16,9'/><Button x:Name='Diagnostics' Content='_Diagnostics' Padding='16,9'/><Button x:Name='Updates' Content='Check for _updates' Padding='16,9'/><Button x:Name='Sound' Content='Windows _sound' Padding='16,9'/></WrapPanel>
+      <DockPanel Margin='2,12,0,0'><Button x:Name='ReleasePage' Content='Open downloads' DockPanel.Dock='Right' Visibility='Collapsed' Padding='12,7'/><TextBlock x:Name='UpdateStatus' Visibility='Collapsed' Style='{StaticResource Label}' VerticalAlignment='Center' AutomationProperties.LiveSetting='Polite'/></DockPanel>
       <Border Height='1' Background='#303030' Margin='0,24,0,8'/>
       <Expander x:Name='Requirements' Header='Playback setup'>
         <StackPanel>

@@ -48,13 +48,16 @@ device. Latency presets change capture and sender reserves through an orderly
 reconnect. [Playback settings](PLAYBACK.md) explains the controls.
 
 Policy, persistence failure, device isolation, strict control messages, pipe
-shutdown and encoder tier transitions pass automated tests. Live quality changes,
-the latency presets and ordinary-user control access still need acceptance with
-the updated service. Compatibility reports are reviewed locally before sharing.
+shutdown and encoder tier transitions pass automated tests. The updated service
+also passed ordinary-user control access and live 660/990 kbps selection with
+steady listening. Latency changes briefly reconnect audio, as designed. Longer
+listening with the smaller reserves, adaptive downshifts under pressure and
+saved preferences across a service restart still need acceptance. Compatibility
+reports are reviewed locally before sharing.
 
 ## Source checks
 
-The workspace's 111 Rust tests, strict Clippy checks and formatting checks passed.
+The workspace's 115 Rust tests, strict Clippy checks and formatting checks passed.
 Windows checks cover recovery, runtime integrity, device identity, battery
 matching, stale measurements, UI state and tray cleanup. GitHub runs the checks
 on each push.

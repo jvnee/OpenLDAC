@@ -7,12 +7,14 @@ driver. Installation and driver-signing requirements remain unchanged.
 
 ## Sound quality
 
-**Automatic** starts at the highest tier the media channel permits. Two
-consecutive active one-second windows with delivery pressure lower the quality
-one tier. Thirty healthy active windows raise it one tier. Silence does not
-count toward either decision. A reconnect retains the reduced tier for that
-device, allowing it to recover gradually instead of immediately returning to
-the setting that struggled.
+**Automatic** starts at the highest tier the media channel permits. Isolated slow
+packets are filtered out. Sustained or recurring pressure lowers quality one tier;
+frame loss, a clock reset or a severe delivery stall can trigger a downshift in
+one active measurement window. Thirty healthy active windows allow an upward
+retry. If that retry fails before proving stable, the next wait increases to 60,
+then 120 healthy windows. Silence does not count toward recovery. A reconnect
+retains the reduced tier for that device. Delivery timeouts also reduce the tier
+used on reconnect; unplugging or stopping playback does not.
 
 The service watches send duration, scheduling lateness, dropped encoded frames
 and buffer clock resets. These indicate delivery pressure, including a busy PC;
@@ -51,7 +53,9 @@ selected, including after a restart. It does not remove pairing or drivers.
 Automatic recovery uses bounded retries and Windows device notifications. It
 does not repeatedly replace drivers or create new Bluetooth pairings.
 
-Left-click the tray icon for the compact controls. Right-click for the app menu.
+Left-click or right-click the tray icon for the compact playback panel. Its
+three-dot menu contains reconnect, diagnostics, updates, reports and **Exit app**.
+Detailed latency settings remain in the full window.
 Closing the desktop app leaves the Windows service running. Playback preferences
 continue to apply while the app is closed.
 
