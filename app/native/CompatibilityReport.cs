@@ -42,6 +42,9 @@ internal static class CompatibilityReport {
             report.AppendLine("Quality preference: " + new[] { "Automatic", "High", "Balanced", "Low" }[controls.Preferences.Mode]);
             report.AppendLine("Latency preference: " + new[] { "Stable", "Balanced", "Responsive" }[controls.Preferences.Latency]);
             report.AppendLine("Automatic playback: " + (controls.Preferences.Enabled ? "Enabled" : "Paused"));
+            report.AppendLine("PCM processing depth: " + new[] { "Source", "16-bit", "24-bit", "32-bit" }[controls.Preferences.Depth]);
+            report.AppendLine("Requested sample rate: " + new[] { "Source", "44100 Hz", "48000 Hz", "88200 Hz", "96000 Hz" }[controls.Preferences.Rate]);
+            report.AppendLine("Voice bandwidth simulation: " + new[] { "Off", "Narrow mono", "Wide mono" }[controls.Preferences.Comparison]);
         }
         report.AppendLine("\r\nRadio signal strength and end-to-end latency were not measured.");
         return report.ToString();

@@ -61,9 +61,13 @@ impl CaptureWorker {
             .spawn(move || {
                 let setup = (|| {
                     let priority = crate::audio_thread::AudioThread::enter()?;
-                    let capture = match endpoint {
-                        Some(id) => Loopback::start_from_endpoint(&id, rates),
-                        None => Loopback::start_for_rates(rates),
+                    let capture = if let Some(rate) = control.settings().sample_rate() {
+                        Loopback::start_converted(endpoint.as_deref(), rate)
+                    } else {
+                        match endpoint {
+                            Some(id) => Loopback::start_from_endpoint(&id, rates),
+                            None => Loopback::start_for_rates(rates),
+                        }
                     }
                     .map_err(io::Error::other)?;
                     let rate = Rate::from_hertz(capture.sample_rate())
@@ -104,6 +108,8 @@ impl CaptureWorker {
                 let mut discontinuity = true;
                 let mut origin = Instant::now();
                 let mut samples = 0_u64;
+                let mut comparison = 0;
+                let mut voice = None;
                 while !stopping.load(Ordering::Acquire) {
                     if buffer.is_ready() {
                         let deadline = origin
@@ -141,9 +147,23 @@ impl CaptureWorker {
                         samples = 0;
                     }
                     let mut audible = false;
-                    for (index, &[l, r]) in pcm[..hop].iter().enumerate() {
-                        left[index] = l;
-                        right[index] = r;
+                    let settings = control.settings();
+                    let depth = settings.pcm_depth().and_then(audio_io::PcmDepth::from_bits);
+                    if settings.comparison != comparison {
+                        comparison = settings.comparison;
+                        voice = if comparison == 0 {
+                            None
+                        } else {
+                            audio_io::voice_preview::VoicePreview::new(
+                                rate.hertz(),
+                                comparison == 2,
+                            )
+                        };
+                    }
+                    for (index, &frame) in pcm[..hop].iter().enumerate() {
+                        let [l, r] = voice.as_mut().map_or(frame, |voice| voice.apply(frame));
+                        left[index] = depth.map_or(l, |depth| depth.quantize(l));
+                        right[index] = depth.map_or(r, |depth| depth.quantize(r));
                         audible |= l.abs() > 0.00001 || r.abs() > 0.00001;
                     }
                     let quality = control.quality();

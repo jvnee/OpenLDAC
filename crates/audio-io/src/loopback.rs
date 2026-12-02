@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia, eRender,
+    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eMultimedia,
+    eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -53,21 +55,50 @@ impl Loopback {
     }
 
     pub fn start_for_rates(rates: &[u32]) -> Result<Self, String> {
-        Self::open(rates, None)
+        Self::open(rates, None, None)
     }
 
     pub fn start_from_endpoint(id: &str, rates: &[u32]) -> Result<Self, String> {
         if id.is_empty() || id.contains('\0') {
             return Err("Invalid Windows render endpoint ID".into());
         }
-        Self::open(rates, Some(id))
+        Self::open(rates, Some(id), None)
     }
 
-    fn open(rates: &[u32], endpoint_id: Option<&str>) -> Result<Self, String> {
+    pub fn start_converted(id: Option<&str>, rate: u32) -> Result<Self, String> {
+        if ![44_100, 48_000, 88_200, 96_000].contains(&rate)
+            || id.is_some_and(|id| id.is_empty() || id.contains('\0'))
+        {
+            return Err("Invalid capture format".into());
+        }
+        Self::open(&[rate], id, Some(rate))
+    }
+
+    fn open(rates: &[u32], endpoint_id: Option<&str>, target: Option<u32>) -> Result<Self, String> {
         let endpoint = audio_client(endpoint_id)?;
         let format = mix_format(&endpoint.audio)?;
-        let sample_rate = format.base().nSamplesPerSec;
-        let pcm = format.stereo(rates)?;
+        let sample_rate = target.unwrap_or(format.base().nSamplesPerSec);
+        let pcm = if target.is_some() {
+            PcmFormat::Float32
+        } else {
+            format.stereo(rates)?
+        };
+        let converted = WAVEFORMATEX {
+            wFormatTag: 3,
+            nChannels: 2,
+            nSamplesPerSec: sample_rate,
+            nAvgBytesPerSec: sample_rate * 8,
+            nBlockAlign: 8,
+            wBitsPerSample: 32,
+            cbSize: 0,
+        };
+        let flags = if target.is_some() {
+            AUDCLNT_STREAMFLAGS_LOOPBACK
+                | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+        } else {
+            AUDCLNT_STREAMFLAGS_LOOPBACK
+        };
         let volume = EndpointVolume::new(&endpoint.device);
         // The format remains allocated through shared-mode initialization.
         unsafe {
@@ -75,12 +106,16 @@ impl Loopback {
                 .audio
                 .Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    flags,
                     // Keep captured samples available through short scheduling
                     // stalls. Normal producer polling still drains every few ms.
                     2_000_000,
                     0,
-                    format.0,
+                    if target.is_some() {
+                        &converted
+                    } else {
+                        format.0
+                    },
                     None,
                 )
                 .map_err(operation("Initialize WASAPI loopback"))?;

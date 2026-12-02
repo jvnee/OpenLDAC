@@ -5,6 +5,7 @@ pub mod loopback;
 
 pub mod capture_timeline;
 pub mod playback_buffer;
+pub mod voice_preview;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmFormat {

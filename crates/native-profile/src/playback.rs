@@ -24,6 +24,9 @@ pub struct Settings {
     pub mode: Mode,
     pub latency: Latency,
     pub enabled: bool,
+    pub depth: u8,
+    pub rate: u8,
+    pub comparison: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -31,21 +34,31 @@ impl Default for Settings {
             mode: Mode::Auto,
             latency: Latency::Stable,
             enabled: true,
+            depth: 0,
+            rate: 0,
+            comparison: 0,
         }
     }
 }
 impl Settings {
     pub fn encode(self) -> u32 {
         u32::from_le_bytes([
-            1,
+            2,
             self.mode as u8,
-            self.latency as u8,
-            u8::from(self.enabled),
+            self.latency as u8 | (self.depth << 2) | (self.rate << 4),
+            u8::from(self.enabled) | (self.comparison << 1),
         ])
     }
     pub fn decode(value: u32) -> Option<Self> {
-        let [version, mode, latency, enabled] = value.to_le_bytes();
-        if version != 1 || enabled > 1 {
+        let [version, mode, packed, enabled] = value.to_le_bytes();
+        let (latency, depth, rate) = if version == 1 {
+            (packed, 0, 0)
+        } else if version == 2 && packed & 0x80 == 0 {
+            (packed & 3, (packed >> 2) & 3, packed >> 4)
+        } else {
+            return None;
+        };
+        if (version == 1 && enabled > 1) || enabled > 5 || depth > 3 || rate > 4 {
             return None;
         }
         Some(Self {
@@ -62,8 +75,17 @@ impl Settings {
                 2 => Latency::Responsive,
                 _ => return None,
             },
-            enabled: enabled != 0,
+            enabled: enabled & 1 != 0,
+            comparison: enabled >> 1,
+            depth,
+            rate,
         })
+    }
+    pub fn sample_rate(self) -> Option<u32> {
+        [None, Some(44_100), Some(48_000), Some(88_200), Some(96_000)][usize::from(self.rate)]
+    }
+    pub fn pcm_depth(self) -> Option<u8> {
+        [None, Some(16), Some(24), Some(32)][usize::from(self.depth)]
     }
 }
 impl Latency {
@@ -326,21 +348,32 @@ pub struct Request {
 impl Request {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; REQUEST_LEN] = bytes.try_into().ok()?;
-        if &bytes[..4] != b"OLDC" || bytes[4] != 1 || bytes[9..16] != [0; 7] {
+        if &bytes[..4] != b"OLDC" || bytes[4] != 2 || bytes[12..16] != [0; 4] {
             return None;
         }
         let key = u64::from_le_bytes(bytes[16..].try_into().ok()?);
         let command = match bytes[5] {
-            0 | 2 if bytes[6..9] == [0; 3] => {
+            0 | 2 if bytes[6..12] == [0; 6] => {
                 if bytes[5] == 0 {
                     Command::Get
                 } else {
                     Command::Retry
                 }
             }
-            1 if key != 0 => Command::Set(Settings::decode(u32::from_le_bytes([
-                1, bytes[6], bytes[7], bytes[8],
-            ]))?),
+            1 if key != 0
+                && bytes[7] <= 2
+                && bytes[8] <= 1
+                && bytes[9] <= 3
+                && bytes[10] <= 4
+                && bytes[11] <= 2 =>
+            {
+                Command::Set(Settings::decode(u32::from_le_bytes([
+                    2,
+                    bytes[6],
+                    bytes[7] | (bytes[9] << 2) | (bytes[10] << 4),
+                    bytes[8] | (bytes[11] << 1),
+                ]))?)
+            }
             _ => return None,
         };
         if command == Command::Retry && key == 0 {
@@ -458,7 +491,9 @@ impl Control {
                 }
                 Command::Set(settings) => {
                     if save(active.0, settings).is_ok() {
-                        let latency_changed = self.settings().latency != settings.latency;
+                        let old = self.settings();
+                        let latency_changed =
+                            old.latency != settings.latency || old.rate != settings.rate;
                         self.preferences.store(settings.encode(), Ordering::Release);
                         if latency_changed {
                             self.retry.fetch_add(1, Ordering::AcqRel);
@@ -473,7 +508,7 @@ impl Control {
         let settings = self.settings();
         let mut reply = [0; 32];
         reply[..4].copy_from_slice(b"OLDR");
-        reply[4] = 1;
+        reply[4] = 2;
         reply[5] = status;
         reply[6] = settings.mode as u8;
         reply[7] = settings.latency as u8;
@@ -481,6 +516,9 @@ impl Control {
         reply[9] = self.quality.load(Ordering::Acquire);
         reply[10] = self.phase.load(Ordering::Acquire);
         reply[11] = self.reason.load(Ordering::Acquire);
+        reply[12] = settings.depth;
+        reply[13] = settings.rate;
+        reply[14] = settings.comparison;
         reply[16..24].copy_from_slice(&active.0.to_le_bytes());
         reply[24..28].copy_from_slice(&active.1.to_le_bytes());
         reply

@@ -478,6 +478,24 @@ fn main() -> std::io::Result<()> {
             );
             Ok(())
         }
+        [mode, id, rate] if mode == "--check-capture-format" => {
+            let rate = rate
+                .parse()
+                .map_err(|_| io::Error::other("invalid capture rate"))?;
+            let mut capture = audio_io::loopback::Loopback::start_converted(Some(id), rate)
+                .map_err(io::Error::other)?;
+            let mut samples = std::collections::VecDeque::new();
+            for _ in 0..25 {
+                capture.drain(&mut samples).map_err(io::Error::other)?;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            println!(
+                "Converted capture opened at {} Hz; {} frames drained.",
+                capture.sample_rate(),
+                samples.len()
+            );
+            Ok(())
+        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "usage: profile-service --service-lab-endpoint <id> | --check-endpoint <id> | --service-lab",

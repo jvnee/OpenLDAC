@@ -156,6 +156,9 @@ internal sealed class DesktopCompanion : IDisposable {
             ((TextBlock)window.FindName("State")).Text = "Native playback needs recovery.";
             ((TextBlock)window.FindName("Detail")).Text = "The headset profile or OpenLDAC audio output is missing. Open playback setup to review recovery options.";
         }
+        if (streaming && controls.Available && controls.Preferences.Comparison != 0) {
+            ((TextBlock)window.FindName("Detail")).Text = "Voice bandwidth comparison is on. Mono simulation over LDAC; this is not a hands-free Bluetooth connection.";
+        }
         var badge = (Border)window.FindName("BatteryBadge");
         string batteryText = battery.HasValue ? battery.Value + "% reported by Windows" : "Windows has not reported a battery level for these headphones.";
         badge.ToolTip = batteryText;
@@ -185,11 +188,11 @@ internal sealed class DesktopCompanion : IDisposable {
         if (controlBusy || !controls.Available || disposed) return;
         controlBusy = true; controlMessage = "Saving settings…"; PaintStatus();
         retryPending = false;
-        bool latencyChanged = preferences.Latency != controls.Preferences.Latency;
+        bool latencyChanged = preferences.Latency != controls.Preferences.Latency || preferences.Rate != controls.Preferences.Rate;
         try {
             controls = await PlaybackControlClient.Exchange(1, controls.Key, preferences);
             controlMessage = controls.Available ? null : controls.Error;
-            if (controls.Available && preferences.Enabled && latencyChanged) { retryPending = true; retryRequestedAt = DateTime.UtcNow; controlMessage = "Reconnecting audio with the new latency preset…"; }
+            if (controls.Available && preferences.Enabled && latencyChanged) { retryPending = true; retryRequestedAt = DateTime.UtcNow; controlMessage = "Reconnecting audio with the new playback format…"; }
         } finally { controlBusy = false; if (!disposed) PaintStatus(); nextPoll = DateTime.MinValue; }
     }
     async Task RetryPlayback() {
@@ -207,7 +210,7 @@ internal sealed class DesktopCompanion : IDisposable {
         flyoutName.Text = ((TextBlock)window.FindName("InstalledHeadphones")).Text;
         flyoutStatus.Text = ((TextBlock)window.FindName("ConnectionState")).Text;
         flyoutBattery.Text = battery.HasValue ? battery.Value.ToString() : "—";
-        flyoutBatteryFill.Width = (battery ?? 0) * .42;
+        flyoutBatteryFill.Width = (battery ?? 0) * .36;
         flyoutBatteryBadge.ToolTip = battery.HasValue ? battery.Value + "% reported by Windows" : "Battery unavailable";
         System.Windows.Automation.AutomationProperties.SetName(flyoutBatteryBadge, battery.HasValue ? "Battery " + battery.Value + " percent" : "Battery unavailable");
         flyoutRate.Text = ((TextBlock)window.FindName("MeasuredRate")).Text + " kbps";
@@ -223,10 +226,13 @@ internal sealed class DesktopCompanion : IDisposable {
             var content = new StackPanel { Margin = new Thickness(18) };
             flyoutStatus = new TextBlock { FontSize = 11, Foreground = Brushes.Silver, VerticalAlignment = VerticalAlignment.Center };
             flyoutName = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
-            flyoutBattery = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            flyoutBatteryFill = new Border { Background = Brushes.DimGray, CornerRadius = new CornerRadius(6), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
-            var batteryGrid = new Grid(); batteryGrid.Children.Add(flyoutBatteryFill); batteryGrid.Children.Add(flyoutBattery);
-            flyoutBatteryBadge = new Border { Width = 44, Height = 23, BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(48, 48, 48)), CornerRadius = new CornerRadius(7), Child = batteryGrid, HorizontalAlignment = HorizontalAlignment.Right };
+            flyoutBattery = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            flyoutBatteryFill = new Border { Background = Brushes.DimGray, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
+            var batteryGrid = new Grid { ClipToBounds = true }; batteryGrid.Children.Add(flyoutBatteryFill); batteryGrid.Children.Add(flyoutBattery);
+            var batteryShell = new StackPanel { Orientation = Orientation.Horizontal };
+            batteryShell.Children.Add(new Border { Width = 38, Height = 20, BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(48, 48, 48)), CornerRadius = new CornerRadius(5), Child = batteryGrid });
+            batteryShell.Children.Add(new Border { Width = 2, Height = 8, Background = Brushes.Gray, CornerRadius = new CornerRadius(0, 1, 1, 0), Margin = new Thickness(1, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            flyoutBatteryBadge = new Border { Child = batteryShell, HorizontalAlignment = HorizontalAlignment.Right };
             var header = new DockPanel(); DockPanel.SetDock(flyoutBatteryBadge, Dock.Right); header.Children.Add(flyoutBatteryBadge); header.Children.Add(flyoutStatus);
             flyoutRate = new TextBlock { FontSize = 17, Margin = new Thickness(0, 6, 0, 15) };
             content.Children.Add(header); content.Children.Add(flyoutName); content.Children.Add(flyoutRate);

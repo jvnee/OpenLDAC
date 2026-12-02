@@ -7,6 +7,8 @@ Source changes are tested locally before the release files are replaced.
 
 The local build adds automatic LDAC quality, manual quality selection, saved
 device preferences, latency presets and playback controls in a compact tray panel.
+Audio-format controls select capture rate and pre-encoding PCM depth. A separate
+voice-bandwidth comparison filters to mono while keeping the LDAC transport.
 Automatic quality responds to delivery delays and buffer interruptions. Windows
 does not expose signal strength through this profile. See [playback settings](PLAYBACK.md).
 

@@ -67,7 +67,7 @@
           <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width='1.2*'/></Grid.ColumnDefinitions>
             <StackPanel><TextBlock Text='Codec' Style='{StaticResource Label}'/><TextBlock x:Name='CurrentCodec' Text='—' FontSize='20' Margin='0,5,0,0'/></StackPanel>
             <StackPanel Grid.Column='1'><TextBlock Text='Sample rate' Style='{StaticResource Label}'/><TextBlock x:Name='CurrentFormat' Text='—' FontSize='20' Margin='0,5,0,0'/></StackPanel>
-            <StackPanel Grid.Column='2'><TextBlock Text='Measured bitrate' Style='{StaticResource Label}'/><StackPanel Orientation='Horizontal' Margin='0,3,0,0'><TextBlock x:Name='MeasuredRate' Text='—' FontSize='24' TextWrapping='NoWrap'/><TextBlock Text='kbps' FontSize='12' Foreground='#AEAEAE' VerticalAlignment='Bottom' Margin='5,0,0,4'/></StackPanel></StackPanel>
+            <StackPanel Grid.Column='2'><TextBlock Text='Measured bitrate' Style='{StaticResource Label}'/><StackPanel Orientation='Horizontal' Margin='0,5,0,0'><TextBlock x:Name='MeasuredRate' Text='—' FontSize='20' Width='48' Typography.NumeralAlignment='Tabular' TextWrapping='NoWrap'/><TextBlock Text='kbps' FontSize='11' Foreground='#AEAEAE' VerticalAlignment='Bottom' Margin='4,0,0,3'/></StackPanel></StackPanel>
           </Grid>
           <TextBlock x:Name='MeasurementNote' Text='Averaged over three seconds. Waiting for playback.' Style='{StaticResource Label}' Margin='0,14,0,0'/>
           <Border Height='1' Background='#393939' Margin='0,20,0,18'/>

@@ -40,6 +40,32 @@ These are software buffer targets, not measured end-to-end latency. Windows,
 Bluetooth transport and headphone buffering add delay. Changing a latency preset
 reconnects playback. Choose Stable if smaller reserves cause interruptions.
 
+## Audio format
+
+Choose the source rate or explicitly select 44.1, 48, 88.2 or 96 kHz. Windows
+converts captured audio to the selected rate before LDAC negotiation. The
+headphones must advertise that format. Sample-rate changes briefly reconnect
+playback; unsupported formats are reported rather than silently relabelled.
+
+PCM processing depth can retain source precision or quantize to a 16-, 24- or
+32-bit grid before encoding. This is not the Bluetooth codec's bitstream depth.
+Converting a 16-bit source to 24 or 32 bits does not restore missing detail.
+Increasing sample rate does not add information to the source either.
+
+## Voice-quality comparison
+
+The narrow and wide previews mix to mono and filter the sound to approximate
+the bandwidth associated with 8 kHz and 16 kHz voice playback. They use 16-bit
+processing. They are bandwidth comparisons, not CVSD or mSBC codec emulations.
+The connection continues to carry LDAC stereo packets with identical left/right
+audio, and the measured Bluetooth bitrate still reports LDAC throughput.
+No microphone, pairing or Windows hands-free setting is changed. Select Off to
+restore full stereo.
+
+Windows Classic Bluetooth hands-free output operates in mono, with CVSD at
+8 kHz or mSBC at 16 kHz. See Microsoft's
+[communications format guide](https://learn.microsoft.com/windows/win32/coreaudio/communications-audio-format-capabilities).
+
 ## Saved settings and recovery
 
 Quality, latency and the playback pause state are saved separately for each

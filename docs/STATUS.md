@@ -55,9 +55,15 @@ listening with the smaller reserves, adaptive downshifts under pressure and
 saved preferences across a service restart still need acceptance. Compatibility
 reports are reviewed locally before sharing.
 
+Audio format controls passed capture conversion at 44.1, 48, 88.2 and 96 kHz.
+The local XM5 listening test passed at 44.1 and 96 kHz. PCM-depth controls and
+the mono voice-bandwidth comparison have automated coverage; their listening
+acceptance remains open. The comparison keeps LDAC transport and does not claim
+to reproduce a hands-free codec.
+
 ## Source checks
 
-The workspace's 115 Rust tests, strict Clippy checks and formatting checks passed.
+The workspace's 117 Rust tests, strict Clippy checks and formatting checks passed.
 Windows checks cover recovery, runtime integrity, device identity, battery
 matching, stale measurements, UI state and tray cleanup. GitHub runs the checks
 on each push.

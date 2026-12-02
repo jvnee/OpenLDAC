@@ -78,6 +78,14 @@ internal static class CheckDesktopCompanion {
         Assert(saves == 3 && !saved.Enabled);
         reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
         Assert((string)pause.Content == "Resume playback");
+        var formatRate = (ComboBox)typeof(PlaybackPanel).GetField("rateChoice", flags).GetValue(panel);
+        var formatDepth = (ComboBox)typeof(PlaybackPanel).GetField("depth", flags).GetValue(panel);
+        var comparison = (ComboBox)typeof(PlaybackPanel).GetField("comparison", flags).GetValue(panel);
+        formatRate.SelectedIndex = 4; Assert(saved.Rate == 4 && saved.Mode == 1 && !saved.Enabled);
+        reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
+        formatDepth.SelectedIndex = 3; Assert(saved.Depth == 3 && saved.Rate == 4);
+        reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
+        comparison.SelectedIndex = 1; Assert(saved.Comparison == 1 && saved.Depth == 3);
         Assert(!((Button)typeof(PlaybackPanel).GetField("reconnect", flags).GetValue(panel)).IsEnabled);
         Console.WriteLine("Preference controls preserve pending selection, avoid saves on refresh and retain device settings across actions.");
     }
@@ -103,14 +111,17 @@ internal static class CheckDesktopCompanion {
     static void CheckPlaybackControls() {
         var settings = new PlaybackPreferences { Mode = 2, Latency = 1, Enabled = true };
         byte[] request = PlaybackControlClient.Encode(1, 17, settings);
-        Assert(request.Length == 24 && request[4] == 1 && request[6] == 2 && request[7] == 1 && request[8] == 1);
+        Assert(request.Length == 24 && request[4] == 2 && request[6] == 2 && request[7] == 1 && request[8] == 1);
         Assert(BitConverter.ToUInt64(request, 16) == 17);
+        settings.Depth = 2; settings.Rate = 4; settings.Comparison = 1;
+        request = PlaybackControlClient.Encode(1, 17, settings);
+        Assert(request[9] == 2 && request[10] == 4 && request[11] == 1 && request[12] == 0);
         byte[] reply = new byte[32]; System.Text.Encoding.ASCII.GetBytes("OLDR").CopyTo(reply, 0);
-        reply[4] = 1; reply[6] = 2; reply[7] = 1; reply[8] = 1; reply[9] = 2; reply[10] = 2; BitConverter.GetBytes(17UL).CopyTo(reply, 16);
+        reply[4] = 2; reply[6] = 2; reply[7] = 1; reply[8] = 1; reply[9] = 2; reply[10] = 2; BitConverter.GetBytes(17UL).CopyTo(reply, 16);
         var parsed = PlaybackControlClient.Decode(reply, 17);
         Assert(parsed.Available && parsed.Preferences.Mode == 2 && parsed.EffectiveQuality == 2);
         Assert(!PlaybackControlClient.Decode(reply, 18).Available);
-        reply[12] = 1; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[12] = 0;
+        reply[15] = 1; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[15] = 0;
         reply[7] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available);
         Assert(PlaybackControlClient.DeviceKey("0123456789AB") == PlaybackControlClient.DeviceKey("bthenum\\dev_0123456789ab\\test"));
         Console.WriteLine("Playback protocol and device-scoped reply validation passed.");

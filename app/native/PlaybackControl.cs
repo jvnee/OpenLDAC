@@ -8,9 +8,9 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 internal sealed class PlaybackPreferences {
-    internal byte Mode, Latency;
+    internal byte Mode, Latency, Depth, Rate, Comparison;
     internal bool Enabled = true;
-    internal PlaybackPreferences Copy() { return new PlaybackPreferences { Mode = Mode, Latency = Latency, Enabled = Enabled }; }
+    internal PlaybackPreferences Copy() { return new PlaybackPreferences { Mode = Mode, Latency = Latency, Enabled = Enabled, Depth = Depth, Rate = Rate, Comparison = Comparison }; }
 }
 internal sealed class PlaybackControlReply {
     internal bool Available;
@@ -21,7 +21,7 @@ internal sealed class PlaybackControlReply {
     internal PlaybackPreferences Preferences = new PlaybackPreferences();
 }
 internal static class PlaybackControlClient {
-    const string Pipe = @"\\.\pipe\OpenLDAC.Playback.v1";
+    const string Pipe = @"\\.\pipe\OpenLDAC.Playback.v2";
     internal static ulong DeviceKey(string identity) {
         string address = HeadphoneBattery.Address(identity);
         if (address == null || address == "000000000000" || address == "FFFFFFFFFFFF") return 0;
@@ -30,20 +30,20 @@ internal static class PlaybackControlClient {
         return Math.Max(1UL, hash);
     }
     internal static byte[] Encode(byte command, ulong key, PlaybackPreferences settings) {
-        if (command > 2 || (command != 0 && key == 0) || settings.Mode > 3 || settings.Latency > 2) throw new ArgumentException("Invalid playback preference.");
-        var request = new byte[24]; Encoding.ASCII.GetBytes("OLDC").CopyTo(request, 0); request[4] = 1; request[5] = command;
-        if (command == 1) { request[6] = settings.Mode; request[7] = settings.Latency; request[8] = settings.Enabled ? (byte)1 : (byte)0; }
+        if (command > 2 || (command != 0 && key == 0) || settings.Mode > 3 || settings.Latency > 2 || settings.Depth > 3 || settings.Rate > 4 || settings.Comparison > 2) throw new ArgumentException("Invalid playback preference.");
+        var request = new byte[24]; Encoding.ASCII.GetBytes("OLDC").CopyTo(request, 0); request[4] = 2; request[5] = command;
+        if (command == 1) { request[6] = settings.Mode; request[7] = settings.Latency; request[8] = settings.Enabled ? (byte)1 : (byte)0; request[9] = settings.Depth; request[10] = settings.Rate; request[11] = settings.Comparison; }
         BitConverter.GetBytes(key).CopyTo(request, 16); return request;
     }
     internal static PlaybackControlReply Decode(byte[] bytes, ulong expectedKey) {
-        if (bytes == null || bytes.Length != 32 || Encoding.ASCII.GetString(bytes, 0, 4) != "OLDR" || bytes[4] != 1 || bytes[5] > 4 || bytes[6] > 3 || bytes[7] > 2 || bytes[8] > 1 || bytes[9] < 1 || bytes[9] > 3 || bytes[10] > 4 || bytes[11] > 3) return Unavailable("The playback service returned an unsupported response.");
-        for (int i = 12; i < 16; i++) if (bytes[i] != 0) return Unavailable("Unsupported playback response.");
+        if (bytes == null || bytes.Length != 32 || Encoding.ASCII.GetString(bytes, 0, 4) != "OLDR" || bytes[4] != 2 || bytes[5] > 4 || bytes[6] > 3 || bytes[7] > 2 || bytes[8] > 1 || bytes[9] < 1 || bytes[9] > 3 || bytes[10] > 4 || bytes[11] > 3 || bytes[12] > 3 || bytes[13] > 4) return Unavailable("The playback service returned an unsupported response.");
+        if (bytes[14] > 2 || bytes[15] != 0) return Unavailable("Unsupported playback response.");
         for (int i = 28; i < 32; i++) if (bytes[i] != 0) return Unavailable("Unsupported playback response.");
         ulong key = BitConverter.ToUInt64(bytes, 16);
         if (bytes[5] == 4 || key == 0) return Unavailable("Playback settings load when the configured headphones become available.");
         if (key == 0 || (expectedKey != 0 && key != expectedKey) || bytes[5] == 3) return Unavailable("The selected headphones changed. Refresh the device before changing settings.");
         if (bytes[5] != 0) return Unavailable(bytes[5] == 2 ? "Could not save the settings. No changes were applied." : "Playback controls are not ready yet.");
-        return new PlaybackControlReply { Available = true, Key = key, Revision = BitConverter.ToUInt32(bytes, 24), EffectiveQuality = bytes[9], Phase = bytes[10], Reason = bytes[11], Preferences = new PlaybackPreferences { Mode = bytes[6], Latency = bytes[7], Enabled = bytes[8] != 0 } };
+        return new PlaybackControlReply { Available = true, Key = key, Revision = BitConverter.ToUInt32(bytes, 24), EffectiveQuality = bytes[9], Phase = bytes[10], Reason = bytes[11], Preferences = new PlaybackPreferences { Mode = bytes[6], Latency = bytes[7], Enabled = bytes[8] != 0, Depth = bytes[12], Rate = bytes[13], Comparison = bytes[14] } };
     }
     internal static Task<PlaybackControlReply> Exchange(byte command, ulong key, PlaybackPreferences settings) {
         return Task.Run(() => {

@@ -128,6 +128,9 @@ fn preferences_round_trip_and_reject_unknown_fields() {
                     mode,
                     latency,
                     enabled,
+                    depth: 0,
+                    rate: 0,
+                    comparison: 0,
                 };
                 assert_eq!(Settings::decode(settings.encode()), Some(settings));
             }
@@ -136,6 +139,46 @@ fn preferences_round_trip_and_reject_unknown_fields() {
     for value in [0, 0x01000401, 0x01030001, 0x02000001, u32::MAX] {
         assert!(Settings::decode(value).is_none(), "{value:#x}");
     }
+}
+
+#[test]
+fn format_preferences_migrate_and_round_trip_without_aliasing_reserved_bits() {
+    let migrated = Settings::decode(u32::from_le_bytes([1, 2, 1, 1])).unwrap();
+    assert_eq!(
+        (
+            migrated.mode,
+            migrated.latency,
+            migrated.depth,
+            migrated.rate,
+            migrated.comparison
+        ),
+        (Mode::Balanced, Latency::Balanced, 0, 0, 0)
+    );
+    for depth in 0..=3 {
+        for rate in 0..=4 {
+            for comparison in 0..=2 {
+                let value = Settings {
+                    depth,
+                    rate,
+                    comparison,
+                    ..Settings::default()
+                };
+                assert_eq!(Settings::decode(value.encode()), Some(value));
+            }
+        }
+    }
+    assert!(Settings::decode(u32::from_le_bytes([2, 0, 0x80, 1])).is_none());
+    assert!(Settings::decode(u32::from_le_bytes([2, 0, 0x50, 1])).is_none());
+    assert!(Settings::decode(u32::from_le_bytes([2, 0, 0, 6])).is_none());
+    assert_eq!(
+        Settings {
+            rate: 4,
+            depth: 3,
+            ..Settings::default()
+        }
+        .sample_rate(),
+        Some(96_000)
+    );
 }
 #[test]
 fn adaptive_requires_sustained_pressure_and_recovers_slowly() {
@@ -231,7 +274,7 @@ fn identity_is_case_independent_scoped_and_never_exposed_as_an_address() {
 fn protocol_rejects_partial_oversized_and_reserved_input() {
     let mut bytes = [0; 24];
     bytes[..4].copy_from_slice(b"OLDC");
-    bytes[4] = 1;
+    bytes[4] = 2;
     assert_eq!(Request::decode(&bytes).unwrap().command, Command::Get);
     bytes[5] = 1;
     bytes[8] = 1;
@@ -243,9 +286,9 @@ fn protocol_rejects_partial_oversized_and_reserved_input() {
             command: Command::Set(Settings::default())
         })
     );
-    bytes[9] = 1;
+    bytes[12] = 1;
     assert!(Request::decode(&bytes).is_none());
-    bytes[9] = 0;
+    bytes[12] = 0;
     bytes[8] = 2;
     assert!(Request::decode(&bytes).is_none());
     bytes[8] = 1;
@@ -274,6 +317,9 @@ fn control_is_device_scoped_and_applies_only_durable_settings() {
         mode: Mode::Balanced,
         latency: Latency::Responsive,
         enabled: false,
+        depth: 0,
+        rate: 0,
+        comparison: 0,
     };
     let wrong = control.handle(
         Request {
@@ -314,6 +360,6 @@ fn control_is_device_scoped_and_applies_only_durable_settings() {
         },
         |_, _| panic!("GET is read only"),
     );
-    assert_eq!(&reply[..5], b"OLDR\x01");
+    assert_eq!(&reply[..5], b"OLDR\x02");
     assert_eq!(u64::from_le_bytes(reply[16..24].try_into().unwrap()), 18);
 }

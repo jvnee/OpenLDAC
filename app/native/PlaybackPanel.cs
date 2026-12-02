@@ -11,6 +11,7 @@ using System.Windows.Markup;
 internal sealed class PlaybackPanel {
     internal readonly StackPanel View = new StackPanel();
     readonly RadioButton[] quality = new RadioButton[4], latency = new RadioButton[3];
+    readonly ComboBox depth, rateChoice, comparison;
     readonly TextBlock[] qualityRates = new TextBlock[4];
     readonly TextBlock note;
     readonly Button pause, reconnect;
@@ -62,6 +63,22 @@ internal sealed class PlaybackPanel {
         latency[2].ToolTip = "15 ms capture reserve + about 10 ms sender reserve. Less protection against PC scheduling stalls.";
         latencyView.Children.Add(new TextBlock { Text = "Stable buffers more audio for busy PCs. Responsive reduces software buffering. Changing this briefly pauses audio while playback reconnects.", Foreground = Brushes.Silver, FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 18, Margin = new Thickness(2, 9, 2, 0) });
         if (!compact) View.Children.Add(new Expander { Header = "Latency and buffering", Content = latencyView, Margin = new Thickness(0, 8, 0, 0) });
+        var format = new StackPanel();
+        format.Children.Add(Label("Sample rate", 13, 4, 8));
+        rateChoice = new ComboBox { ItemsSource = new[] { "Windows source rate", "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz" }, SelectedIndex = 0 };
+        format.Children.Add(rateChoice);
+        format.Children.Add(Label("PCM processing depth", 13, 16, 8));
+        depth = new ComboBox { ItemsSource = new[] { "Source precision", "16-bit", "24-bit", "32-bit" }, SelectedIndex = 0 }; format.Children.Add(depth);
+        format.Children.Add(new TextBlock { Text = "Depth applies before LDAC encoding. A higher setting cannot restore detail missing from the source. Sample-rate changes briefly reconnect audio; unsupported headset formats are reported.", FontSize = 12, Foreground = Brushes.Silver, TextWrapping = TextWrapping.Wrap, LineHeight = 18, Margin = new Thickness(2, 12, 2, 0) });
+        if (!compact) View.Children.Add(new Expander { Header = "Audio format", Content = format, Margin = new Thickness(0, 4, 0, 0) });
+        var compare = new StackPanel();
+        comparison = new ComboBox { ItemsSource = new[] { "Off — full stereo", "Narrow voice — 8 kHz-style mono", "Wide voice — 16 kHz-style mono" }, SelectedIndex = 0 };
+        compare.Children.Add(comparison);
+        compare.Children.Add(new TextBlock { Text = "Compares voice bandwidth and mono playback. This is a filtered simulation: Bluetooth still uses LDAC, and its measured bitrate does not become a hands-free bitrate. No microphone or pairing change is made.", FontSize = 12, Foreground = Brushes.Silver, LineHeight = 18, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 12, 2, 0) });
+        if (!compact) View.Children.Add(new Expander { Header = "Voice-quality comparison", Content = compare, Margin = new Thickness(0, 4, 0, 0) });
+        comparison.SelectionChanged += async (s, e) => { if (!painting && comparison.IsEnabled) { var value = preferences.Copy(); value.Comparison = (byte)comparison.SelectedIndex; await this.save(value); } };
+        depth.SelectionChanged += async (s, e) => { if (!painting && depth.IsEnabled) { var value = preferences.Copy(); value.Depth = (byte)depth.SelectedIndex; await this.save(value); } };
+        rateChoice.SelectionChanged += async (s, e) => { if (!painting && rateChoice.IsEnabled) { var value = preferences.Copy(); value.Rate = (byte)rateChoice.SelectedIndex; await this.save(value); } };
         note = new TextBlock { Foreground = Brushes.Silver, FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 18, Margin = new Thickness(2, 13, 2, 0), Text = "Connecting to playback controls…" };
         View.Children.Add(note);
         var actions = new Grid { Margin = new Thickness(0, 15, 0, 0) };
@@ -98,6 +115,8 @@ internal sealed class PlaybackPanel {
         foreach (var choice in quality) choice.IsEnabled = enabled;
         foreach (var choice in latency) choice.IsEnabled = enabled;
         pause.IsEnabled = reconnect.IsEnabled = enabled;
+        depth.IsEnabled = rateChoice.IsEnabled = enabled;
+        comparison.IsEnabled = enabled;
     }
     internal void Update(PlaybackControlReply reply, bool busy, string message, int? sampleRate = null) {
         painting = true;
@@ -107,6 +126,8 @@ internal sealed class PlaybackPanel {
             if (reply.Available && !busy) {
                 preferences = reply.Preferences.Copy();
                 quality[preferences.Mode].IsChecked = true; latency[preferences.Latency].IsChecked = true;
+                depth.SelectedIndex = preferences.Depth; rateChoice.SelectedIndex = preferences.Rate;
+                comparison.SelectedIndex = preferences.Comparison;
                 pause.Content = preferences.Enabled ? (compact ? "Pause" : "Pause playback") : (compact ? "Resume" : "Resume playback");
             }
             SetEnabled(reply.Available && !busy);
@@ -120,6 +141,7 @@ internal sealed class PlaybackPanel {
         if (!reply.Preferences.Enabled) return "Automatic playback is paused. Resume here or from the tray.";
         if (reply.Phase == 3) return "Reconnecting to the headphones. You can retry without changing pairing.";
         string mode = reply.Preferences.Mode == 0 ? "Automatic quality" : "Quality locked";
+        if (reply.Preferences.Comparison != 0) mode = "Voice bandwidth simulation over LDAC. " + mode;
         string tier = reply.Phase == 2 ? ". Encoding tier: " + new[] { "", "High", "Balanced", "Low" }[reply.EffectiveQuality] : "";
         string reason = reply.Reason == 1 ? ". Reduced to keep delivery steady" : reply.Reason == 2 ? ". Recovering higher quality" : reply.Reason == 3 ? ". Limited by the media channel" : "";
         return mode + tier + reason + ". Saved for these headphones.";
