@@ -35,7 +35,7 @@ use windows_sys::{
     w,
 };
 
-pub const PIPE_NAME: &str = "OpenLDAC.Playback.v2";
+pub const PIPE_NAME: &str = "OpenLDAC.Playback.v4";
 struct Descriptor(*mut std::ffi::c_void);
 impl Descriptor {
     fn new(sddl: &str) -> io::Result<Self> {
@@ -360,7 +360,7 @@ mod tests {
         );
         let mut request = [0; REQUEST_LEN];
         request[..4].copy_from_slice(b"OLDC");
-        request[4] = 2;
+        request[4] = 4;
         let response = exchange(&name, &request);
         assert_eq!(response[5], 0);
         assert_eq!(u64::from_le_bytes(response[16..24].try_into().unwrap()), 17);

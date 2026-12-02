@@ -1,11 +1,11 @@
 # Driver signing and Test Mode
 
-The native OpenLDAC preview needs Test Mode. It has local test signatures on
+The native serein preview needs Test Mode. It has local test signatures on
 both kernel drivers. Those signatures identify the test package; Microsoft has
 not approved it for normal Windows deployment.
 
 If you turn Test Mode off and restart, expect Windows to block these drivers.
-Remove native OpenLDAC and restore the Windows headset driver first.
+Remove native serein and restore the Windows headset driver first.
 
 ## Secure Boot
 
@@ -14,7 +14,7 @@ kernel drivers through Test Mode. Keep it off while using that preview. The
 installer does not change the setting for you.
 
 The older WinUSB fallback can run with Secure Boot on. It uses Microsoft's
-existing signed WinUSB driver and assigns the Bluetooth adapter to OpenLDAC.
+existing signed WinUSB driver and assigns the Bluetooth adapter to serein.
 The two paths have different driver requirements; turn off native playback and
 restore its drivers before switching between them.
 
@@ -30,7 +30,7 @@ to Local Machine trust. Their private keys are discarded during packaging.
 
 The dartraiden instructions describe a different product's files and license
 behavior. We have not verified that program. Its certificate cannot provide
-Microsoft approval for OpenLDAC. Do not import it for this project.
+Microsoft approval for serein. Do not import it for this project.
 
 ## Running without Test Mode
 
@@ -42,7 +42,7 @@ signing.
 A user-mode Bluetooth stack can use Microsoft's already-signed WinUSB driver.
 That avoids distributing a new Bluetooth kernel driver, but assigns the radio to
 the application. Windows Bluetooth cannot use that radio until it is restored.
-OpenLDAC's older USB fallback does this. The native preview keeps the radio on
+serein's older USB fallback does this. The native preview keeps the radio on
 its Windows driver and installs an audio profile plus an audio output.
 
 For this build, choose between the native preview in Test Mode and the older USB

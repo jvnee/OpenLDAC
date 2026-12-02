@@ -87,28 +87,28 @@ public static class OpenLdacDeviceSetup {
         IntPtr set = CreateSet();
         try {
             var device = new Device { Size = (uint)Marshal.SizeOf(typeof(Device)) };
-            Check(SetupDiCreateDeviceInfoW(set, "OpenLDACRENDER", ref Media, "OpenLDAC Audio", IntPtr.Zero, 1, ref device), "Create the OpenLDAC audio device");
+            Check(SetupDiCreateDeviceInfoW(set, "OpenLDACRENDER", ref Media, "serein Audio", IntPtr.Zero, 1, ref device), "Create the serein audio device");
             byte[] id = Encoding.Unicode.GetBytes("ROOT\\OPENLDACRENDER\0\0");
-            Check(SetupDiSetDeviceRegistryPropertyW(set, ref device, 1, id, (uint)id.Length), "Set the OpenLDAC hardware ID");
-            Check(SetupDiCallClassInstaller(0x19, set, ref device), "Register the OpenLDAC audio device");
+            Check(SetupDiSetDeviceRegistryPropertyW(set, ref device, 1, id, (uint)id.Length), "Set the serein hardware ID");
+            Check(SetupDiCallClassInstaller(0x19, set, ref device), "Register the serein audio device");
             return "ROOT\\OPENLDACRENDER";
         } finally { SetupDiDestroyDeviceInfoList(set); }
     }
     public static void RemoveRender(string instance) {
-        if (!Regex.IsMatch(instance,@"^ROOT\\(?:OPENLDACRENDER|MEDIA)\\[A-Z0-9&]+$",RegexOptions.IgnoreCase)) throw new ArgumentException("Expected the OpenLDAC root device.");
+        if (!Regex.IsMatch(instance,@"^ROOT\\(?:OPENLDACRENDER|MEDIA)\\[A-Z0-9&]+$",RegexOptions.IgnoreCase)) throw new ArgumentException("Expected the serein root device.");
         IntPtr set = CreateSet();
         try {
             var device = new Device { Size = (uint)Marshal.SizeOf(typeof(Device)) };
-            Check(SetupDiOpenDeviceInfoW(set, instance, IntPtr.Zero, 0, ref device), "Open the OpenLDAC audio device");
+            Check(SetupDiOpenDeviceInfoW(set, instance, IntPtr.Zero, 0, ref device), "Open the serein audio device");
             string hardware=Property(set,ref device,1);
-            if(!string.Equals(hardware,"ROOT\\OPENLDACRENDER",StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("This device is not an OpenLDAC output.");
+            if(!string.Equals(hardware,"ROOT\\OPENLDACRENDER",StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("This device is not an serein output.");
             var remove=new RemoveParams{HeaderSize=8,Action=5,Scope=1};
-            Check(SetupDiSetClassInstallParamsW(set,ref device,ref remove,(uint)Marshal.SizeOf(typeof(RemoveParams))),"Prepare OpenLDAC audio removal");
-            Check(SetupDiCallClassInstaller(5, set, ref device), "Remove the OpenLDAC audio device");
+            Check(SetupDiSetClassInstallParamsW(set,ref device,ref remove,(uint)Marshal.SizeOf(typeof(RemoveParams))),"Prepare serein audio removal");
+            Check(SetupDiCallClassInstaller(5, set, ref device), "Remove the serein audio device");
         } finally { SetupDiDestroyDeviceInfoList(set); }
     }
     public static bool Bind(string hardwareId, string inf) {
-        if(hardwareId!="ROOT\\OPENLDACRENDER") throw new ArgumentException("Only the OpenLDAC root output can be installed by hardware ID.");
+        if(hardwareId!="ROOT\\OPENLDACRENDER") throw new ArgumentException("Only the serein root output can be installed by hardware ID.");
         bool reboot;
         Check(UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, hardwareId, inf, 1, out reboot), "Install the selected audio driver");
         return reboot;

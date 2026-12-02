@@ -23,7 +23,7 @@ internal static class CompatibilityReport {
     }
     internal static string Build(CompatibilityFacts facts, PlaybackStatus status, PlaybackControlReply controls) {
         bool current = status.Current(DateTime.UtcNow) && (!controls.Available || (controls.Phase == 2 && controls.Preferences.Enabled));
-        var report = new StringBuilder("OpenLDAC compatibility report\r\n\r\n");
+        var report = new StringBuilder("serein compatibility report\r\n\r\n");
         report.AppendLine("App version: " + ReleaseVersion.Value);
         report.AppendLine("Windows build: " + Safe(facts.WindowsBuild, @"\A[0-9]{4,6}(?:\.[0-9]{1,6})?\z"));
         report.AppendLine("Headphone model: " + Model(facts.HeadphoneModel));
@@ -31,14 +31,21 @@ internal static class CompatibilityReport {
         report.AppendLine("Transport: native Windows Bluetooth");
         report.AppendLine("Battery reporting: " + (facts.Battery >= 0 && facts.Battery <= 100 ? "Available" : "Unavailable"));
         report.AppendLine("Listening result: " + (Array.IndexOf(Results, facts.ListeningResult) >= 0 ? facts.ListeningResult : Results[0]));
-        report.AppendLine("Measured codec: " + (current ? "LDAC" : "Unavailable"));
+        report.AppendLine("Measured codec: " + (current ? status.Codec : "Unavailable"));
         report.AppendLine("Measured payload: " + (current ? status.Kbps.Value.ToString("0.0", CultureInfo.InvariantCulture) + " kbps (three-second average)" : "Unavailable"));
         report.AppendLine("Sample rate: " + (current && status.SampleRate.HasValue ? status.SampleRate + " Hz stereo" : "Unavailable"));
         if (current) {
+            if(status.SbcBitpool.HasValue)report.AppendLine("Measured SBC bitpool: "+status.SbcBitpool.Value);
+            if(status.SbcAdvertisedMaximum.HasValue)report.AppendLine("Advertised SBC maximum: "+status.SbcAdvertisedMaximum.Value);
             report.AppendLine("Buffer underruns in measured window: " + status.Underruns);
             report.AppendLine("Clock resets in measured window: " + status.ClockResets);
         }
         if (controls.Available) {
+            report.AppendLine("Requested codec: "+new[] {"LDAC","SBC","SBC XQ","AAC"}[controls.Preferences.Codec]);
+            if(controls.Preferences.Codec==1 || controls.Preferences.Codec==2) {
+                report.AppendLine("Requested SBC bitpool: "+(controls.Preferences.Bitpool==0 ? "Quality preset" : controls.Preferences.Bitpool.ToString(CultureInfo.InvariantCulture)));
+                report.AppendLine("SBC override: "+(controls.Preferences.SbcOverride ? "Enabled" : "Disabled"));
+            }
             report.AppendLine("Quality preference: " + new[] { "Automatic", "High", "Balanced", "Low" }[controls.Preferences.Mode]);
             report.AppendLine("Latency preference: " + new[] { "Stable", "Balanced", "Responsive" }[controls.Preferences.Latency]);
             report.AppendLine("Automatic playback: " + (controls.Preferences.Enabled ? "Enabled" : "Paused"));
@@ -57,7 +64,7 @@ internal static class CompatibilityReport {
         catch (UnauthorizedAccessException) { return ""; }
     }
     internal static void Show(Window owner, OpenLdacDeviceSetup.Headset headset, int? battery, PlaybackStatus snapshot, PlaybackControlReply controls) {
-        var dialog = new Window { Title = "OpenLDAC compatibility report", Width = 720, Height = 760, MinWidth = 600, MinHeight = 600, Owner = owner, Resources = owner.Resources, FontFamily = owner.FontFamily, Background = new SolidColorBrush(Color.FromRgb(21, 21, 21)), Foreground = Brushes.WhiteSmoke, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var dialog = new Window { Title = "serein compatibility report", Width = 720, Height = 760, MinWidth = 600, MinHeight = 600, Owner = owner, Resources = owner.Resources, FontFamily = owner.FontFamily, Background = new SolidColorBrush(Color.FromRgb(21, 21, 21)), Foreground = Brushes.WhiteSmoke, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         dialog.SourceInitialized += (s, e) => BrandMotion.StyleCaption(dialog);
         var facts = new CompatibilityFacts { AdapterId = headset == null ? "" : headset.AdapterHardwareId, WindowsBuild = WindowsBuild(), Battery = battery, ListeningResult = Results[0] };
         var root = new DockPanel { Margin = new Thickness(28) };
@@ -78,10 +85,10 @@ internal static class CompatibilityReport {
         model.TextChanged += (s, e) => refresh(); result.SelectionChanged += (s, e) => refresh(); refresh();
         copy.Click += (s, e) => { try { Clipboard.SetText(preview.Text); copy.Content = "Copied"; } catch (System.Runtime.InteropServices.ExternalException) { copy.Content = "Clipboard busy; try again"; } };
         save.Click += (s, e) => {
-            var picker = new SaveFileDialog { FileName = "OpenLDAC-compatibility.txt", DefaultExt = ".txt", Filter = "Text files (*.txt)|*.txt", OverwritePrompt = true };
-            if (picker.ShowDialog(dialog) == true) { try { File.WriteAllText(picker.FileName, preview.Text, new UTF8Encoding(false)); save.Content = "Saved"; } catch (IOException) { MessageBox.Show(dialog, "Could not save the report. Choose a writable folder.", "OpenLDAC"); } catch (UnauthorizedAccessException) { MessageBox.Show(dialog, "Could not save the report. Choose a writable folder.", "OpenLDAC"); } }
+            var picker = new SaveFileDialog { FileName = "serein-compatibility.txt", DefaultExt = ".txt", Filter = "Text files (*.txt)|*.txt", OverwritePrompt = true };
+            if (picker.ShowDialog(dialog) == true) { try { File.WriteAllText(picker.FileName, preview.Text, new UTF8Encoding(false)); save.Content = "Saved"; } catch (IOException) { MessageBox.Show(dialog, "Could not save the report. Choose a writable folder.", "serein"); } catch (UnauthorizedAccessException) { MessageBox.Show(dialog, "Could not save the report. Choose a writable folder.", "serein"); } }
         };
-        issue.Click += (s, e) => Process.Start(new ProcessStartInfo("https://github.com/jvnee/OpenLDAC/issues/new?template=compatibility.yml") { UseShellExecute = true });
+        issue.Click += (s, e) => Process.Start(new ProcessStartInfo("https://github.com/jvnee/serein/issues/new?template=compatibility.yml") { UseShellExecute = true });
         root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         dialog.Content = root; dialog.ShowDialog();
     }

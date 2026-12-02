@@ -30,7 +30,7 @@ public static class OpenLdacDiscovery
         uint size;
         uint result = CM_Get_Device_Interface_List_SizeW(out size, ref guid, null, 0);
         if (result != 0 || size < 2 || size > 32768)
-            throw new InvalidOperationException("No present OpenLDAC profile probe was found.");
+            throw new InvalidOperationException("No present serein profile probe was found.");
         var buffer = new char[size];
         result = CM_Get_Device_Interface_ListW(ref guid, null, buffer, size, 0);
         if (result != 0)

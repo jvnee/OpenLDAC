@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="72" height="64" viewBox="0 0 72 64" role="img" aria-label="OpenLDAC animated signal mark"><defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="64" viewBox="0 0 72 64" role="img" aria-label="serein animated signal mark"><defs>
 <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#252527"/><stop offset="1" stop-color="#171719"/></linearGradient>
 <linearGradient id="dark" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#68686c"/><stop offset="1" stop-color="#222225"/></linearGradient>
 <linearGradient id="mid" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#dedee2" stop-opacity=".66"/><stop offset="1" stop-color="#66666c" stop-opacity=".32"/></linearGradient>

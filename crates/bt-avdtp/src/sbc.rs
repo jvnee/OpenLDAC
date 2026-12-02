@@ -172,6 +172,15 @@ impl SbcConfig {
             self.maximum.min(self.advertised_maximum),
         ]
     }
+    /// An explicit native override asks the receiver to accept the wider range.
+    /// Sending larger frames without this agreement can leave strict receivers silent.
+    pub fn configuration_capability(self) -> [u8; 6] {
+        let mut capability = self.capability();
+        if self.options.override_maximum {
+            capability[5] = self.bitpool.max(capability[5]).min(self.maximum);
+        }
+        capability
+    }
     pub fn encoder_mode(self) -> u8 {
         match self.mode {
             4 => 1,
@@ -205,6 +214,23 @@ impl SbcConfig {
     }
     pub fn with_bitpool(mut self, bitpool: u8) -> Self {
         self.bitpool = bitpool.clamp(self.minimum, self.maximum);
+        self
+    }
+    /// Override affects media-frame bitpool only; it does not change the negotiated shape.
+    pub fn with_override(mut self, enabled: bool) -> Self {
+        self.options.override_maximum = enabled;
+        let legal = if self.mode == 4 {
+            16 * u16::from(self.subbands())
+        } else {
+            32 * u16::from(self.subbands())
+        }
+        .min(250) as u8;
+        self.maximum = if enabled {
+            legal
+        } else {
+            self.advertised_maximum.min(legal)
+        };
+        self.bitpool = self.bitpool.clamp(self.minimum, self.maximum);
         self
     }
     pub fn fit_payload(mut self, bytes: usize) -> Result<Self, Error> {

@@ -43,17 +43,25 @@ internal sealed class DesktopCompanion : IDisposable {
     string peerIdentity;
     int? battery;
     bool connected, polling;
+    SonyControl.State noiseState;
+    bool noiseBusy;
     bool quitting, checking, disposed;
-    static readonly Uri Releases = new Uri("https://github.com/jvnee/OpenLDAC/releases/latest");
+    static readonly Uri Releases = new Uri("https://github.com/jvnee/serein/releases/latest");
 
     internal DesktopCompanion(Window window, Func<bool> installed, Func<bool> setupBusy = null) {
         this.window = window;
         this.installed = installed;
         this.setupBusy = setupBusy ?? (() => false);
         playbackPanel = new PlaybackPanel(SavePreferences, RetryPlayback, false);
+        playbackPanel.NoiseSelection = mode => RefreshNoise(mode);
+        ((Button)window.FindName("NoiseRefresh")).Click += async (s,e) => await RefreshNoise(null);
         ((Border)window.FindName("SettingsHost")).Child = playbackPanel.View;
+        ((Border)window.FindName("AdvancedSettingsHost")).Child = playbackPanel.SettingsView;
+        ((Button)window.FindName("PlaybackTab")).Click += (s,e) => Navigate(false);
+        ((Button)window.FindName("SettingsTab")).Click += (s,e) => Navigate(true);
+        Navigate(false);
         tray = new Forms.NotifyIcon {
-            Text = "OpenLDAC",
+            Text = "serein",
             Icon = System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location),
             Visible = true
         };
@@ -103,7 +111,7 @@ internal sealed class DesktopCompanion : IDisposable {
             snapshot = result.Item1;
             nativeReady = result.Item6;
             bool identityChanged = peerIdentity != result.Item2;
-            if (identityChanged) { battery = null; nextBattery = DateTime.MinValue; }
+            if (identityChanged) { battery = null; nextBattery = DateTime.MinValue; noiseState=null;playbackPanel.UpdateNoise(null,false,null); }
             peerIdentity = result.Item2;
             connected = result.Item3;
             if (readBattery || identityChanged || !connected) { battery = result.Item4; nextBattery = DateTime.UtcNow.AddSeconds(20); }
@@ -118,6 +126,7 @@ internal sealed class DesktopCompanion : IDisposable {
             else if (!nativeReady) controls = new PlaybackControlReply { Error = "Native playback setup is not ready. Review playback setup below." };
             if (disposed) return;
             PaintStatus();
+            if(identityChanged && connected && result.Item5!=null && result.Item5.Name.IndexOf("WH-1000XM5",StringComparison.OrdinalIgnoreCase)>=0) await RefreshNoise(null);
         } catch (Exception) {
             // A removed adapter or restricted log must not crash the desktop app.
             snapshot = new PlaybackStatus { Error = "Could not read Windows playback status." };
@@ -130,6 +139,28 @@ internal sealed class DesktopCompanion : IDisposable {
         }
     }
 
+    async Task RefreshNoise(int? mode) {
+        if(noiseBusy || disposed || setupBusy())return;
+        string identity=peerIdentity;
+        if(String.IsNullOrEmpty(identity)){((TextBlock)window.FindName("NoiseStatus")).Text="Connect your paired headphones first.";return;}
+        noiseBusy=true;((Button)window.FindName("NoiseRefresh")).IsEnabled=false;
+        playbackPanel.UpdateNoise(noiseState,true,null);
+        try {
+            var state=mode.HasValue ? await SonyControl.Set(identity,mode.Value) : await SonyControl.Read(identity);
+            if(disposed || identity!=peerIdentity)return;
+            noiseState=state;
+            playbackPanel.UpdateNoise(state,false,null);
+            ((TextBlock)window.FindName("NoiseStatus")).Text="Sony noise controls connected. Change the mode on the Playback page.";
+        } catch(Exception) {
+            if(!disposed && identity==peerIdentity) {
+                playbackPanel.UpdateNoise(noiseState,false,noiseState==null ? null : "Could not confirm the change. Try reconnecting headphone controls.");
+                ((TextBlock)window.FindName("NoiseStatus")).Text="Headphone controls are unavailable. Close another Sony control app and try again. Audio playback is unchanged.";
+            }
+        } finally {
+            noiseBusy=false;
+            if(!disposed)((Button)window.FindName("NoiseRefresh")).IsEnabled=true;
+        }
+    }
     void PaintStatus() {
         DateTime now = DateTime.UtcNow;
         bool streaming = nativeReady && connected && snapshot.Current(now);
@@ -140,13 +171,14 @@ internal sealed class DesktopCompanion : IDisposable {
         }
         ((TextBlock)window.FindName("ConnectionState")).Text = status;
         ((TextBlock)window.FindName("MeasuredRate")).Text = streaming ? snapshot.Rate(now) : "—";
-        ((TextBlock)window.FindName("CurrentCodec")).Text = streaming ? "LDAC" : "—";
-        ((TextBlock)window.FindName("CurrentFormat")).Text = streaming && snapshot.SampleRate.HasValue ? (snapshot.SampleRate.Value / 1000.0).ToString("0.#") + " kHz stereo" : "—";
+        ((TextBlock)window.FindName("CurrentCodec")).Text = streaming ? snapshot.Codec : "—";
+        ((TextBlock)window.FindName("CurrentFormat")).Text = streaming && snapshot.SampleRate.HasValue ? (snapshot.SampleRate.Value / 1000.0).ToString("0.#") + " kHz" : "—";
         ((TextBlock)window.FindName("TimingStatus")).Text = streaming ? snapshot.Timing(now) : "Waiting for playback";
-        ((TextBlock)window.FindName("MeasurementNote")).Text = streaming ? "Codec payload · three-second average · updates every three seconds" : "No current throughput measurement. Start audio through OpenLDAC Audio.";
+        string channel = controls.Available && controls.Preferences.Comparison != 0 ? "Mono preview · stereo " + snapshot.Codec + " transport" : "Stereo";
+        ((TextBlock)window.FindName("MeasurementNote")).Text = streaming ? channel + " · Codec payload · three-second average" : "No current throughput measurement. Start audio through serein Audio.";
         if (!setupBusy() && snapshot.ServiceRunning && nativeReady) {
             ((TextBlock)window.FindName("State")).Text = streaming ? "Playing through Windows Bluetooth." : "Native playback is ready.";
-            ((TextBlock)window.FindName("Detail")).Text = streaming ? "Windows volume and media controls stay available. The app can stay closed." : "Choose Headphones (OpenLDAC Audio) in Windows Sound. Playback reconnects in the background.";
+            ((TextBlock)window.FindName("Detail")).Text = streaming ? "Windows volume and media controls stay available. The app can stay closed." : "Choose the installed headphone output in Windows Sound. Playback reconnects in the background.";
         }
         if (!setupBusy() && controls.Available && controls.Preferences.Enabled && (controls.Phase == 1 || controls.Phase == 3 || retryPending)) {
             ((TextBlock)window.FindName("State")).Text = "Reconnecting playback.";
@@ -154,10 +186,10 @@ internal sealed class DesktopCompanion : IDisposable {
         }
         if (!setupBusy() && snapshot.ServiceRunning && !nativeReady) {
             ((TextBlock)window.FindName("State")).Text = "Native playback needs recovery.";
-            ((TextBlock)window.FindName("Detail")).Text = "The headset profile or OpenLDAC audio output is missing. Open playback setup to review recovery options.";
+            ((TextBlock)window.FindName("Detail")).Text = "The headset profile or serein audio output is missing. Open playback setup to review recovery options.";
         }
         if (streaming && controls.Available && controls.Preferences.Comparison != 0) {
-            ((TextBlock)window.FindName("Detail")).Text = "Voice bandwidth comparison is on. Mono simulation over LDAC; this is not a hands-free Bluetooth connection.";
+            ((TextBlock)window.FindName("Detail")).Text = "Voice bandwidth comparison is on. Mono simulation over " + snapshot.Codec + "; this is not a hands-free Bluetooth connection.";
         }
         var badge = (Border)window.FindName("BatteryBadge");
         string batteryText = battery.HasValue ? battery.Value + "% reported by Windows" : "Windows has not reported a battery level for these headphones.";
@@ -173,14 +205,21 @@ internal sealed class DesktopCompanion : IDisposable {
                 fill.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation(from, width, TimeSpan.FromMilliseconds(180)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
         }
         ((TextBlock)window.FindName("BatteryValue")).Text = battery.HasValue ? battery.Value.ToString() : "—";
-        tray.Text = ("OpenLDAC · " + status).Substring(0, Math.Min(63, ("OpenLDAC · " + status).Length));
+        tray.Text = ("serein · " + status).Substring(0, Math.Min(63, ("serein · " + status).Length));
         if (controls.Available && !controls.Preferences.Enabled) {
             ((TextBlock)window.FindName("ConnectionState")).Text = "Playback paused";
             ((TextBlock)window.FindName("State")).Text = "Automatic playback is paused.";
             ((TextBlock)window.FindName("Detail")).Text = "Resume playback below or from the tray. Your settings are saved for these headphones.";
-            tray.Text = "OpenLDAC · Playback paused";
+            tray.Text = "serein · Playback paused";
         }
+        playbackPanel.UpdateSbcTelemetry(snapshot.Current(DateTime.UtcNow) ? snapshot.SbcAdvertisedMaximum : null,snapshot.Current(DateTime.UtcNow) ? snapshot.SbcBitpool : null);
         playbackPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage, snapshot.SampleRate);
+        var pathStatus = (TextBlock)window.FindName("AudioPathStatus");
+        if(snapshot.Current(DateTime.UtcNow) && snapshot.MixRate.HasValue && snapshot.SampleRate.HasValue) {
+            string source = (snapshot.MixRate.Value / 1000.0).ToString("0.###") + " kHz · " + snapshot.MixBits + "-bit · " + snapshot.MixChannels + " channels";
+            string target = (snapshot.SampleRate.Value / 1000.0).ToString("0.###") + " kHz · " + snapshot.ProcessingBits + "-bit processing";
+            pathStatus.Text = "Windows mix: " + source + "\n" + (snapshot.MixRate == snapshot.SampleRate ? "No sample-rate conversion" : "WASAPI sample-rate conversion") + " → " + target + "\n" + snapshot.Codec + " → " + snapshot.Rate(DateTime.UtcNow) + " kbps measured codec payload → headphones";
+        } else pathStatus.Text = "Play audio to inspect the active formats. Source formats are shown only when reported by the playback service.";
         PaintFlyout();
     }
 
@@ -188,7 +227,7 @@ internal sealed class DesktopCompanion : IDisposable {
         if (controlBusy || !controls.Available || disposed) return;
         controlBusy = true; controlMessage = "Saving settings…"; PaintStatus();
         retryPending = false;
-        bool latencyChanged = preferences.Latency != controls.Preferences.Latency || preferences.Rate != controls.Preferences.Rate;
+        bool latencyChanged = preferences.Latency != controls.Preferences.Latency || preferences.Rate != controls.Preferences.Rate || preferences.Codec != controls.Preferences.Codec;
         try {
             controls = await PlaybackControlClient.Exchange(1, controls.Key, preferences);
             controlMessage = controls.Available ? null : controls.Error;
@@ -222,7 +261,7 @@ internal sealed class DesktopCompanion : IDisposable {
             flyout = new Window { Width = 340, SizeToContent = SizeToContent.Height, MaxHeight = 640,
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
                 Background = Brushes.Transparent, Foreground = Brushes.WhiteSmoke, ShowInTaskbar = false,
-                Resources = window.Resources, FontFamily = window.FontFamily, Title = "OpenLDAC playback" };
+                Resources = window.Resources, FontFamily = window.FontFamily, Title = "serein playback" };
             var content = new StackPanel { Margin = new Thickness(18) };
             flyoutStatus = new TextBlock { FontSize = 11, Foreground = Brushes.Silver, VerticalAlignment = VerticalAlignment.Center };
             flyoutName = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
@@ -243,7 +282,7 @@ internal sealed class DesktopCompanion : IDisposable {
             footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); footer.ColumnDefinitions.Add(new ColumnDefinition()); footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             footer.Children.Add(compactPanel.QuickPause);
             var open = new Button { Content = "Settings", Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 0) };
-            open.Click += (s, e) => { flyout.Hide(); Show(); }; Grid.SetColumn(open, 1); footer.Children.Add(open);
+            open.Click += (s, e) => { flyout.Hide(); Show(); Navigate(true); }; Grid.SetColumn(open, 1); footer.Children.Add(open);
             var more = new Button { Content = "···", ToolTip = "More options", Padding = new Thickness(11, 7, 11, 7), Margin = new Thickness(0) };
             System.Windows.Automation.AutomationProperties.SetName(more, "More options"); Grid.SetColumn(more, 2); footer.Children.Add(more); content.Children.Add(footer);
             flyoutMenu = new ContextMenu { Style = (Style)window.Resources["TrayMenu"], ItemContainerStyle = (Style)window.Resources["TrayMenuItem"], PlacementTarget = more, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
@@ -286,6 +325,24 @@ internal sealed class DesktopCompanion : IDisposable {
         flyout.Top = Math.Max(flyoutArea.Top + 8, Math.Min(flyoutArea.Bottom - flyout.ActualHeight - 8, flyoutAnchor.Y - flyout.ActualHeight - 12));
     }
 
+    void Navigate(bool settings) {
+        var playback = (FrameworkElement)window.FindName("PlaybackPage");
+        var preferences = (FrameworkElement)window.FindName("SettingsPage");
+        var page = settings ? preferences : playback;
+        bool changed = page.Visibility != Visibility.Visible;
+        playback.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
+        preferences.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        ((Button)window.FindName("PlaybackTab")).Background = new SolidColorBrush(Color.FromRgb(settings ? (byte)29 : (byte)61,settings ? (byte)29 : (byte)61,settings ? (byte)29 : (byte)61));
+        ((Button)window.FindName("SettingsTab")).Background = new SolidColorBrush(Color.FromRgb(settings ? (byte)61 : (byte)29,settings ? (byte)61 : (byte)29,settings ? (byte)61 : (byte)29));
+        if (!changed) return;
+        page.BeginAnimation(UIElement.OpacityProperty, null); page.Opacity = 1;
+        var motion = new TranslateTransform(); page.RenderTransform = motion;
+        if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && System.Windows.Input.InputManager.Current.MostRecentInputDevice is System.Windows.Input.MouseDevice) {
+            page.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.65,1,TimeSpan.FromMilliseconds(160)) {FillBehavior=FillBehavior.Stop});
+            motion.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(6,0,TimeSpan.FromMilliseconds(180)) {EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}, FillBehavior=FillBehavior.Stop});
+        }
+    }
+
     void ShowCompatibility() {
         if (disposed || setupBusy()) return;
         Show();
@@ -322,7 +379,7 @@ internal sealed class DesktopCompanion : IDisposable {
             if (ReleaseUpdates.IsNewer(release, ReleaseVersion.Value)) {
                 updateMessage = release + " is available."; showDownloads = true;
                 if (!interactive) {
-                    tray.BalloonTipTitle = "OpenLDAC update available";
+                    tray.BalloonTipTitle = "serein update available";
                     tray.BalloonTipText = release + " is available. Open More options in the tray panel to check updates.";
                     tray.ShowBalloonTip(7000);
                 }
@@ -344,9 +401,9 @@ internal sealed class DesktopCompanion : IDisposable {
         ReleaseUpdates.ConfigureTransport();
         using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
         using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 256 * 1024 }) {
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenLDAC/" + ReleaseVersion.Value);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("serein/" + ReleaseVersion.Value);
             client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-            string text = await client.GetStringAsync("https://api.github.com/repos/jvnee/OpenLDAC/releases/latest");
+            string text = await client.GetStringAsync("https://api.github.com/repos/jvnee/serein/releases/latest");
             var json = new JavaScriptSerializer { MaxJsonLength = 256 * 1024 };
             var release = json.Deserialize<System.Collections.Generic.Dictionary<string, object>>(text);
             object tag;
@@ -365,7 +422,7 @@ internal sealed class DesktopCompanion : IDisposable {
             await RefreshStatus();
             if (disposed) return;
             var dialog = new Window {
-                Title = "OpenLDAC diagnostics", Owner = window, Width = 740, Height = 680,
+                Title = "serein diagnostics", Owner = window, Width = 740, Height = 680,
                 Resources = window.Resources, FontFamily = window.FontFamily,
                 MinWidth = 600, MinHeight = 520, Background = new SolidColorBrush(Color.FromRgb(21, 21, 21)),
                 Foreground = Brushes.WhiteSmoke, WindowStartupLocation = WindowStartupLocation.CenterOwner
@@ -473,7 +530,7 @@ internal static class NativeDiagnostics {
     }
 
     internal static string Read(int? battery = null, bool? connected = null) {
-        var report = new StringBuilder("OpenLDAC " + ReleaseVersion.Value + "\r\nNative Windows Bluetooth path\r\n\r\n");
+        var report = new StringBuilder("serein " + ReleaseVersion.Value + "\r\nNative Windows Bluetooth path\r\n\r\n");
         try { using (var service = new ServiceController("OpenLDACNativeLab")) report.AppendLine("Playback service: " + service.Status); }
         catch (InvalidOperationException) { report.AppendLine("Playback service: not installed"); }
         report.AppendLine("Codec preset: LDAC 990 kbps (configuration, not measured throughput)");
@@ -495,7 +552,7 @@ internal static class NativeDiagnostics {
                     foreach (string line in entry.ReplacementStrings) report.AppendLine(Redact(line));
                     found++;
                 }
-                if (found == 0) report.AppendLine("No recent OpenLDAC events found.");
+                if (found == 0) report.AppendLine("No recent serein events found.");
             }
         } catch (Exception error) { report.AppendLine("Could not read events: " + Redact(error.Message)); }
         report.AppendLine("\r\nReview the report before sharing it. No report is uploaded automatically.");

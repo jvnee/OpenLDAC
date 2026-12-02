@@ -249,6 +249,32 @@ pub struct RtpStream {
 }
 
 impl RtpStream {
+    /// Fragment one LATM element; fragments share a timestamp and only the last sets M.
+    pub fn aac_packets(&mut self, element: &[u8], mtu: u16) -> Result<Vec<Vec<u8>>, MediaError> {
+        let capacity = usize::from(mtu)
+            .checked_sub(12)
+            .filter(|n| *n > 0)
+            .ok_or(MediaError::Mtu)?;
+        if element.is_empty() || element.len() > 8300 {
+            return Err(MediaError::Frames);
+        }
+        let count = element.len().div_ceil(capacity);
+        let mut packets = Vec::with_capacity(count);
+        for (index, chunk) in element.chunks(capacity).enumerate() {
+            let mut packet = Vec::with_capacity(chunk.len() + 12);
+            self.write_header(&mut packet);
+            if index + 1 == count {
+                packet[1] |= 0x80;
+            }
+            packet.extend_from_slice(chunk);
+            self.sequence = self.sequence.wrapping_add(1);
+            packets.push(packet);
+        }
+        // Use sample-count timestamps, matching Android A2DP AAC sources and
+        // the receiver-tested 48 kHz stream, rather than generic RTP's 90 kHz default.
+        self.timestamp = self.timestamp.wrapping_add(1024);
+        Ok(packets)
+    }
     /// Preserve the source clock when an upstream queue drops encoded audio.
     pub fn set_timestamp(&mut self, timestamp: u32) {
         self.timestamp = timestamp;

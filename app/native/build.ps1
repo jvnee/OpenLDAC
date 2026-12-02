@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string] $ProfilePackage,
     [Parameter(Mandatory)][string] $RenderPackage,
     [Parameter(Mandatory)][string] $ServiceBinary,
+    [string] $SbcEncoder,
     [string] $OutputDirectory = 'target/release-native',
     [string] $Version = '0.1.0-preview.4'
 )
@@ -26,6 +27,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $source 'OpenLDAC-Lab-Test.cer') -Destination (Join-Path $destination 'test.cer')
     }
     Copy-Item -LiteralPath $service -Destination (Join-Path $stage 'profile-service.exe')
+    if($SbcEncoder){Copy-Item -LiteralPath (Resolve-Path -LiteralPath $SbcEncoder).Path -Destination (Join-Path $stage 'openldac-sbc.dll');Copy-Item -LiteralPath (Join-Path $repo 'vendor/sbc/LICENSE') -Destination (Join-Path $stage 'SBC-LICENSE.txt')}
     Copy-Item -LiteralPath (Join-Path $repo 'driver/windows/install-lab-service.ps1') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Setup.ps1'),(Join-Path $PSScriptRoot 'DeviceSetup.cs') -Destination $stage
     & (Join-Path $repo 'tools/check-release-privacy.ps1') -Directory $stage
@@ -38,14 +40,14 @@ try {
     $framework=Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'
     $references=@('System.Xaml.dll','System.ServiceProcess.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Net.Http.dll','System.Web.Extensions.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
     $references+=@('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll') | ForEach-Object { "/reference:$(Join-Path $framework "WPF/$_")" }
-    $exe=Join-Path $output "OpenLDAC-Setup-$Version.exe"
+    $exe=Join-Path $output "serein-Setup-$Version.exe"
     $notices = Join-Path $repo 'release/THIRD_PARTY_NOTICES.txt'
     $versionSource = Join-Path $output 'ReleaseVersion.cs'
     'internal static class ReleaseVersion {{ public const string Value = "{0}"; }}' -f $Version | Set-Content -LiteralPath $versionSource -Encoding UTF8
-    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs', 'PlaybackStatus.cs', 'PlaybackControl.cs', 'PlaybackPanel.cs', 'CompatibilityReport.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
+    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs', 'PlaybackStatus.cs', 'PlaybackControl.cs', 'PlaybackPanel.cs', 'SonyControl.cs', 'CompatibilityReport.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
     $sources += Join-Path $repo 'app/branding/BrandMotion.cs'
     $sources += Join-Path $repo 'app/HeadphoneBattery.cs'
-    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/resource:$repo/LICENSE,LICENSE.txt" "/resource:$notices,THIRD_PARTY_NOTICES.txt" "/win32icon:$repo/app/OpenLDAC.ico" @sources
+    & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/resource:$repo/LICENSE,LICENSE.txt" "/resource:$notices,THIRD_PARTY_NOTICES.txt" "/win32icon:$repo/app/serein.ico" @sources
     if ($LASTEXITCODE) { throw 'The native setup build failed.' }
     $check=Start-Process -FilePath $exe -ArgumentList '--verify' -PassThru -Wait
     if ($check.ExitCode) { throw 'The embedded package verification failed.' }

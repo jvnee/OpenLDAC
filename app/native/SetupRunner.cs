@@ -23,7 +23,7 @@ internal static class SetupRunner {
     public static int Run(string action,string token) {
         string program=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         OrdinaryDirectory(program);
-        string parent=Path.Combine(program,"OpenLDAC Setup-"+Guid.NewGuid().ToString("N"));
+        string parent=Path.Combine(program,"serein Setup-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(parent,ProtectedAcl());
         string stage=Path.Combine(parent,Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage,ProtectedAcl());
@@ -55,8 +55,8 @@ internal static class SetupRunner {
                 string log=stdout.Result+Environment.NewLine+stderr.Result;
                 string path=Path.Combine(logRoot,"setup-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".txt");
                 using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write)) using(var writer=new StreamWriter(file)) writer.Write(log);
-                if(process.ExitCode!=0) MessageBox.Show(log.Length>5000?log.Substring(log.Length-5000):log,"OpenLDAC setup");
-                else MessageBox.Show(action=="install"?"Installed. Choose Headphones (OpenLDAC Audio) in Windows Sound. Restart Windows if requested in the setup log.":action=="remove"?"Native playback removed. Restart Windows to finish restoring audio.":log,"OpenLDAC");
+                if(process.ExitCode!=0) MessageBox.Show(log.Length>5000?log.Substring(log.Length-5000):log,"serein setup");
+                else MessageBox.Show(action=="install"?"Installed. Choose Headphones (serein Audio) in Windows Sound. Restart Windows if requested in the setup log.":action=="remove"?"Native playback removed. Restart Windows to finish restoring audio.":log,"serein");
                 return process.ExitCode;
             }
         } finally {

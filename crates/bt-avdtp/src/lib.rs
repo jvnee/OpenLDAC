@@ -3,6 +3,7 @@
 //! Source-side AVDTP signalling for one audio stream, independent of L2CAP I/O.
 
 pub mod a2dp;
+pub mod aac;
 
 const DISCOVER: u8 = 1;
 const GET_CAPABILITIES: u8 = 2;

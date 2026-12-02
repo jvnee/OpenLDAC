@@ -9,17 +9,17 @@ $ownerRights = [Security.Principal.SecurityIdentifier]::new('S-1-3-4')
 function Assert-ProtectedDirectory([string]$path) {
     $directory = Get-Item -LiteralPath $path -Force
     if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'OpenLDAC runtime path must be an ordinary directory.'
+        throw 'serein runtime path must be an ordinary directory.'
     }
     $acl = $directory.GetAccessControl()
     if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $administrators) {
-        throw 'An existing OpenLDAC directory has unexpected permissions.'
+        throw 'An existing serein directory has unexpected permissions.'
     }
     $allowedRead = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -notin @($administrators, $system) -and
             ([int]$rule.FileSystemRights -band (-bnot $allowedRead))) {
-            throw 'An existing account can change the OpenLDAC runtime.'
+            throw 'An existing account can change the serein runtime.'
         }
     }
 }

@@ -27,6 +27,9 @@ pub struct Settings {
     pub depth: u8,
     pub rate: u8,
     pub comparison: u8,
+    pub codec: u8,
+    pub bitpool: u8,
+    pub sbc_override: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -37,28 +40,84 @@ impl Default for Settings {
             depth: 0,
             rate: 0,
             comparison: 0,
+            codec: 0,
+            bitpool: 0,
+            sbc_override: false,
         }
     }
 }
 impl Settings {
+    pub fn sbc_bitpool(self) -> Option<u8> {
+        if self.codec != 1 && self.codec != 2 {
+            return None;
+        }
+        Some(if self.bitpool != 0 {
+            self.bitpool
+        } else {
+            match self.mode {
+                Mode::High => {
+                    if self.codec == 2 {
+                        38
+                    } else {
+                        51
+                    }
+                }
+                Mode::Stable => 2,
+                _ => 27,
+            }
+        })
+    }
     pub fn encode(self) -> u32 {
         u32::from_le_bytes([
-            2,
-            self.mode as u8,
+            4,
+            self.mode as u8 | (self.codec << 2) | ((self.bitpool & 15) << 4),
             self.latency as u8 | (self.depth << 2) | (self.rate << 4),
-            u8::from(self.enabled) | (self.comparison << 1),
+            u8::from(self.enabled)
+                | (self.comparison << 1)
+                | (u8::from(self.sbc_override) << 3)
+                | (self.bitpool & 0xf0),
         ])
     }
     pub fn decode(value: u32) -> Option<Self> {
-        let [version, mode, packed, enabled] = value.to_le_bytes();
+        let [version, packed_mode, packed, flags] = value.to_le_bytes();
+        let (bitpool, sbc_override, enabled) = if version == 4 {
+            (
+                (packed_mode >> 4) | (flags & 0xf0),
+                flags & 8 != 0,
+                flags & 7,
+            )
+        } else {
+            (0, false, flags)
+        };
+        let (mode, codec) = if version <= 2 {
+            (packed_mode, 0)
+        } else if version == 3 || version == 4 {
+            (
+                packed_mode & 3,
+                if version == 4 {
+                    (packed_mode >> 2) & 3
+                } else {
+                    packed_mode >> 2
+                },
+            )
+        } else {
+            return None;
+        };
         let (latency, depth, rate) = if version == 1 {
             (packed, 0, 0)
-        } else if version == 2 && packed & 0x80 == 0 {
+        } else if (2..=4).contains(&version) && packed & 0x80 == 0 {
             (packed & 3, (packed >> 2) & 3, packed >> 4)
         } else {
             return None;
         };
-        if (version == 1 && enabled > 1) || enabled > 5 || depth > 3 || rate > 4 {
+        if (version == 1 && enabled > 1)
+            || enabled > 5
+            || depth > 3
+            || rate > 4
+            || codec > 3
+            || bitpool == 1
+            || bitpool > 250
+        {
             return None;
         }
         Some(Self {
@@ -77,6 +136,9 @@ impl Settings {
             },
             enabled: enabled & 1 != 0,
             comparison: enabled >> 1,
+            codec,
+            bitpool,
+            sbc_override,
             depth,
             rate,
         })
@@ -348,12 +410,12 @@ pub struct Request {
 impl Request {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; REQUEST_LEN] = bytes.try_into().ok()?;
-        if &bytes[..4] != b"OLDC" || bytes[4] != 2 || bytes[12..16] != [0; 4] {
+        if &bytes[..4] != b"OLDC" || bytes[4] != 4 || bytes[15] != 0 {
             return None;
         }
         let key = u64::from_le_bytes(bytes[16..].try_into().ok()?);
         let command = match bytes[5] {
-            0 | 2 if bytes[6..12] == [0; 6] => {
+            0 | 2 if bytes[6..15] == [0; 9] => {
                 if bytes[5] == 0 {
                     Command::Get
                 } else {
@@ -361,6 +423,11 @@ impl Request {
                 }
             }
             1 if key != 0
+                && bytes[6] <= 3
+                && bytes[12] <= 3
+                && bytes[13] != 1
+                && bytes[13] <= 250
+                && bytes[14] <= 1
                 && bytes[7] <= 2
                 && bytes[8] <= 1
                 && bytes[9] <= 3
@@ -368,10 +435,10 @@ impl Request {
                 && bytes[11] <= 2 =>
             {
                 Command::Set(Settings::decode(u32::from_le_bytes([
-                    2,
-                    bytes[6],
+                    4,
+                    bytes[6] | (bytes[12] << 2) | ((bytes[13] & 15) << 4),
                     bytes[7] | (bytes[9] << 2) | (bytes[10] << 4),
-                    bytes[8] | (bytes[11] << 1),
+                    bytes[8] | (bytes[11] << 1) | (bytes[14] << 3) | (bytes[13] & 0xf0),
                 ]))?)
             }
             _ => return None,
@@ -492,8 +559,9 @@ impl Control {
                 Command::Set(settings) => {
                     if save(active.0, settings).is_ok() {
                         let old = self.settings();
-                        let latency_changed =
-                            old.latency != settings.latency || old.rate != settings.rate;
+                        let latency_changed = old.latency != settings.latency
+                            || old.rate != settings.rate
+                            || old.codec != settings.codec;
                         self.preferences.store(settings.encode(), Ordering::Release);
                         if latency_changed {
                             self.retry.fetch_add(1, Ordering::AcqRel);
@@ -508,7 +576,7 @@ impl Control {
         let settings = self.settings();
         let mut reply = [0; 32];
         reply[..4].copy_from_slice(b"OLDR");
-        reply[4] = 2;
+        reply[4] = 4;
         reply[5] = status;
         reply[6] = settings.mode as u8;
         reply[7] = settings.latency as u8;
@@ -519,6 +587,9 @@ impl Control {
         reply[12] = settings.depth;
         reply[13] = settings.rate;
         reply[14] = settings.comparison;
+        reply[15] = settings.codec;
+        reply[28] = settings.bitpool;
+        reply[29] = u8::from(settings.sbc_override);
         reply[16..24].copy_from_slice(&active.0.to_le_bytes());
         reply[24..28].copy_from_slice(&active.1.to_le_bytes());
         reply

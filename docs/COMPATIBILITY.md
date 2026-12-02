@@ -3,7 +3,7 @@
 ## Native Windows preview
 
 The installer lists paired Bluetooth Audio Sink devices and lets you choose one.
-It binds OpenLDAC to that audio child only. It does not install a USB driver or
+It binds serein to that audio child only. It does not install a USB driver or
 select a different radio behind your back. The adapter name comes from the
 selected device's Windows parent chain.
 
@@ -27,7 +27,7 @@ which prevents installing on every paired headset with the same generic ID.
 
 An adapter brand alone is not enough to guarantee compatibility. It needs a
 working Windows Classic Bluetooth driver, and its driver must expose the
-profile-driver interfaces OpenLDAC uses. The installer shows the associated radio
+profile-driver interfaces serein uses. The installer shows the associated radio
 instead of presenting an untested list of supposedly supported chips.
 
 Brand names do not establish codec support. Check the exact headphone model's

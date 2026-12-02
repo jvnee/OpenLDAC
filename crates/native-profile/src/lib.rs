@@ -6,7 +6,7 @@ pub mod playback;
 
 use bt_avdtp::{
     Source, Stage,
-    a2dp::{RTP_AND_LDAC_HEADER_LEN, RtpStream, ldac_stereo},
+    a2dp::{FixedCodec, RTP_AND_LDAC_HEADER_LEN, RtpStream, SbcConfig, SbcOptions, ldac_stereo},
 };
 use ldac_core::{
     Channels, Rate,
@@ -40,7 +40,7 @@ pub trait L2capLink {
     fn close(&mut self, channel: Channel) -> io::Result<()>;
 }
 
-pub struct LdacSession<T: L2capLink> {
+pub struct AudioSession<T: L2capLink> {
     link: T,
     source: Source,
     media_mtu: u16,
@@ -48,9 +48,18 @@ pub struct LdacSession<T: L2capLink> {
     encoder: Stereo,
     rtp: RtpStream,
     signalling_open: bool,
+    sbc_options: Option<SbcOptions>,
+    sbc: Option<SbcConfig>,
+    sbc_negotiated_max: u8,
+    sbc_xq: bool,
+    aac: Option<bt_avdtp::aac::AacConfig>,
+    aac_requested: bool,
+    aac_maximum: u32,
+    aac_config_interval: u8,
 }
+pub type LdacSession<T> = AudioSession<T>;
 
-impl<T: L2capLink> LdacSession<T> {
+impl<T: L2capLink> AudioSession<T> {
     pub fn connect(link: T, rate: Rate, quality: Quality) -> io::Result<Self> {
         let mut session = Self::prepare(link, rate, quality)?;
         session.start()?;
@@ -58,6 +67,73 @@ impl<T: L2capLink> LdacSession<T> {
     }
 
     pub fn prepare(link: T, rate: Rate, quality: Quality) -> io::Result<Self> {
+        Self::prepare_inner(link, rate, quality, None, false, 0)
+    }
+    pub fn prepare_sbc(link: T, options: SbcOptions) -> io::Result<Self> {
+        Self::prepare_inner(
+            link,
+            Rate::Hz48000,
+            Quality::Kbps330,
+            Some(options),
+            false,
+            0,
+        )
+    }
+    pub fn prepare_sbc_xq(link: T, options: SbcOptions) -> io::Result<Self> {
+        Self::prepare_inner(
+            link,
+            Rate::Hz48000,
+            Quality::Kbps330,
+            Some(options),
+            true,
+            0,
+        )
+    }
+    pub fn prepare_aac(link: T) -> io::Result<Self> {
+        Self::prepare_aac_with_ceiling(link, 320_000)
+    }
+    pub fn prepare_aac_with_ceiling(link: T, maximum: u32) -> io::Result<Self> {
+        if ![96_000, 128_000, 160_000, 192_000, 256_000, 320_000].contains(&maximum) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported local AAC rate",
+            ));
+        }
+        Self::prepare_inner(link, Rate::Hz48000, Quality::Kbps330, None, false, maximum)
+    }
+    pub fn aac_config(&self) -> Option<bt_avdtp::aac::AacConfig> {
+        self.aac
+    }
+    /// Set the transport clock when replaying a fixture or recovering dropped source frames.
+    pub fn set_transport_timestamp(&mut self, timestamp: u32) {
+        self.rtp.set_timestamp(timestamp);
+    }
+    pub fn sbc_config(&self) -> Option<SbcConfig> {
+        self.sbc
+    }
+    pub fn sbc_for_quality(&self, quality: Quality) -> Option<SbcConfig> {
+        self.sbc.map(|config| {
+            config.with_bitpool(match quality {
+                Quality::Kbps990 => {
+                    if self.sbc_xq {
+                        38
+                    } else {
+                        51
+                    }
+                }
+                Quality::Kbps660 => 27,
+                Quality::Kbps330 => 2,
+            })
+        })
+    }
+    fn prepare_inner(
+        link: T,
+        rate: Rate,
+        quality: Quality,
+        sbc_options: Option<SbcOptions>,
+        sbc_xq: bool,
+        aac_maximum: u32,
+    ) -> io::Result<Self> {
         let mut session = Self {
             link,
             source: Source::new(1).map_err(protocol_error)?,
@@ -66,7 +142,36 @@ impl<T: L2capLink> LdacSession<T> {
             encoder: Stereo::new(rate, quality),
             rtp: RtpStream::new(0, 0, 1),
             signalling_open: false,
+            sbc_options,
+            sbc: None,
+            sbc_negotiated_max: 0,
+            sbc_xq,
+            aac: None,
+            aac_requested: aac_maximum != 0,
+            aac_maximum,
+            aac_config_interval: 0,
         };
+        if sbc_options.is_some() {
+            session
+                .source
+                .advertise_codec(&[0, 0, if sbc_xq { 0x14 } else { 0x11 }, 0x15, 2, 53])
+                .map_err(protocol_error)?;
+        }
+        if aac_maximum != 0 {
+            session
+                .source
+                .advertise_codec(&[
+                    0,
+                    2,
+                    0xc0,
+                    0,
+                    0x84,
+                    (aac_maximum >> 16) as u8,
+                    (aac_maximum >> 8) as u8,
+                    aac_maximum as u8,
+                ])
+                .map_err(protocol_error)?;
+        }
         let signal = session.link.open(Channel::Signalling)?;
         session.signalling_open = true;
         validate_mtu(signal)?;
@@ -91,8 +196,27 @@ impl<T: L2capLink> LdacSession<T> {
                 Err(bt_avdtp::Error::Rejected(_)) => continue,
                 Err(error) => return Err(protocol_error(error)),
             };
-            let Ok(codec) = ldac_stereo(&capabilities, self.rate.hertz()) else {
-                continue;
+            let codec = if let Some(options) = self.sbc_options {
+                let Ok(config) = SbcConfig::select_with(&capabilities, self.sbc_xq, options) else {
+                    continue;
+                };
+                self.sbc = Some(config);
+                let capability = config.configuration_capability();
+                self.sbc_negotiated_max = capability[5];
+                capability.to_vec()
+            } else if self.aac_requested {
+                let Ok(config) =
+                    bt_avdtp::aac::AacConfig::select_with_ceiling(&capabilities, self.aac_maximum)
+                else {
+                    continue;
+                };
+                self.aac = Some(config);
+                config.capability().to_vec()
+            } else {
+                let Ok(codec) = ldac_stereo(&capabilities, self.rate.hertz()) else {
+                    continue;
+                };
+                codec.to_vec()
             };
             let request = self
                 .source
@@ -104,10 +228,24 @@ impl<T: L2capLink> LdacSession<T> {
             let media = self.link.open(Channel::Media)?;
             validate_mtu(media)?;
             self.media_mtu = media.send;
-            if quality.frame_bytes() + RTP_AND_LDAC_HEADER_LEN > usize::from(self.media_mtu) {
+            if let Some(config) = self.sbc {
+                self.sbc = Some(
+                    config
+                        .fit_payload(
+                            usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN),
+                        )
+                        .map_err(protocol_error)?,
+                );
+            }
+            let frame_bytes = self
+                .sbc
+                .map_or(quality.frame_bytes(), |config| config.frame_bytes());
+            if self.aac.is_none()
+                && frame_bytes + RTP_AND_LDAC_HEADER_LEN > usize::from(self.media_mtu)
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "the media MTU cannot fit the requested LDAC mode",
+                    "the media MTU cannot fit the requested codec frame",
                 ));
             }
             self.source.media_connected().map_err(protocol_error)?;
@@ -116,7 +254,14 @@ impl<T: L2capLink> LdacSession<T> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "the headset did not advertise LDAC stereo at {} Hz",
+                "the headset did not advertise {} stereo at {} Hz",
+                if self.aac_requested {
+                    "AAC-LC"
+                } else if self.sbc_options.is_some() {
+                    "SBC"
+                } else {
+                    "LDAC"
+                },
                 self.rate.hertz()
             ),
         ))
@@ -160,7 +305,9 @@ impl<T: L2capLink> LdacSession<T> {
 
     pub fn start(&mut self) -> io::Result<()> {
         let request = self.source.start().map_err(protocol_error)?;
-        self.acknowledge(&request, &mut [0; MAX_L2CAP_MTU as usize])
+        self.acknowledge(&request, &mut [0; MAX_L2CAP_MTU as usize])?;
+        self.aac_config_interval = 0;
+        Ok(())
     }
 
     pub fn suspend(&mut self) -> io::Result<()> {
@@ -173,12 +320,47 @@ impl<T: L2capLink> LdacSession<T> {
     }
 
     pub fn frames_per_packet(&self, quality: Quality) -> usize {
+        if self.aac.is_some() {
+            return 1;
+        }
         (usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN)
-            / quality.frame_bytes())
+            / self
+                .sbc_for_quality(quality)
+                .map_or(quality.frame_bytes(), |config| config.frame_bytes()))
         .clamp(1, 2)
+    }
+    pub fn can_batch(&self, bytes: usize) -> bool {
+        self.aac.is_none() && bytes + RTP_AND_LDAC_HEADER_LEN <= usize::from(self.media_mtu)
+    }
+    pub fn sbc_payload_capacity(&self) -> usize {
+        usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN)
+    }
+    pub fn sbc_needs_range_change(&self, settings: playback::Settings) -> bool {
+        self.sbc.is_some_and(|config| {
+            settings.sbc_override
+                && config
+                    .with_override(true)
+                    .with_bitpool(settings.sbc_bitpool().unwrap_or(0))
+                    .bitpool()
+                    > self.sbc_negotiated_max
+        })
+    }
+    pub fn set_sbc_override(&mut self, enabled: bool) -> io::Result<()> {
+        if let Some(config) = self.sbc {
+            self.sbc = Some(
+                config
+                    .with_override(enabled)
+                    .fit_payload(self.sbc_payload_capacity())
+                    .map_err(protocol_error)?,
+            );
+        }
+        Ok(())
     }
 
     pub fn maximum_quality(&self) -> Quality {
+        if self.sbc.is_some() || self.aac.is_some() {
+            return Quality::Kbps990;
+        } // SBC tiers are clamped by its fitted bitpool range.
         [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
             .into_iter()
             .find(|quality| {
@@ -199,6 +381,7 @@ impl<T: L2capLink> LdacSession<T> {
     }
 
     fn answer_stream_command(&mut self, packet: &[u8]) -> io::Result<()> {
+        let was_streaming = self.is_streaming();
         if let Some(answer) = self
             .source
             .answer_stream_command(packet)
@@ -206,10 +389,19 @@ impl<T: L2capLink> LdacSession<T> {
         {
             self.link.send(Channel::Signalling, &answer)?;
         }
+        if !was_streaming && self.is_streaming() {
+            self.aac_config_interval = 0;
+        }
         Ok(())
     }
 
     pub fn send_pcm(&mut self, frames: &[[f64; 2]]) -> io::Result<()> {
+        if self.sbc.is_some() || self.aac.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "use encoded codec frames",
+            ));
+        }
         if !self.is_streaming() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -237,16 +429,66 @@ impl<T: L2capLink> LdacSession<T> {
 
     /// Send validated encoder output produced on the capture thread.
     pub fn send_encoded(&mut self, encoded: &[u8]) -> io::Result<()> {
+        self.send_at_quality(encoded, None)
+    }
+    pub fn send_at_quality(&mut self, encoded: &[u8], _quality: Option<Quality>) -> io::Result<()> {
         if !self.is_streaming() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "the LDAC stream is suspended",
             ));
         }
-        let packet = self
-            .rtp
-            .ldac_transport_packet(encoded, self.rate, Channels::Stereo, self.media_mtu)
+        if let Some(config) = self.aac {
+            let element = if self.aac_config_interval == 0 {
+                config.latm(encoded)
+            } else {
+                config.latm_reusing_config(encoded)
+            }
             .map_err(protocol_error)?;
+            for packet in self
+                .rtp
+                .aac_packets(&element, self.media_mtu)
+                .map_err(protocol_error)?
+            {
+                self.link.send(Channel::Media, &packet)?;
+            }
+            self.aac_config_interval = self.aac_config_interval.wrapping_add(1) & 127;
+            return Ok(());
+        }
+        let packet = if let Some(base) = self.sbc {
+            let pool = *encoded.get(2).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing SBC frame header")
+            })?;
+            let config = base.with_bitpool(pool);
+            if config.bitpool() != pool {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "SBC frame exceeds the negotiated range",
+                ));
+            }
+            let count = encoded.len() / config.frame_bytes();
+            if encoded
+                .chunks(config.frame_bytes())
+                .any(|frame| frame.get(2) != Some(&pool))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "mixed SBC bitpools in one packet",
+                ));
+            }
+            self.rtp
+                .fixed_packet(
+                    FixedCodec::Sbc(config),
+                    encoded,
+                    (count * config.samples_per_frame()) as u32,
+                    self.media_mtu,
+                )
+                .map_err(protocol_error)?
+        } else {
+            self.rtp
+                .ldac_transport_packet(encoded, self.rate, Channels::Stereo, self.media_mtu)
+                .map_err(protocol_error)?
+        };
         self.link.send(Channel::Media, &packet)
     }
 
@@ -262,7 +504,7 @@ impl<T: L2capLink> LdacSession<T> {
     }
 }
 
-impl<T: L2capLink> Drop for LdacSession<T> {
+impl<T: L2capLink> Drop for AudioSession<T> {
     fn drop(&mut self) {
         if self.signalling_open {
             let _ = self.link.close(Channel::Signalling);

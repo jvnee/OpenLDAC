@@ -7,6 +7,31 @@ driver. Installation and driver-signing requirements remain unchanged.
 
 ## Sound quality
 
+These quality tiers adapt LDAC only. The local native build also offers
+experimental SBC, SBC XQ and AAC-LC. Switching codec reconnects the audio channel
+while Windows retains ownership of the Bluetooth adapter and pairing.
+
+SBC and SBC XQ run at 48 kHz. Their safe preset uses bitpool 27; XQ negotiates
+dual channel. A slider and editable number select a custom bitpool. Values are
+limited by the receiver's advertised range and media packet size. The explicit
+override can request up to 250, subject to SBC's channel-mode limit and packet
+size. An accepted configuration does not guarantee audible playback: lower the
+bitpool if a receiver becomes silent or distorted. Choosing a quality preset
+clears the custom value. Bitpool changes retain queued frames and RTP timing.
+Enabling override alone keeps the current channel open. A value above the
+agreed range briefly reconnects audio to ask the receiver to accept that range.
+
+AAC-LC uses Windows Media Foundation with 16-bit, 48 kHz stereo encoder input.
+It probes the available Windows encoder and chooses the highest supported rate
+up to 320 kbps within the receiver's advertised ceiling. Older Windows encoders
+can fall back to a lower rate. AAC quality is fixed for a session; adaptive
+quality remains LDAC-only. Encoding, independent decoding and packet tests pass.
+An XM5 tone test passed after correcting LATM configuration reuse and packet
+timestamps. Sustained XM5 music at 320 kbps is audibly interrupted despite clean
+delivery counters; that receiver compatibility problem remains unresolved.
+AAC remains experimental. Receivers that require 44.1 kHz AAC are not supported
+by this path yet. The published installer does not yet include these codecs.
+
 **Automatic** starts at the highest tier the media channel permits. Isolated slow
 packets are filtered out. Sustained or recurring pressure lowers quality one tier;
 frame loss, a clock reset or a severe delivery stall can trigger a downshift in
@@ -57,13 +82,41 @@ Increasing sample rate does not add information to the source either.
 The narrow and wide previews mix to mono and filter the sound to approximate
 the bandwidth associated with 8 kHz and 16 kHz voice playback. They use 16-bit
 processing. They are bandwidth comparisons, not CVSD or mSBC codec emulations.
-The connection continues to carry LDAC stereo packets with identical left/right
-audio, and the measured Bluetooth bitrate still reports LDAC throughput.
+The connection continues to carry the selected codec's stereo packets with
+identical left/right audio. The measured bitrate reports encoded payload.
 No microphone, pairing or Windows hands-free setting is changed. Select Off to
 restore full stereo.
 
-Windows Classic Bluetooth hands-free output operates in mono, with CVSD at
-8 kHz or mSBC at 16 kHz. See Microsoft's
+This comparison is under Settings → Listening experiments. Normal playback
+controls, including rate and processing depth, remain on the Playback page.
+
+## Audio path
+
+Settings → Audio path shows the configured Windows endpoint's mix format,
+whether WASAPI converts its sample rate, the processing depth and the negotiated
+Bluetooth format. These values come from capture and transmission telemetry.
+The app does not inspect music files or claim to know a streaming service's
+source codec or bitrate. Windows may have already mixed or converted the source
+before serein receives it. Reading the path does not require antivirus changes.
+
+## Headphone noise controls
+
+The local app can switch a Sony WH-1000XM5 between ANC, Ambient and Off over its
+separate RFCOMM control channel. The app reads the current state before changing
+it and checks the headset's reply afterward. ANC and Ambient switching passed
+while native LDAC continued playing. Other brands do not use this Sony protocol.
+Use Settings → Connect headphone controls to retry a control connection.
+
+## Microphone quality
+
+LDAC carries playback audio to the headphones. It does not carry the XM5
+microphone back to Windows. Sony uses HFP/HSP for calls; Windows Classic
+Bluetooth voice operates in mono, with CVSD at 8 kHz or mSBC at 16 kHz.
+Increasing playback bitrate or upsampling cannot restore microphone detail
+discarded by the headset's voice connection. A separate microphone lets LDAC
+playback continue without relying on that voice path.
+
+See Microsoft's
 [communications format guide](https://learn.microsoft.com/windows/win32/coreaudio/communications-audio-format-capabilities).
 
 ## Saved settings and recovery

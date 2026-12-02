@@ -41,7 +41,7 @@ internal static class OpenLdac {
             Window window;
             using (var xaml = typeof(OpenLdac).Assembly.GetManifestResourceStream("Main.xaml"))
                 window = (Window)XamlReader.Load(xaml);
-            using (var icon = typeof(OpenLdac).Assembly.GetManifestResourceStream("OpenLDAC.ico"))
+            using (var icon = typeof(OpenLdac).Assembly.GetManifestResourceStream("serein.ico"))
                 window.Icon = BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             MatchCaption(window);
             var brand = new BrandMotion(window);
@@ -52,7 +52,7 @@ internal static class OpenLdac {
             }
             return application.Run(window);
         } catch (Exception error) {
-            MessageBox.Show(error.Message, "OpenLDAC", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(error.Message, "serein", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
     }
@@ -425,8 +425,8 @@ internal sealed class Dashboard {
             if (connectedSamples < 2 || !runtimeReady || automaticPair == null || SelectedPair != automaticPair || autoAttempted || RecoveryAdapter() != null) return;
             autoAttempted = true;
             if (Devices.HasAnyOpenLdacBond(runtime.StatePath, id) || Devices.HasAnyOpenLdacBond(OpenLdac.Data, id))
-                Present("Connected in Windows", "Disconnect these headphones in Windows Bluetooth settings, then start OpenLDAC playback.");
-            else Present("Pair once in OpenLDAC", "Use Pair and play to set up automatic playback for these headphones.");
+                Present("Connected in Windows", "Disconnect these headphones in Windows Bluetooth settings, then start serein playback.");
+            else Present("Pair once in serein", "Use Pair and play to set up automatic playback for these headphones.");
         } catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         finally { watching = false; }
@@ -552,7 +552,7 @@ internal sealed class Dashboard {
             finally { scanning = false; UpdateButtons(); }
             if (closed) return;
             if (connected) {
-                Present("Connected in Windows", "Disconnect these headphones in Windows or turn them off, then start OpenLDAC playback.");
+                Present("Connected in Windows", "Disconnect these headphones in Windows or turn them off, then start serein playback.");
                 return;
             }
         }
@@ -564,7 +564,7 @@ internal sealed class Dashboard {
             return;
         }
         if (nextAction == "pair" && MessageBox.Show(window,
-                "Put your headphones in Bluetooth pairing mode. A successful pairing replaces any saved OpenLDAC key and may require you to pair again in Windows. Continue?",
+                "Put your headphones in Bluetooth pairing mode. A successful pairing replaces any saved serein key and may require you to pair again in Windows. Continue?",
                 "Pair headphones", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         if (nextAction == "play" || nextAction == "pair") autoAttempted = true;
@@ -619,10 +619,10 @@ internal sealed class Dashboard {
         if (enable) {
             if (!runtime.Ready || radio == null || peer == null) return;
             if (!Devices.HasOpenLdacBond(runtime.StatePath, radio.Id, peer.Id)) {
-                Present("OpenLDAC pairing required", "Pair and play once before enabling playback at sign-in.");
+                Present("serein pairing required", "Pair and play once before enabling playback at sign-in.");
                 return;
             }
-            if (MessageBox.Show(window, "At sign-in OpenLDAC will take over this USB adapter and wait for these headphones. Windows Bluetooth on this adapter is restored when you turn off background playback. Continue?",
+            if (MessageBox.Show(window, "At sign-in serein will take over this USB adapter and wait for these headphones. Windows Bluetooth on this adapter is restored when you turn off background playback. Continue?",
                     "Start LDAC at sign-in", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
         }
@@ -646,11 +646,11 @@ internal sealed class Dashboard {
             worker = null;
             if (!closePending) await Discover(false);
             Present(exit == 0 ? (runtime.StartsAtLogon ? "Background playback enabled" : "Background playback disabled") : "Background playback setup needs attention",
-                exit == 0 ? (runtime.StartsAtLogon ? "OpenLDAC is starting now and will also start at Windows sign-in."
+                exit == 0 ? (runtime.StartsAtLogon ? "serein is starting now and will also start at Windows sign-in."
                 : RecoveryAdapter() != null ? "Use Restore Windows Bluetooth to finish returning the adapter." : "Windows Bluetooth is available again.")
                 : exit == 18 ? "The stop request is still pending. Try turning off background playback again after the adapter is restored."
                 : exit == 19 ? "The task is saved for your next sign-in. Windows could not start it in this session."
-                : "Check that setup was approved using the same Windows account and that the selected headphones are paired with OpenLDAC.");
+                : "Check that setup was approved using the same Windows account and that the selected headphones are paired with serein.");
             UpdateButtons();
             if (closePending) window.Close();
             return;
@@ -688,8 +688,8 @@ internal sealed class Dashboard {
             bool restart = restartPending && restored && !closePending;
             restartPending = false;
             if (!closePending && (restoringDriver || restored)) await Discover(false);
-            if (exit == 13) Present("Use your Windows account", "Approve the Windows admin prompt using the account that opened OpenLDAC.");
-            else if (exit == 17) Present("Playback setup needs attention", "OpenLDAC could not verify its protected driver files or session storage.");
+            if (exit == 13) Present("Use your Windows account", "Approve the Windows admin prompt using the account that opened serein.");
+            else if (exit == 17) Present("Playback setup needs attention", "serein could not verify its protected driver files or session storage.");
             else if (state.Length > 0 && state[0] == "error") Present("Session ended", UserError(state[1]));
             else if (state.Length > 0 && state[0] == "installed") Present("Driver installed", state[1]);
             else if (state.Length > 0 && state[0] == "stopped") Present("Ready to connect", state[1]);
@@ -762,13 +762,13 @@ internal sealed class Dashboard {
             linkState = null;
             Present("Waiting for headphones", state[1]);
             UpdateButtons();
-        } else if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Turn on the headphones if they are off. OpenLDAC will connect directly.");
+        } else if (state.Length > 0 && state[0] == "connecting") Present("Connecting", "Turn on the headphones if they are off. serein will connect directly.");
     }
 
     private static string UserError(string message) {
         if (message.StartsWith("Already paired", StringComparison.Ordinal))
-            return "These headphones already have an OpenLDAC pairing. Choose Start playback.";
-        if (message.StartsWith("Playback needs an OpenLDAC bond", StringComparison.Ordinal))
+            return "These headphones already have an serein pairing. Choose Start playback.";
+        if (message.StartsWith("Playback needs an serein bond", StringComparison.Ordinal))
             return "Put the headphones in pairing mode and choose Pair and play.";
         if (message.StartsWith("Classic Bluetooth pairing: Controller(5)", StringComparison.Ordinal)
             || message.StartsWith("Classic Bluetooth pairing: Controller(6)", StringComparison.Ordinal))
@@ -955,7 +955,7 @@ internal sealed class Dashboard {
         install.Visibility = prepared || runtimeReady ? Visibility.Collapsed : Visibility.Visible;
         restore.Visibility = prepared ? Visibility.Visible : Visibility.Collapsed;
         Text("DriverHint", busy ? "Stop playback to change the driver."
-            : runtime.StartsAtLogon ? "The USB adapter is reserved for OpenLDAC after sign-in."
+            : runtime.StartsAtLogon ? "The USB adapter is reserved for serein after sign-in."
             : prepared ? "Restore the adapter for Windows Bluetooth."
             : runtimeReady ? "WinUSB is used only while playback is active." : "Set up the protected playback files. This leaves the driver in place.");
     }
@@ -968,7 +968,7 @@ internal sealed class Dashboard {
         var display = new TextBox { Text = contents, IsReadOnly = true, Padding = new Thickness(12), FontFamily = new FontFamily("Consolas"),
             TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Background = window.Background, Foreground = window.Foreground, BorderThickness = new Thickness(0) };
-        var dialog = new Window { Title = "OpenLDAC session log", Owner = window, Width = 720, Height = 500,
+        var dialog = new Window { Title = "serein session log", Owner = window, Width = 720, Height = 500,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = display, Icon = window.Icon };
         OpenLdac.MatchCaption(dialog);
         dialog.ShowDialog();

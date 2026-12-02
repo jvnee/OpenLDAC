@@ -47,5 +47,5 @@ OpenLdacProfileProbe.sys
 OpenLdacProfileProbe.sys=1
 
 [Strings]
-Provider="OpenLDAC"
-ProbeName="OpenLDAC Bluetooth audio profile"
+Provider="serein"
+ProbeName="serein Bluetooth audio profile"

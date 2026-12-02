@@ -22,7 +22,9 @@ mod lab {
 
     use super::capture_worker::CaptureWorker;
     use ldac_core::encode::Quality;
-    use native_profile::playback::{Adaptive, Control, DeliveryWindow, Phase, Pressure, Retry};
+    use native_profile::playback::{
+        Adaptive, Control, DeliveryWindow, Mode, Phase, Pressure, Reason, Retry,
+    };
     use native_profile::{
         LdacSession,
         windows::{ProfileChanges, WindowsLink},
@@ -81,7 +83,7 @@ mod lab {
         report(SERVICE_RUNNING);
         log(
             EVENTLOG_INFORMATION_TYPE,
-            "Waiting for the OpenLDAC native test profile.",
+            "Waiting for the serein native test profile.",
         );
         let control = Arc::new(Control::default());
         let server = native_profile::windows::control::start(control.clone(), &STOP)
@@ -208,27 +210,84 @@ mod lab {
         let generation = control.generation();
         let settings = control.settings();
         let _audio_thread = super::audio_thread::AudioThread::enter()?;
-        let (capture, rate) = CaptureWorker::start(
+        let (mut capture, rate) = CaptureWorker::start(
             RENDER_ENDPOINT.get().cloned(),
             SAMPLE_RATES,
             control.clone(),
             settings.latency,
         )?;
-        let hop = f64::from(rate.samples_per_channel());
+        let hop = if settings.codec == 3 {
+            1024.0
+        } else {
+            f64::from(rate.samples_per_channel())
+        };
         let sample_rate = f64::from(rate.hertz());
-        let mut session = LdacSession::prepare(link, rate, Quality::Kbps330)?;
+        let fixed_codec = settings.codec != 0;
+        let codec_name = ["LDAC", "SBC", "SBC XQ", "AAC"][usize::from(settings.codec)];
+        let mut session = if settings.codec == 3 {
+            LdacSession::prepare_aac_with_ceiling(link, capture.maximum_aac_bitrate())?
+        } else if settings.codec == 2 {
+            LdacSession::prepare_sbc_xq(
+                link,
+                bt_avdtp::a2dp::SbcOptions {
+                    bitpool: settings.sbc_bitpool().unwrap_or(27),
+                    override_maximum: settings.sbc_override,
+                    ..Default::default()
+                },
+            )?
+        } else if settings.codec == 1 {
+            LdacSession::prepare_sbc(
+                link,
+                bt_avdtp::a2dp::SbcOptions {
+                    bitpool: settings.sbc_bitpool().unwrap_or(27),
+                    override_maximum: settings.sbc_override,
+                    ..Default::default()
+                },
+            )?
+        } else {
+            LdacSession::prepare(link, rate, Quality::Kbps330)?
+        };
         let ceiling = session.maximum_quality();
+        if let Some(config) = session.sbc_config() {
+            log(
+                EVENTLOG_INFORMATION_TYPE,
+                &format!(
+                    "Native SBC configuration: {} Hz, mode {}, blocks {}, subbands {}, bitpool range {}..{}, advertised maximum {}, payload capacity {} bytes.",
+                    rate.hertz(),
+                    config.encoder_mode(),
+                    config.blocks(),
+                    config.subbands(),
+                    config.minimum_bitpool(),
+                    config.maximum_bitpool(),
+                    config.advertised_maximum(),
+                    session.sbc_payload_capacity()
+                ),
+            );
+        }
         let mut current_mode = settings.mode;
         let mut adaptive = Adaptive::resume(current_mode, ceiling, control.quality());
-        control.effective(adaptive.quality(), adaptive.reason(adaptive.quality()));
+        if fixed_codec {
+            control.effective(sbc_quality(current_mode), Reason::Selected);
+        } else {
+            control.effective(adaptive.quality(), adaptive.reason(adaptive.quality()));
+        }
         // Complete the potentially slow peer Start transaction before producing
         // encoded audio. Startup must not fill and overflow the live queue.
         session.start()?;
-        capture.activate();
+        if let Some(config) = session.sbc_config() {
+            capture.activate_sbc(config, session.sbc_payload_capacity());
+        } else if let Some(config) = session.aac_config() {
+            capture.activate_aac(config.bitrate());
+        } else {
+            capture.activate();
+        }
+        // The producer enforces the user's current bitpool limit. The sender
+        // also accepts previously queued frames after a live override is disabled.
+        session.set_sbc_override(true)?;
         log(
             EVENTLOG_INFORMATION_TYPE,
             &format!(
-                "Ready for buffered native LDAC at {} Hz from the configured Windows render endpoint.",
+                "Ready for buffered native {codec_name} at {} Hz from the configured Windows render endpoint.",
                 rate.hertz()
             ),
         );
@@ -245,8 +304,7 @@ mod lab {
         let mut peak_lateness = Duration::ZERO;
         let mut peak_send = Duration::ZERO;
         let reserve_frames = (u64::from(rate.hertz()) * u64::from(settings.latency.sender_ms()))
-            .div_ceil(u64::from(rate.samples_per_channel()) * 1000)
-            as usize;
+            .div_ceil(hop as u64 * 1000) as usize;
         let mut reserve = std::collections::VecDeque::with_capacity(reserve_frames + 2);
         let mut observed_from = Instant::now();
         let mut settled_from = observed_from;
@@ -254,6 +312,9 @@ mod lab {
         let (mut delivery_reset, mut previous_drops) = (false, 0_u64);
         let mut primed = false;
         while !STOP.load(Ordering::Acquire) {
+            if session.sbc_needs_range_change(control.settings()) {
+                break;
+            }
             if !control.settings().enabled || generation != control.generation() {
                 break;
             }
@@ -261,7 +322,11 @@ mod lab {
             if mode != current_mode {
                 current_mode = mode;
                 adaptive.set_mode(mode);
-                control.effective(adaptive.quality(), adaptive.reason(adaptive.quality()));
+                if fixed_codec {
+                    control.effective(sbc_quality(mode), Reason::Selected);
+                } else {
+                    control.effective(adaptive.quality(), adaptive.reason(adaptive.quality()));
+                }
             }
             if !primed {
                 if let Some(packet) = capture.receive()? {
@@ -301,7 +366,11 @@ mod lab {
                     None => capture.receive()?,
                 };
                 if let Some(next) = next {
-                    if next.quality != packet.quality {
+                    if next.quality != packet.quality
+                        || !session.can_batch(packet.bytes.len() + next.bytes.len())
+                        || (settings.codec == 1 || settings.codec == 2)
+                            && next.bytes.get(2) != packet.bytes.get(2)
+                    {
                         reserve.push_front(next);
                     } else {
                         packet.bytes.extend_from_slice(&next.bytes);
@@ -375,11 +444,13 @@ mod lab {
             }
             thread::sleep(deadline.saturating_duration_since(now));
             let send_started = Instant::now();
-            if let Err(error) = session.send_encoded(&packet.bytes) {
+            if let Err(error) = session.send_at_quality(&packet.bytes, Some(packet.quality)) {
                 capture.stop();
                 let before = adaptive.quality();
                 let quality = adaptive.send_failed(&error);
-                control.effective(quality, adaptive.reason(before));
+                if !fixed_codec {
+                    control.effective(quality, adaptive.reason(before));
+                }
                 return Err(error);
             }
             let send_time = send_started.elapsed();
@@ -395,7 +466,9 @@ mod lab {
                 let before = adaptive.quality();
                 let quality = adaptive.observe_delivery(active, pressure);
                 let reason = adaptive.reason(before);
-                control.effective(quality, reason);
+                if !fixed_codec {
+                    control.effective(quality, reason);
+                }
                 observed_from = Instant::now();
                 delivery = DeliveryWindow::default();
                 delivery_reset = false;
@@ -408,10 +481,25 @@ mod lab {
             if elapsed >= Duration::from_secs(3) {
                 let (drops, resets, frames, gaps, inserted, discarded) = capture.diagnostics();
                 let kbps = sent_codec_bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1000.0;
+                let (mix_rate, mix_bits, mix_channels) = capture.source_format();
+                let processing_bits = if settings.codec == 3 {
+                    16
+                } else {
+                    control.settings().pcm_depth().unwrap_or(32)
+                };
+                let sbc_details = if let Some(config) = session.sbc_config() {
+                    format!(
+                        " SBC bitpool: {}. Advertised maximum: {}.",
+                        packet.bytes.get(2).copied().unwrap_or(0),
+                        config.advertised_maximum()
+                    )
+                } else {
+                    String::new()
+                };
                 log(
                     EVENTLOG_INFORMATION_TYPE,
                     &format!(
-                        "Native LDAC: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames. Format: {} Hz stereo.",
+                        "Native {codec_name}: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames. Format: {} Hz stereo. Windows mix: {mix_rate} Hz {mix_bits}-bit {mix_channels} channels. Processing: {processing_bits}-bit.{sbc_details}",
                         elapsed.as_secs_f64(),
                         peak_lateness.as_secs_f64() * 1000.0,
                         peak_send.as_secs_f64() * 1000.0,
@@ -434,6 +522,13 @@ mod lab {
             Phase::Paused
         });
         session.close()
+    }
+    fn sbc_quality(mode: Mode) -> Quality {
+        match mode {
+            Mode::High => Quality::Kbps990,
+            Mode::Stable => Quality::Kbps330,
+            _ => Quality::Kbps660,
+        }
     }
     fn log(kind: u16, text: &str) {
         let text: Vec<u16> = text.encode_utf16().take(1024).chain([0]).collect();

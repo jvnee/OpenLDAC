@@ -88,17 +88,17 @@ function Assert-ProtectedDirectory([string]$path) {
     $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
     $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
     if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'OpenLDAC state must be stored in an ordinary directory.'
+        throw 'serein state must be stored in an ordinary directory.'
     }
     $acl = Get-Acl -LiteralPath $entry.FullName
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($admins, $system)) {
-        throw 'OpenLDAC state is not owned by Windows administrators.'
+        throw 'serein state is not owned by Windows administrators.'
     }
     $readOnly = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -notin @($admins, $system) -and
             ([int]$rule.FileSystemRights -band (-bnot $readOnly))) {
-            throw 'OpenLDAC state has unexpected write permissions.'
+            throw 'serein state has unexpected write permissions.'
         }
     }
 }
@@ -218,7 +218,7 @@ try {
     }
     try { $locked = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
-    if (-not $locked) { throw 'Another OpenLDAC session is using the adapter.' }
+    if (-not $locked) { throw 'Another serein session is using the adapter.' }
     if ($AtLogon -and $Action -ne 'play') {
         throw 'Background playback requires its own scheduled process.'
     }
@@ -237,12 +237,12 @@ try {
             $Owner = $PID
             $OwnerStarted = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
         }
-        if ($Owner -le 0 -or $OwnerStarted -le 0) { throw 'OpenLDAC playback requires the launching app.' }
+        if ($Owner -le 0 -or $OwnerStarted -le 0) { throw 'serein playback requires the launching app.' }
         $sessionOwner = [Diagnostics.Process]::GetProcessById($Owner)
         # Keep the native handle so an unrelated process cannot inherit the session on PID reuse.
         [void]$sessionOwner.Handle
         if ($sessionOwner.StartTime.ToFileTimeUtc() -ne $OwnerStarted -or -not (Session-Open)) {
-            throw 'The OpenLDAC session closed before the adapter was prepared.'
+            throw 'The serein session closed before the adapter was prepared.'
         }
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
@@ -274,7 +274,7 @@ try {
                 $saved = @{ Inf = $package.Driver; Description = 'BARROT Bluetooth 5.4 Adapter'; Legacy = $true }
             }
         }
-        if (-not $saved) { throw 'There is no OpenLDAC driver installation to restore.' }
+        if (-not $saved) { throw 'There is no serein driver installation to restore.' }
         $restore = $true
     } else {
         if (-not $Address -or -not (Test-Path -LiteralPath $engine)) {
@@ -307,7 +307,7 @@ try {
             $originalInf = Property DriverInfPath
             $description = Property DriverDesc
             if ($originalInf -notmatch '^(?:oem[0-9]+|bth)\.inf$' -or (Property Service) -ne 'BTHUSB') {
-                throw 'The adapter needs a restorable Windows Bluetooth driver before OpenLDAC can use it.'
+                throw 'The adapter needs a restorable Windows Bluetooth driver before serein can use it.'
             }
             if ((Get-AuthenticodeSignature (Join-Path $windows 'System32/drivers/winusb.sys')).Status -ne 'Valid' -or
                 -not [BarrotBinding]::Select($Instance, (Join-Path $infRoot $originalInf), $description, $bluetoothClass, $false)) {
@@ -349,13 +349,13 @@ try {
                 $key.SetValue('DeviceInterfaceGUIDs', [string[]]@($before + $interfaceGuid | Select-Object -Unique), [Microsoft.Win32.RegistryValueKind]::MultiString)
             } finally { $key.Dispose() }
             try { Install-Model 'winusb.inf' 'WinUsb Device' $usbClass }
-            catch { throw "Windows could not switch the adapter to OpenLDAC. Disconnect Bluetooth audio devices in Windows and try again. $($_.Exception.Message)" }
+            catch { throw "Windows could not switch the adapter to serein. Disconnect Bluetooth audio devices in Windows and try again. $($_.Exception.Message)" }
         } else {
             $restore = $true
             Wait-Driver 'winusb.inf' 'WINUSB'
         }
         $path = Find-WinUsbInterface
-        if (-not $path) { throw 'Windows did not register the OpenLDAC WinUSB interface.' }
+        if (-not $path) { throw 'Windows did not register the serein WinUSB interface.' }
         $quote = { param($s) '"' + $s + '"' }
         $options = @('--loopback', $Bitrate, '--codec', $Codec, '--diag', '--stop-file', (&$quote $stop), '--bitrate-file', (&$quote (Join-Path $control 'bitrate')))
         $arguments = if ($Action -eq 'pair') { @('--pair',$Address,'--yes','--replace-bond') } else { @('--avdtp',$Address) }
@@ -419,8 +419,8 @@ try {
             }
             Clear-Content -LiteralPath $audioLog
             $detail = if ($retryAdapter) { 'Reopening the Bluetooth adapter…' }
-                elseif ($keepWaiting) { 'OpenLDAC will connect when your headphones are on and in range.' }
-                else { 'Put your headphones in pairing mode. OpenLDAC will connect when they are ready.' }
+                elseif ($keepWaiting) { 'serein will connect when your headphones are on and in range.' }
+                else { 'Put your headphones in pairing mode. serein will connect when they are ready.' }
             Write-State 'waiting' $detail
             for ($pause = 0; $pause -lt 8 -and (Session-Open); $pause++) { Start-Sleep -Milliseconds 250 }
             if ($retryAdapter -and (Session-Open)) {

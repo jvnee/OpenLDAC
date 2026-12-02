@@ -121,6 +121,36 @@ fn pressure_at_the_probe_boundary_keeps_failed_probe_attribution() {
 
 #[test]
 fn preferences_round_trip_and_reject_unknown_fields() {
+    for codec in 0..=3 {
+        for bitpool in [0, 2, 27, 53, 61, 128, 250] {
+            for sbc_override in [false, true] {
+                let settings = Settings {
+                    codec,
+                    bitpool,
+                    sbc_override,
+                    ..Default::default()
+                };
+                assert_eq!(Settings::decode(settings.encode()), Some(settings));
+            }
+        }
+    }
+    for codec in 0..=3 {
+        let value = Settings {
+            codec,
+            ..Default::default()
+        };
+        assert_eq!(Settings::decode(value.encode()), Some(value));
+    }
+    assert!(
+        Settings::decode(
+            Settings {
+                codec: 4,
+                ..Default::default()
+            }
+            .encode()
+        )
+        .is_none()
+    );
     for mode in [Mode::Auto, Mode::High, Mode::Balanced, Mode::Stable] {
         for latency in [Latency::Stable, Latency::Balanced, Latency::Responsive] {
             for enabled in [false, true] {
@@ -131,6 +161,9 @@ fn preferences_round_trip_and_reject_unknown_fields() {
                     depth: 0,
                     rate: 0,
                     comparison: 0,
+                    codec: 0,
+                    bitpool: 0,
+                    sbc_override: false,
                 };
                 assert_eq!(Settings::decode(settings.encode()), Some(settings));
             }
@@ -138,6 +171,37 @@ fn preferences_round_trip_and_reject_unknown_fields() {
     }
     for value in [0, 0x01000401, 0x01030001, 0x02000001, u32::MAX] {
         assert!(Settings::decode(value).is_none(), "{value:#x}");
+    }
+}
+
+#[test]
+fn changing_sbc_bitpool_or_override_does_not_restart_the_audio_channel() {
+    use native_profile::playback::Control;
+    let control = Control::default();
+    control.bind(17, || Settings {
+        codec: 1,
+        ..Default::default()
+    });
+    let generation = control.generation();
+    for sbc_override in [true, false] {
+        let settings = Settings {
+            codec: 1,
+            bitpool: 27,
+            sbc_override,
+            ..Default::default()
+        };
+        assert_eq!(
+            control.handle(
+                Request {
+                    key: 17,
+                    command: Command::Set(settings)
+                },
+                |_, _| Ok(())
+            )[5],
+            0
+        );
+        assert_eq!(control.generation(), generation);
+        assert_eq!(control.settings(), settings);
     }
 }
 
@@ -274,7 +338,7 @@ fn identity_is_case_independent_scoped_and_never_exposed_as_an_address() {
 fn protocol_rejects_partial_oversized_and_reserved_input() {
     let mut bytes = [0; 24];
     bytes[..4].copy_from_slice(b"OLDC");
-    bytes[4] = 2;
+    bytes[4] = 4;
     assert_eq!(Request::decode(&bytes).unwrap().command, Command::Get);
     bytes[5] = 1;
     bytes[8] = 1;
@@ -286,9 +350,9 @@ fn protocol_rejects_partial_oversized_and_reserved_input() {
             command: Command::Set(Settings::default())
         })
     );
-    bytes[12] = 1;
+    bytes[13] = 1;
     assert!(Request::decode(&bytes).is_none());
-    bytes[12] = 0;
+    bytes[13] = 0;
     bytes[8] = 2;
     assert!(Request::decode(&bytes).is_none());
     bytes[8] = 1;
@@ -320,6 +384,9 @@ fn control_is_device_scoped_and_applies_only_durable_settings() {
         depth: 0,
         rate: 0,
         comparison: 0,
+        codec: 0,
+        bitpool: 0,
+        sbc_override: false,
     };
     let wrong = control.handle(
         Request {
@@ -360,6 +427,6 @@ fn control_is_device_scoped_and_applies_only_durable_settings() {
         },
         |_, _| panic!("GET is read only"),
     );
-    assert_eq!(&reply[..5], b"OLDR\x02");
+    assert_eq!(&reply[..5], b"OLDR\x04");
     assert_eq!(u64::from_le_bytes(reply[16..24].try_into().unwrap()), 18);
 }

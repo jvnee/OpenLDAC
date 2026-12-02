@@ -25,7 +25,7 @@ One-second stereo fixtures from `cargo run --release -p ldac-core --example ldac
 
 ## Reference playback clips
 
-Build the local fixture generator with Zig's C compiler and a separate AOSP checkout. The fixture generator and libldac are independent of the OpenLDAC executable. The tone runs for about two seconds, alternates between 440 and 660 Hz, and peaks below −28 dBFS. The output is raw 48 kHz stereo LDAC.
+Build the local fixture generator with Zig's C compiler and a separate AOSP checkout. The fixture generator and libldac are independent of the serein executable. The tone runs for about two seconds, alternates between 440 and 660 Hz, and peaks below −28 dBFS. The output is raw 48 kHz stereo LDAC.
 
 ```powershell
 git clone https://android.googlesource.com/platform/external/libldac captures/ldac-reference
@@ -35,4 +35,4 @@ zig cc -target x86_64-windows-gnu -O2 -I captures/ldac-reference/inc tools/refer
 & .\captures\ldac-fixture.exe captures/xm5-990.ldac 990
 ```
 
-On an isolated WinUSB-bound adapter, pass the clip to the probe with `--avdtp <address> --clip captures/xm5-660.ldac` after OpenLDAC has paired with the headset. A fresh pairing can use `--pair <address> --clip captures/xm5-660.ldac`.
+On an isolated WinUSB-bound adapter, pass the clip to the probe with `--avdtp <address> --clip captures/xm5-660.ldac` after serein has paired with the headset. A fresh pairing can use `--pair <address> --clip captures/xm5-660.ldac`.

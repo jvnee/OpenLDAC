@@ -10,14 +10,19 @@ internal sealed class PlaybackStatus {
     internal DateTime MeasuredAt;
     internal double? Kbps, LatenessMs, SendMs;
     internal int? Underruns, ClockResets, SampleRate;
+    internal int? MixRate, MixBits, MixChannels, ProcessingBits;
+    internal int? SbcBitpool, SbcAdvertisedMaximum;
     internal string Service = "Not installed";
     internal string Error;
     internal string RecoveryMessage;
+    internal string Codec = "LDAC";
 
     internal static string RecoveryHint(string message) {
         if (message == null) return null;
+        if(message.StartsWith("Open native ",StringComparison.Ordinal) && message.Contains("os error 22"))return "The Bluetooth controller rejected the audio channel. Leave the headphones on and reconnect the USB adapter.";
         if (message.Contains("connect exactly one headset")) return "More than one native headset profile is configured. Review playback setup.";
-        if (message.Contains("did not advertise LDAC")) return "The headphones do not advertise LDAC for this audio format.";
+        if (message.Contains("did not advertise LDAC") || message.Contains("did not advertise SBC") || message.Contains("did not advertise AAC")) return "The headphones do not advertise the selected codec and audio format.";
+        if (message.Contains("bundled openldac-sbc.dll")) return "The native SBC encoder is missing. Use LDAC or install a build that includes SBC.";
         if (message.Contains("Windows audio capture") || message.Contains("WASAPI")) return "The Windows audio output is unavailable. Check Windows Sound.";
         if (message.StartsWith("Open native Bluetooth profile:", StringComparison.Ordinal)) return "The Bluetooth profile is unavailable. Check the adapter and playback setup.";
         return null;
@@ -36,6 +41,11 @@ internal sealed class PlaybackStatus {
     }
     internal static PlaybackStatus Parse(string message, DateTime at) {
         if (message == null || message.Length > 4096) return null;
+        string codec = "LDAC";
+        foreach(string name in new[] { "SBC XQ", "SBC", "AAC" }) {
+            string prefix = "Native " + name + ":";
+            if (message.StartsWith(prefix, StringComparison.Ordinal)) { codec = name; message = "Native LDAC:" + message.Substring(prefix.Length); break; }
+        }
         var match = Regex.Match(message, @"\ANative LDAC: ([0-9]+(?:\.[0-9]+)?) kbps codec payload over ([0-9]+(?:\.[0-9]+)?) s, ([0-9]+) packets, ([0-9]+) underruns, ([0-9]+) buffer clock resets, ([0-9]+(?:\.[0-9]+)?) ms peak lateness, ([0-9]+(?:\.[0-9]+)?) ms peak send\.");
         if (!match.Success) return null;
         double rate, window, lateness, send; int underruns, resets;
@@ -44,9 +54,21 @@ internal sealed class PlaybackStatus {
             !int.TryParse(match.Groups[4].Value, out underruns) || !int.TryParse(match.Groups[5].Value, out resets) ||
             !Number(match.Groups[6].Value, out lateness) || !Number(match.Groups[7].Value, out send)) return null;
         var result = new PlaybackStatus { MeasuredAt = at, Kbps = rate, Underruns = underruns,
-            ClockResets = resets, LatenessMs = lateness, SendMs = send };
+            ClockResets = resets, LatenessMs = lateness, SendMs = send, Codec = codec };
         var format = Regex.Match(message, @" Format: (44100|48000|88200|96000) Hz stereo\.");
         if (format.Success) result.SampleRate = int.Parse(format.Groups[1].Value, CultureInfo.InvariantCulture);
+        var path = Regex.Match(message, @" Windows mix: ([0-9]{4,6}) Hz (16|24|32)-bit ([0-9]{1,2}) channels\. Processing: (16|24|32)-bit\.");
+        if(path.Success) {
+            int mixRate=int.Parse(path.Groups[1].Value,CultureInfo.InvariantCulture), channels=int.Parse(path.Groups[3].Value,CultureInfo.InvariantCulture);
+            if(mixRate>=8000 && mixRate<=384000 && channels>=1 && channels<=32) {
+                result.MixRate=mixRate;result.MixBits=int.Parse(path.Groups[2].Value,CultureInfo.InvariantCulture);result.MixChannels=channels;result.ProcessingBits=int.Parse(path.Groups[4].Value,CultureInfo.InvariantCulture);
+            }
+        }
+        var sbc=Regex.Match(message,@" SBC bitpool: ([0-9]{1,3})\. Advertised maximum: ([0-9]{1,3})\.");
+        if(sbc.Success && (codec=="SBC" || codec=="SBC XQ")) {
+            int pool=int.Parse(sbc.Groups[1].Value,CultureInfo.InvariantCulture), maximum=int.Parse(sbc.Groups[2].Value,CultureInfo.InvariantCulture);
+            if(pool>=2 && pool<=250 && maximum>=2 && maximum<=250){result.SbcBitpool=pool;result.SbcAdvertisedMaximum=maximum;}
+        }
         return result;
     }
     static bool Number(string text, out double value) {

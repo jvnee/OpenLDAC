@@ -1,21 +1,21 @@
-<p align="center"><img src="docs/assets/hero.svg" width="100%" alt="OpenLDAC. LDAC audio for Windows. Pair your headphones and leave the app closed."></p>
+<p align="center"><img src="docs/assets/hero.svg" width="100%" alt="serein. LDAC audio for Windows. Pair your headphones and leave the app closed."></p>
 
 <p align="center">
-  <a href="https://github.com/jvnee/OpenLDAC/releases/latest"><img src="docs/assets/download.svg" width="282" height="66" alt="Download for Windows"></a>
+  <a href="https://github.com/jvnee/serein/releases/latest"><img src="docs/assets/download.svg" width="282" height="66" alt="Download for Windows"></a>
   <a href="docs/SETUP.md"><img src="docs/assets/guide.svg" width="282" height="66" alt="Installation guide"></a>
 </p>
 
 <p align="center">Windows 11 x64 · experimental native driver · Test Mode required</p>
 
-OpenLDAC sends Windows audio to LDAC headphones. Set it up once, choose
-**Headphones (OpenLDAC Audio)** in Windows Sound, then turn your headphones on to
+serein sends Windows audio to LDAC headphones. Set it up once, choose
+**Headphones (serein Audio)** in Windows Sound, then turn your headphones on to
 listen. The background service reconnects with the app closed. Your Bluetooth
 adapter stays on its Windows driver.
 
 ## Features
 
 - The native service starts with Windows and reconnects when your headphones turn on.
-- Windows volume and mute work with the OpenLDAC output.
+- Windows volume and mute work with the serein output.
 - Open setup, diagnostics and update checks from the tray. Exiting the app leaves playback running.
 - Read service status and recent playback events. Copyable reports remove Bluetooth addresses and user-folder names.
 - The tray app checks GitHub for updates on launch and once a day.
@@ -29,20 +29,21 @@ changes are not yet in the published installer.
 <details>
 <summary>See the Windows app</summary>
 
-<p align="center"><img src="docs/assets/setup-window-v4-rounded.png" width="680" alt="OpenLDAC native playback window with diagnostics and update controls."></p>
+<p align="center"><img src="docs/assets/serein-playback.png" width="680" alt="serein development app showing native LDAC playback and quality controls."></p>
 
-This screenshot shows the published installer. Its codec preset and tested format are configuration information. A revised view with battery reporting and measured throughput is under local testing. The waveform is decorative.
+This is the local development app. Its controls and measured playback view are
+not yet in the published installer. The waveform is decorative.
 
 </details>
 
 ## Setup
 
-<img src="docs/assets/setup-steps.svg" width="100%" alt="Pair in Windows, install OpenLDAC, then choose the OpenLDAC audio output.">
+<img src="docs/assets/setup-steps.svg" width="100%" alt="Pair in Windows, install serein, then choose the serein audio output.">
 
 1. Prepare [Windows Test Mode](docs/SETUP.md#1-prepare-windows).
 2. Pair your LDAC headphones in Windows Bluetooth.
-3. Run the [latest setup EXE](https://github.com/jvnee/OpenLDAC/releases/latest), select your headphones, accept the test-certificate notice, and install.
-4. Choose **Headphones (OpenLDAC Audio)** in Windows Sound. Play music.
+3. Run the [latest setup EXE](https://github.com/jvnee/serein/releases/latest), select your headphones, accept the test-certificate notice, and install.
+4. Choose **Headphones (serein Audio)** in Windows Sound. Play music.
 
 After setup, the desktop app can stay closed. To remove playback, run the EXE,
 choose **Remove playback**, and restart. The [full guide](docs/SETUP.md) covers
@@ -86,14 +87,14 @@ Bluetooth Audio Sink and checks its advertised LDAC capabilities.
 
 The USB app has a separate, narrower controller list. See
 [compatibility notes](docs/COMPATIBILITY.md). Share hardware results using the
-[compatibility report](https://github.com/jvnee/OpenLDAC/issues/new?template=compatibility.yml).
+[compatibility report](https://github.com/jvnee/serein/issues/new?template=compatibility.yml).
 
 ## How it works
 
-<img src="docs/assets/connection.svg" width="100%" alt="Windows audio passes through the OpenLDAC service and Windows Bluetooth to your headphones. Illustrated connection flow, not live status.">
+<img src="docs/assets/connection.svg" width="100%" alt="Windows audio passes through the serein service and Windows Bluetooth to your headphones. Illustrated connection flow, not live status.">
 
-Windows sends sound to the OpenLDAC audio output. The background service captures
-that output, encodes LDAC, and sends it through OpenLDAC's Bluetooth audio profile.
+Windows sends sound to the serein audio output. The background service captures
+that output, encodes LDAC, and sends it through serein's Bluetooth audio profile.
 Windows keeps its Bluetooth radio driver and pairing. The desktop app manages
 setup and diagnostics; it does not need to remain open for playback.
 
@@ -124,7 +125,7 @@ See [build status](docs/STATUS.md), [native playback results](docs/NATIVE_PLAYBA
 [the bridge interface](docs/DRIVER_IOCTL.md), [USB builds](docs/USB_FALLBACK.md),
 and [brand assets](docs/BRANDING.md).
 
-OpenLDAC's own code uses the [MIT license](LICENSE). Third-party components keep
+serein's own code uses the [MIT license](LICENSE). Third-party components keep
 their [existing licenses](docs/CODEC_LICENSES.md). Review diagnostic reports before
 posting them, and follow the [security policy](SECURITY.md) for private reports.
 

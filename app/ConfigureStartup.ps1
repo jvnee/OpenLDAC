@@ -48,7 +48,7 @@ try {
             $existingActions[0].Execute -match ('^' + $taskRuntime + 'OpenLDACBackground\.exe$') -and
             $existingActions[0].Arguments -match ('^"USB\\VID_33FA&PID_001[02]\\[A-Za-z0-9&_.-]+" ' + $id + ' [a-f0-9]{12} (?:330|660|990) ' + $sid + '$')
         if (-not ($legacyAction -or $hiddenAction)) {
-            throw 'The existing task does not belong to this OpenLDAC installation.'
+            throw 'The existing task does not belong to this serein installation.'
         }
     }
     if (-not $enable) {
@@ -87,7 +87,7 @@ try {
         $readOnly = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
         if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             -not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]) -notin @($admin,$system)) {
-            throw 'OpenLDAC startup requires protected playback files and state.'
+            throw 'serein startup requires protected playback files and state.'
         }
         foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -notin @($admin,$system) -and ([int]$rule.FileSystemRights -band (-bnot $readOnly))) {
@@ -101,14 +101,14 @@ try {
     if ((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ne $expectedSession -or
         (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash -ne $expectedLauncher -or
         -not (Test-Path -LiteralPath (Join-Path $state "bonds/$controller-$address.key") -PathType Leaf)) {
-        throw 'OpenLDAC needs verified playback files and a saved OpenLDAC pairing.'
+        throw 'serein needs verified playback files and a saved serein pairing.'
     }
     if (-not (Test-Path -LiteralPath $control -PathType Container)) { throw 'The user session folder is missing.' }
     $arguments = '"{0}" {1} {2} {3} {4}' -f $instance,$id,$address,$rate,$sid
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
     $definition = $scheduler.NewTask(0)
-    $definition.RegistrationInfo.Description = 'OpenLDAC playback for the selected USB adapter and headset at Windows sign-in.'
+    $definition.RegistrationInfo.Description = 'serein playback for the selected USB adapter and headset at Windows sign-in.'
     $definition.Principal.UserId = $sid
     $definition.Principal.LogonType = 3 # Interactive token
     $definition.Principal.RunLevel = 1 # Highest available

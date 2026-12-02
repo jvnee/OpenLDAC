@@ -4,7 +4,7 @@ $root=Split-Path -Parent $PSScriptRoot
 $fixture=Join-Path $root ('target/release-privacy-check-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $scan=Join-Path $PSScriptRoot 'check-release-privacy.ps1'
-[IO.File]::WriteAllText((Join-Path $fixture 'readme.txt'),'OpenLDAC fixture')
+[IO.File]::WriteAllText((Join-Path $fixture 'readme.txt'),'serein fixture')
 & $scan -Directory $fixture | Out-Null
 function Expect-Rejected([string]$Case) {
     $rejected=$false

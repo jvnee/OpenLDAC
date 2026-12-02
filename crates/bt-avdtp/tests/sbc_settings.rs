@@ -57,6 +57,23 @@ fn override_only_bypasses_the_advertised_maximum() {
 }
 
 #[test]
+fn explicit_override_can_request_a_larger_negotiated_range() {
+    let config = SbcConfig::select_with(
+        &caps(&[0, 0, 0x3f, 0xff, 2, 27]),
+        false,
+        SbcOptions {
+            bitpool: 53,
+            override_maximum: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(config.capability()[5], 27); // The advertisement remains unchanged.
+    assert_eq!(config.configuration_capability()[5], 53);
+    assert_eq!(config.with_bitpool(200).configuration_capability()[5], 200);
+}
+
+#[test]
 fn joint_stereo_override_reaches_250_without_exceeding_the_media_mtu() {
     let options = SbcOptions {
         bitpool: 250,

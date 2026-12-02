@@ -15,7 +15,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: OpenLDAC version and Windows build
+      label: serein version and Windows build
     validations:
       required: true
   - type: input

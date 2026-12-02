@@ -40,6 +40,13 @@ internal static class CheckDesktopCompanion {
         CheckBattery();
         CheckMeasurements();
         CheckPlaybackControls();
+        Assert(BitConverter.ToString(SonyControl.Frame(0x0c,0,new byte[]{0,0}))=="3E-0C-00-00-00-00-02-00-00-0E-3C");
+        var noise=SonyControl.Parse(new byte[] {0x67,0x17,1,1,0,0,20});
+        Assert(noise!=null && noise.Mode==1 && noise.Level==20);
+        var ambient=SonyControl.SetParameter(noise,2);
+        Assert(ambient[0]==0x68 && ambient[3]==1 && ambient[4]==1 && ambient[6]==20);
+        Assert(SonyControl.Parse(new byte[]{0x67,0x17,1,1,1,0,255})==null);
+        Assert(SonyControl.Unframe(new byte[]{0x0c,0,0,0,0,1,0,0})==null);
         CheckPreferencePanel();
         CheckCompatibilityReport();
         if (args.Length == 1 && File.Exists(args[0])) CheckView(args[0]);
@@ -87,6 +94,24 @@ internal static class CheckDesktopCompanion {
         reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
         comparison.SelectedIndex = 1; Assert(saved.Comparison == 1 && saved.Depth == 3);
         Assert(!((Button)typeof(PlaybackPanel).GetField("reconnect", flags).GetValue(panel)).IsEnabled);
+        reply.Preferences = new PlaybackPreferences { Codec=1, Enabled=true };
+        panel.Update(reply,false,null,48000);
+        Assert(!formatRate.IsEnabled && formatRate.SelectedIndex==2);
+        var pool=(Slider)typeof(PlaybackPanel).GetField("bitpool",flags).GetValue(panel);
+        var number=(TextBox)typeof(PlaybackPanel).GetField("bitpoolNumber",flags).GetValue(panel);
+        pool.Value=51;
+        number.Measure(new Size(76,40));number.Arrange(new Rect(0,0,76,40));number.UpdateLayout();
+        var lineBounds=number.GetRectFromCharacterIndex(0);
+        Assert(!lineBounds.IsEmpty && lineBounds.Top>=0 && lineBounds.Bottom<=number.ActualHeight);
+        ((System.Threading.Tasks.Task)typeof(PlaybackPanel).GetMethod("SaveBitpool",flags).Invoke(panel,null)).GetAwaiter().GetResult();
+        Assert(saved.Bitpool==51 && saved.Codec==1);
+        int before=saves;number.Text="999";
+        ((System.Threading.Tasks.Task)typeof(PlaybackPanel).GetMethod("SaveBitpool",flags).Invoke(panel,null)).GetAwaiter().GetResult();
+        Assert(saves==before);
+        reply.Preferences=new PlaybackPreferences {Codec=3,Enabled=true};panel.Update(reply,false,null,48000);
+        Assert(!quality[1].IsEnabled && !formatDepth.IsEnabled && formatDepth.SelectedIndex==1);
+        reply.Preferences=new PlaybackPreferences {Codec=0,Enabled=true,Rate=4,Depth=2};panel.Update(reply,false,null,96000);
+        Assert(quality[1].IsEnabled && formatRate.IsEnabled && formatRate.SelectedIndex==4 && formatDepth.SelectedIndex==2);
         Console.WriteLine("Preference controls preserve pending selection, avoid saves on refresh and retain device settings across actions.");
     }
     static void CheckCompatibilityReport() {
@@ -111,17 +136,17 @@ internal static class CheckDesktopCompanion {
     static void CheckPlaybackControls() {
         var settings = new PlaybackPreferences { Mode = 2, Latency = 1, Enabled = true };
         byte[] request = PlaybackControlClient.Encode(1, 17, settings);
-        Assert(request.Length == 24 && request[4] == 2 && request[6] == 2 && request[7] == 1 && request[8] == 1);
+        Assert(request.Length == 24 && request[4] == 4 && request[6] == 2 && request[7] == 1 && request[8] == 1);
         Assert(BitConverter.ToUInt64(request, 16) == 17);
         settings.Depth = 2; settings.Rate = 4; settings.Comparison = 1;
         request = PlaybackControlClient.Encode(1, 17, settings);
         Assert(request[9] == 2 && request[10] == 4 && request[11] == 1 && request[12] == 0);
         byte[] reply = new byte[32]; System.Text.Encoding.ASCII.GetBytes("OLDR").CopyTo(reply, 0);
-        reply[4] = 2; reply[6] = 2; reply[7] = 1; reply[8] = 1; reply[9] = 2; reply[10] = 2; BitConverter.GetBytes(17UL).CopyTo(reply, 16);
+        reply[4] = 4; reply[6] = 2; reply[7] = 1; reply[8] = 1; reply[9] = 2; reply[10] = 2; BitConverter.GetBytes(17UL).CopyTo(reply, 16);
         var parsed = PlaybackControlClient.Decode(reply, 17);
         Assert(parsed.Available && parsed.Preferences.Mode == 2 && parsed.EffectiveQuality == 2);
         Assert(!PlaybackControlClient.Decode(reply, 18).Available);
-        reply[15] = 1; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[15] = 0;
+        reply[15] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[15] = 0;
         reply[7] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available);
         Assert(PlaybackControlClient.DeviceKey("0123456789AB") == PlaybackControlClient.DeviceKey("bthenum\\dev_0123456789ab\\test"));
         Console.WriteLine("Playback protocol and device-scoped reply validation passed.");
@@ -140,10 +165,17 @@ internal static class CheckDesktopCompanion {
         type.GetField("nativeReady", flags).SetValue(companion, true);
         type.GetField("battery", flags).SetValue(companion, (int?)90);
         var paint = type.GetMethod("PaintStatus", flags);
+        var navigate = type.GetMethod("Navigate", flags);
+        navigate.Invoke(companion, new object[] { true });
+        Assert(((FrameworkElement)window.FindName("SettingsPage")).Visibility == Visibility.Visible);
+        Assert(((FrameworkElement)window.FindName("PlaybackPage")).Visibility == Visibility.Collapsed);
+        Assert(((Border)window.FindName("AdvancedSettingsHost")).Child != null);
+        navigate.Invoke(companion, new object[] { false });
         paint.Invoke(companion, null);
         Assert(((TextBlock)window.FindName("BatteryValue")).Text == "90");
         Assert(((TextBlock)window.FindName("ConnectionState")).Text == "Streaming");
         Assert(((TextBlock)window.FindName("CurrentFormat")).Text.Contains("48"));
+        Assert(!((TextBlock)window.FindName("CurrentFormat")).Text.Contains("stereo"));
         Assert(System.Windows.Automation.AutomationProperties.GetName((Border)window.FindName("BatteryBadge")).Contains("90 percent"));
         sample.MeasuredAt = DateTime.UtcNow.AddMinutes(-1);
         paint.Invoke(companion, null);
@@ -218,6 +250,9 @@ internal static class CheckDesktopCompanion {
         const string line = "Native LDAC: 990.2 kbps codec payload over 3.0 s, 563 packets, 0 underruns, 0 buffer clock resets, 1.7 ms peak lateness, 1.2 ms peak send. Format: 48000 Hz stereo.";
         var sample = PlaybackStatus.Parse(line, now);
         Assert(sample != null && sample.Kbps == 990.2 && sample.SampleRate == 48000);
+        var aac=PlaybackStatus.Parse(line.Replace("Native LDAC:","Native AAC:")+" Windows mix: 44100 Hz 16-bit 2 channels. Processing: 16-bit.",now);
+        Assert(aac.Codec=="AAC" && aac.MixRate==44100 && aac.MixBits==16 && aac.ProcessingBits==16);
+        Assert(PlaybackStatus.Parse(line.Replace("Native LDAC:","Native SBC XQ:"),now).Codec=="SBC XQ");
         Assert(!sample.Current(now)); // A stopped service cannot have live telemetry.
         sample.ServiceRunning = true;
         Assert(sample.Current(now) && sample.Rate(now) != "—");
@@ -230,6 +265,7 @@ internal static class CheckDesktopCompanion {
         Assert(PlaybackStatus.Parse(line.Replace("0 underruns", "1 underruns"), now).Underruns == 1);
         Assert(PlaybackStatus.RecoveryHint("connect exactly one headset with the native profile") != null);
         Assert(PlaybackStatus.RecoveryHint("an arbitrary private error") == null);
+        Assert(PlaybackStatus.RecoveryHint("Open native Signalling channel: The device does not recognize the command. (os error 22)") != null);
         Console.WriteLine("Battery identity isolation, hands-free siblings, invalid values, stale measurements and service state passed.");
     }
     static void Assert(bool condition) { if (!condition) throw new Exception("Desktop companion regression"); }

@@ -30,6 +30,7 @@ pub struct Loopback {
     endpoint: Endpoint,
     format: PcmFormat,
     sample_rate: u32,
+    source_format: (u32, u16, u16),
     captured_frames: u64,
     discontinuities: u64,
     timeline: crate::capture_timeline::CaptureTimeline,
@@ -52,6 +53,10 @@ impl Loopback {
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+    /// Windows endpoint mix format before any loopback conversion.
+    pub fn source_format(&self) -> (u32, u16, u16) {
+        self.source_format
     }
 
     pub fn start_for_rates(rates: &[u32]) -> Result<Self, String> {
@@ -133,6 +138,11 @@ impl Loopback {
                 endpoint,
                 format: pcm,
                 sample_rate,
+                source_format: (
+                    format.base().nSamplesPerSec,
+                    format.base().wBitsPerSample,
+                    format.base().nChannels,
+                ),
                 captured_frames: 0,
                 discontinuities: 0,
                 timeline: crate::capture_timeline::CaptureTimeline::new(sample_rate),

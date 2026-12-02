@@ -11,6 +11,215 @@ enum Exchange {
 }
 
 #[test]
+fn native_aac_negotiates_lc_and_fragments_a_complete_latm_element() {
+    let (mut device, history) = headset(100);
+    device.replies = VecDeque::from([
+        vec![2, 1, 8, 8],
+        vec![0x12, 2, 1, 0, 7, 8, 0, 2, 0xc0, 1, 0x8c, 0x84, 0xe2, 0],
+        vec![0x22, 3],
+        vec![0x32, 6],
+        vec![0x42, 7],
+        vec![0x52, 8],
+    ]);
+    let mut session = native_profile::AudioSession::prepare_aac(device).unwrap();
+    assert_eq!(session.aac_config().unwrap().bitrate(), 320_000);
+    assert_eq!(session.frames_per_packet(Quality::Kbps990), 1);
+    session.start().unwrap();
+    session.send_encoded(&[1; 700]).unwrap();
+    session.send_encoded(&[2; 20]).unwrap();
+    session.close().unwrap();
+    let events = history.borrow();
+    let packets: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Exchange::Packet(Channel::Media, p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert!(packets.len() > 2);
+    assert!(packets.iter().all(|p| p.len() <= 100));
+    assert_eq!(packets.last().unwrap()[1] & 0x80, 0x80);
+    assert_eq!(
+        u32::from_be_bytes(packets.last().unwrap()[4..8].try_into().unwrap()),
+        1024
+    );
+}
+
+#[test]
+fn native_xq_requires_dual_channel_and_retains_the_safe_default() {
+    use bt_avdtp::a2dp::SbcOptions;
+    let (mut device, _) = headset(672);
+    device.replies = VecDeque::from([
+        vec![2, 1, 8, 8],
+        vec![0x12, 2, 1, 0, 7, 6, 0, 0, 0x15, 0x15, 2, 53],
+        vec![0x22, 3],
+        vec![0x32, 6],
+        vec![0x42, 7],
+        vec![0x52, 8],
+    ]);
+    let mut session = native_profile::AudioSession::prepare_sbc_xq(
+        device,
+        SbcOptions {
+            bitpool: 27,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let config = session.sbc_config().unwrap();
+    assert_eq!(config.name(), "SBC-XQ");
+    assert_eq!(config.capability()[2], 0x14);
+    assert_eq!(config.bitpool(), 27);
+    let high = session.sbc_for_quality(Quality::Kbps990).unwrap();
+    assert_eq!(high.bitpool(), 38);
+    session.start().unwrap();
+    let mut frame = vec![0; high.frame_bytes()];
+    frame[0] = 0x9c;
+    frame[2] = high.bitpool();
+    session
+        .send_at_quality(&frame, Some(Quality::Kbps990))
+        .unwrap();
+    session.close().unwrap();
+}
+
+#[test]
+fn native_sbc_negotiates_the_advertised_shape_and_sends_continuous_rtp() {
+    use bt_avdtp::a2dp::{Allocation, SbcOptions};
+    let (mut device, history) = headset(672);
+    device.replies = VecDeque::from([
+        vec![0x02, 1, 8, 8],
+        vec![0x12, 2, 1, 0, 7, 6, 0, 0, 0x11, 0x15, 2, 53],
+        vec![0x22, 3],
+        vec![0x32, 6],
+        vec![0x42, 7],
+        vec![0x52, 8],
+    ]);
+    let options = SbcOptions {
+        blocks: 16,
+        subbands: 8,
+        allocation: Allocation::Loudness,
+        bitpool: 35,
+        override_maximum: false,
+    };
+    let mut session = native_profile::AudioSession::prepare_sbc(device, options).unwrap();
+    let config = session.sbc_config().unwrap();
+    assert_eq!(config.bitpool(), 35);
+    session.start().unwrap();
+    for _ in 0..2 {
+        let mut frame = vec![0; config.frame_bytes()];
+        frame[0] = 0x9c;
+        frame[2] = config.bitpool();
+        session.send_encoded(&frame).unwrap();
+    }
+    assert!(session.send_encoded(&[0; 3]).is_err());
+    session.close().unwrap();
+    let events = history.borrow();
+    let packets: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0][12], 1);
+    assert_eq!(u16::from_be_bytes(packets[1][2..4].try_into().unwrap()), 1);
+    assert_eq!(
+        u32::from_be_bytes(packets[1][4..8].try_into().unwrap()),
+        128
+    );
+    assert!(events.iter().any(|event| matches!(event, Exchange::Packet(Channel::Signalling,bytes) if bytes[1] == 3 && bytes.ends_with(&config.capability()))));
+}
+
+#[test]
+fn native_override_agrees_to_53_before_sending_frames_above_advertised_27() {
+    use bt_avdtp::a2dp::SbcOptions;
+    let (mut device, history) = headset(895);
+    device.replies = VecDeque::from([
+        vec![2, 1, 8, 8],
+        vec![0x12, 2, 1, 0, 7, 6, 0, 0, 0x3f, 0xff, 2, 27],
+        vec![0x22, 3],
+        vec![0x32, 6],
+        vec![0x42, 7],
+        vec![0x52, 8],
+    ]);
+    let mut session = native_profile::AudioSession::prepare_sbc(
+        device,
+        SbcOptions {
+            bitpool: 53,
+            override_maximum: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let settings = native_profile::playback::Settings {
+        codec: 1,
+        bitpool: 53,
+        sbc_override: true,
+        ..Default::default()
+    };
+    assert!(!session.sbc_needs_range_change(settings));
+    assert!(
+        session.sbc_needs_range_change(native_profile::playback::Settings {
+            bitpool: 61,
+            ..settings
+        })
+    );
+    assert!(
+        !session.sbc_needs_range_change(native_profile::playback::Settings {
+            bitpool: 61,
+            sbc_override: false,
+            ..settings
+        })
+    );
+    session.start().unwrap();
+    let config = session.sbc_config().unwrap();
+    let mut frame = vec![0; config.frame_bytes()];
+    frame[0] = 0x9c;
+    frame[2] = 53;
+    session.send_encoded(&frame).unwrap();
+    session.close().unwrap();
+    assert!(history.borrow().iter().any(|entry|matches!(entry,Exchange::Packet(Channel::Signalling,packet) if packet[1]==3 && packet.ends_with(&[0,0,0x11,0x15,2,53]))));
+}
+
+#[test]
+fn native_sbc_fits_every_quality_to_a_small_media_channel() {
+    use bt_avdtp::a2dp::SbcOptions;
+    let (mut device, history) = headset(80);
+    device.replies = VecDeque::from([
+        vec![2, 1, 8, 8],
+        vec![0x12, 2, 1, 0, 7, 6, 0, 0, 0x11, 0x15, 2, 53],
+        vec![0x22, 3],
+        vec![0x32, 6],
+        vec![0x42, 7],
+        vec![0x52, 8],
+    ]);
+    let mut session = native_profile::AudioSession::prepare_sbc(
+        device,
+        SbcOptions {
+            bitpool: 27,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(session.maximum_quality(), Quality::Kbps990);
+    session.start().unwrap();
+    for quality in [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330] {
+        let config = session.sbc_for_quality(quality).unwrap();
+        let mut bytes = vec![0; config.frame_bytes()];
+        bytes[0] = 0x9c;
+        bytes[2] = config.bitpool();
+        session.send_at_quality(&bytes, Some(quality)).unwrap();
+    }
+    session.close().unwrap();
+    assert!(
+        history
+            .borrow()
+            .iter()
+            .all(|event| !matches!(event,Exchange::Packet(Channel::Media,bytes) if bytes.len()>80))
+    );
+}
+
+#[test]
 fn quality_changes_preserve_rtp_sequence_time_and_media_limits() {
     let (device, history) = headset(672);
     let mut session = LdacSession::connect(device, Rate::Hz48000, Quality::Kbps330).unwrap();

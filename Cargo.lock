@@ -6,7 +6,9 @@ version = 4
 name = "audio-io"
 version = "0.1.0"
 dependencies = [
+ "bt-avdtp",
  "windows",
+ "windows-sys",
 ]
 
 [[package]]

@@ -1,5 +1,7 @@
 # Marks and motion
 
+The app name is **serein**, written in lowercase in the interface and wordmark.
+
 The primary mark is a seven-bar waveform. The secondary mark is four overlapping
 glass panels. Both marks use vector geometry.
 
@@ -25,3 +27,11 @@ The setup EXE accepts `--export-preview <new-file.png>` to export its current vi
 without desktop chrome or a pointer. This reads the same setup state as the UI
 and does not install, remove, or change a driver. Review exports before publishing:
 paired device names can be personal.
+
+## Existing installations
+
+The rename keeps the installed service identifiers, driver hardware IDs,
+control-pipe name and saved-state locations. These are compatibility contracts;
+changing them would make an existing installation look missing. New driver
+packages use the serein display name. An installed output can retain its earlier
+display name until its driver package is updated.

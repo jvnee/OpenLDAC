@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string] $OutputDirectory = 'target/OpenLDAC', [switch] $IncludeOpus)
+param([string] $OutputDirectory = 'target/serein', [switch] $IncludeOpus)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -21,7 +21,7 @@ if ($cargo) {
 Push-Location $root
 try {
     & (Join-Path $root 'tools/build-release-engine.ps1') -Engine usb -Cargo $cargoPath
-    if ($LASTEXITCODE) { throw 'The OpenLDAC engine build failed.' }
+    if ($LASTEXITCODE) { throw 'The serein engine build failed.' }
 } finally { Pop-Location }
 
 $zig = if ($env:OPENLDAC_ZIG) { $env:OPENLDAC_ZIG } else { (Get-Command zig.exe -ErrorAction SilentlyContinue).Source }
@@ -51,19 +51,19 @@ $framework = Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
 $references = @('System.Xaml.dll', 'System.Management.dll', 'System.Web.Extensions.dll') | ForEach-Object { "/reference:$(Join-Path $framework $_)" }
 $references += @('WindowsBase.dll', 'PresentationCore.dll', 'PresentationFramework.dll') | ForEach-Object { "/reference:$(Join-Path $framework "WPF/$_")" }
-$output = Join-Path $bundle 'OpenLDAC.exe'
+$output = Join-Path $bundle 'serein.exe'
 $xaml = Join-Path $PSScriptRoot 'Main.xaml'
 $source = Join-Path $PSScriptRoot 'OpenLdac.cs'
 $bluetooth = Join-Path $PSScriptRoot 'WindowsBluetooth.cs'
 $playbackRuntime = Join-Path $PSScriptRoot 'PlaybackRuntime.cs'
 $installer = Join-Path $PSScriptRoot 'InstallRuntime.ps1'
 $startup = Join-Path $PSScriptRoot 'ConfigureStartup.ps1'
-$manifest = Join-Path $PSScriptRoot 'OpenLDAC.manifest'
-$icon = Join-Path $PSScriptRoot 'OpenLDAC.ico'
+$manifest = Join-Path $PSScriptRoot 'serein.manifest'
+$icon = Join-Path $PSScriptRoot 'serein.ico'
 $backgroundSource = Join-Path $PSScriptRoot 'BackgroundPlayback.cs'
 $background = Join-Path $bundle 'OpenLDACBackground.exe'
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$background" $backgroundSource
-if ($LASTEXITCODE) { throw 'The OpenLDAC background launcher build failed.' }
+if ($LASTEXITCODE) { throw 'The serein background launcher build failed.' }
 Copy-Item -LiteralPath "$root/target/release/examples/probe-winusb.exe" -Destination "$bundle/openldac-engine.exe"
 Copy-Item -LiteralPath "$PSScriptRoot/Session.ps1", "$PSScriptRoot/BarrotBinding.cs" -Destination $bundle
 $runtimeHashes = Join-Path $bundle 'runtime-hashes.txt'
@@ -72,6 +72,6 @@ $runtimeFiles | ForEach-Object {
     $file = Join-Path $bundle $_
     if (Test-Path -LiteralPath $file) { $_ + ' ' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
 } | Set-Content -LiteralPath $runtimeHashes -Encoding ASCII
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,OpenLDAC.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/resource:$runtimeHashes,runtime-hashes.txt" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth (Join-Path $PSScriptRoot 'HeadphoneBattery.cs') $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
-if ($LASTEXITCODE) { throw 'The OpenLDAC app build failed.' }
-Get-Item -LiteralPath "$bundle/OpenLDAC.exe"
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,serein.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/resource:$runtimeHashes,runtime-hashes.txt" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth (Join-Path $PSScriptRoot 'HeadphoneBattery.cs') $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
+if ($LASTEXITCODE) { throw 'The serein app build failed.' }
+Get-Item -LiteralPath "$bundle/serein.exe"

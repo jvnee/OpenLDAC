@@ -1,6 +1,10 @@
 //! Stereo PCM input for the Windows playback pipeline.
 
 #[cfg(windows)]
+pub mod aac_encoder;
+#[cfg(windows)]
+pub mod fixed_encoder;
+#[cfg(windows)]
 pub mod loopback;
 
 pub mod capture_timeline;

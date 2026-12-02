@@ -26,7 +26,7 @@ $certificate = $null
 try {
     # Create a fresh test certificate in memory. The signing PC's trust stores are untouched.
     $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
-        'CN=OpenLDAC Lab Test', $key, [Security.Cryptography.HashAlgorithmName]::SHA256,
+        'CN=serein Lab Test', $key, [Security.Cryptography.HashAlgorithmName]::SHA256,
         [Security.Cryptography.RSASignaturePadding]::Pkcs1)
     $usage = [Security.Cryptography.OidCollection]::new()
     $null = $usage.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))

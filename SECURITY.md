@@ -1,6 +1,6 @@
 # Security
 
-OpenLDAC's native preview installs test-signed kernel drivers and a LocalSystem
+serein's native preview installs test-signed kernel drivers and a LocalSystem
 audio service. Use it on a PC where you accept experimental driver testing.
 The installer does not change boot policy or disable Windows protections.
 
@@ -13,7 +13,7 @@ Setup extracts files into an administrator-owned directory under Program Files.
 The service executable directory allows writes only by Administrators and
 LocalSystem. Driver access is restricted to administrators and LocalSystem.
 The elevated process validates the selected headset against Windows device
-enumeration before binding its driver. It verifies both the OpenLDAC and Windows
+enumeration before binding its driver. It verifies both the serein and Windows
 restore driver models before installation.
 
 Setup records the certificate memberships it adds in protected recovery state.

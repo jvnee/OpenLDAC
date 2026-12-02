@@ -20,7 +20,7 @@ if ($Action -ne 'Check') {
     $operationLock = [Threading.Mutex]::new($false,'Global\OpenLDAC-UsbDriver')
     try { $lockAcquired = $operationLock.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $lockAcquired = $true }
-    if (-not $lockAcquired) { throw 'Another OpenLDAC setup or USB playback session is running.' }
+    if (-not $lockAcquired) { throw 'Another serein setup or USB playback session is running.' }
 }
 $recoveryPath = $null
 $trustRecord = @{ Added = @(); PendingRestore = $false }
@@ -131,16 +131,16 @@ if ($Action -eq 'Remove') {
         }
     }
     # Test certificates and staged packages stay available until reboot unloads the drivers.
-    'OpenLDAC playback was removed and the Microsoft headset driver restored. Restart Windows.'
+    'serein playback was removed and the Microsoft headset driver restored. Restart Windows.'
     return
 }
 if (-not $AcceptTestCertificate) { throw 'Installation requires consent to trust the bundled test certificates.' }
 if (-not [Environment]::Is64BitOperatingSystem -or -not [Environment]::Is64BitProcess) { throw 'This preview requires x64 Windows.' }
 if (-not [OpenLdacDeviceSetup]::TestSigningEnabled()) { throw 'Enable Windows Test Mode and restart before installing this preview. See the setup guide.' }
 if (-not $selected) { throw 'Select a paired Bluetooth audio device first.' }
-if (@($profiles | Where-Object { (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data -eq 'OpenLdacProfileProbe' }).Count -gt 0) { throw 'An OpenLDAC profile is already bound. Remove the previous installation first.' }
-if ($existing) { throw 'OpenLDAC native playback is already installed. Remove it with this installer before installing a new version.' }
-if ($roots.Count -gt 1) { throw 'Multiple OpenLDAC audio devices exist. Remove the old installation before continuing.' }
+if (@($profiles | Where-Object { (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data -eq 'OpenLdacProfileProbe' }).Count -gt 0) { throw 'A serein profile is already bound. Remove the previous installation first.' }
+if ($existing) { throw 'serein native playback is already installed. Remove it with this installer before installing a new version.' }
+if ($roots.Count -gt 1) { throw 'Multiple serein audio devices exist. Remove the old installation before continuing.' }
 # Check both directions before adding trust or changing a device binding.
 $originalInf = (Get-PnpDeviceProperty -InstanceId $selected.Instance -KeyName DEVPKEY_Device_DriverInfPath).Data
 if ($originalInf -ine 'microsoft_bluetooth_a2dp_src.inf') {
@@ -179,18 +179,18 @@ try {
     $reboot = [OpenLdacDeviceSetup]::BindHeadset($selected.Instance,(Join-Path $PSScriptRoot 'OpenLdacProfileProbe/OpenLdacProfileProbe.inf')) -or $reboot
     $endpoint=$null
     for ($attempt=0; $attempt -lt 20; $attempt++) {
-        $endpoint = Get-PnpDevice -PresentOnly -Class AudioEndpoint | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -like '* (OpenLDAC Audio)' } | Select-Object -First 1
+        $endpoint = Get-PnpDevice -PresentOnly -Class AudioEndpoint | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -match ' \((serein|OpenLDAC) Audio\)$' } | Select-Object -First 1
         if ($endpoint) { break }
         Start-Sleep -Milliseconds 500
     }
-    if (-not $endpoint) { throw 'Windows has not created the OpenLDAC audio output. Restart Windows, then try setup again.' }
+    if (-not $endpoint) { throw 'Windows has not created the serein audio output. Restart Windows, then try setup again.' }
     $id=$endpoint.InstanceId.Substring('SWD\MMDEVAPI\'.Length)
     & (Join-Path $PSScriptRoot 'install-lab-service.ps1') -EndpointId $id
     foreach ($name in 'OpenLdacProfileProbe','OpenLdacRender') {
         Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$name" -Name Start -Value 3
     }
     Start-Service $serviceName
-    'Installed. Choose Headphones (OpenLDAC Audio) in Windows Sound. The service starts automatically with Windows.'
+    'Installed. Choose Headphones (serein Audio) in Windows Sound. The service starts automatically with Windows.'
     if ($reboot) { 'Windows also requested a restart.' }
 } catch {
     $failure=$_
@@ -201,7 +201,7 @@ try {
         try { [void][OpenLdacDeviceSetup]::BindHeadset($selected.Instance,(Join-Path $env:windir 'INF/microsoft_bluetooth_a2dp_src.inf')) } catch { Write-Warning $_ }
     }
     if ($createdRoot) {
-        foreach ($device in @(Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -eq 'OpenLDAC Audio' -and $_.InstanceId -like 'ROOT\*' })) {
+        foreach ($device in @(Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -in @('serein Audio','OpenLDAC Audio') -and $_.InstanceId -like 'ROOT\*' })) {
             try { [OpenLdacDeviceSetup]::RemoveRender($device.InstanceId) } catch { Write-Warning $_ }
         }
     }

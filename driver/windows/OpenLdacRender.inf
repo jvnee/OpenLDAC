@@ -1,4 +1,4 @@
-; WaveRT render endpoint for the OpenLDAC native lab.
+; WaveRT render endpoint for the serein native lab.
 [Version]
 Signature="$WINDOWS NT$"
 Class=MEDIA
@@ -66,8 +66,8 @@ OpenLdacRender.sys
 OpenLdacRender.sys=1
 
 [Strings]
-Provider="OpenLDAC"
-RenderName="OpenLDAC Audio"
+Provider="serein"
+RenderName="serein Audio"
 KSProxy="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"

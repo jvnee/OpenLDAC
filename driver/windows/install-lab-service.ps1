@@ -30,6 +30,7 @@ function Remove-ServiceFiles {
         throw 'The service directory needs manual review before cleanup.'
     }
     [IO.File]::Delete($installed)
+    [IO.File]::Delete((Join-Path $root 'openldac-sbc.dll'))
     [IO.Directory]::Delete($root, $false)
 }
 
@@ -69,8 +70,8 @@ $source = Join-Path $PSScriptRoot 'profile-service.exe'
 
 # Check the installed endpoint's PnP identity before the service opens it at boot.
 $endpoint = Get-PnpDevice -PresentOnly -Class AudioEndpoint -InstanceId "SWD\MMDEVAPI\$EndpointId"
-if ($endpoint.Status -ne 'OK' -or $endpoint.FriendlyName -notlike '* (OpenLDAC Audio)') {
-    throw 'Select the OpenLDAC Audio render endpoint on this test machine.'
+if ($endpoint.Status -ne 'OK' -or $endpoint.FriendlyName -notmatch ' \((serein|OpenLDAC) Audio\)$') {
+    throw 'Select the serein Audio render endpoint on this test machine.'
 }
 if (Test-Path -LiteralPath $root) { throw 'The native lab service directory already exists.' }
 
@@ -101,17 +102,20 @@ foreach ($rule in $installedAcl.GetAccessRules($true, $true, [Security.Principal
 }
 try {
     [IO.File]::Copy($source, $installed, $false)
+    $sbc=Join-Path $PSScriptRoot 'openldac-sbc.dll'
+    if(Test-Path -LiteralPath $sbc){[IO.File]::Copy($sbc,(Join-Path $root 'openldac-sbc.dll'),$false)}
     $fileAcl = [IO.File]::GetAccessControl($installed)
     $fileAcl.SetOwner($admins)
     [IO.File]::SetAccessControl($installed, $fileAcl)
     & $installed --check-endpoint $EndpointId
-    if ($LASTEXITCODE) { throw 'The OpenLDAC render preflight did not pass.' }
+    if ($LASTEXITCODE) { throw 'The serein render preflight did not pass.' }
     $command = '"{0}" --service-lab-endpoint "{1}"' -f $installed, $EndpointId
     New-Service -Name $serviceName -BinaryPathName $command -StartupType Automatic `
-        -DependsOn @('AudioEndpointBuilder', 'Audiosrv') -DisplayName 'OpenLDAC Native Lab' | Out-Null
+        -DependsOn @('AudioEndpointBuilder', 'Audiosrv') -DisplayName 'serein playback' | Out-Null
 } catch {
     if (-not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
         [IO.File]::Delete($installed)
+        [IO.File]::Delete((Join-Path $root 'openldac-sbc.dll'))
         [IO.Directory]::Delete($root, $false)
     }
     throw

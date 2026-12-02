@@ -16,7 +16,7 @@ using System.Text;
 
 class OpenLdacSetup {
     const string ServiceName = "OpenLDACNativeLab";
-    const string Guide = "https://github.com/jvnee/OpenLDAC/blob/main/docs/SETUP.md";
+    const string Guide = "https://github.com/jvnee/serein/blob/main/docs/SETUP.md";
     static Window window;
     static TextBlock state, detail;
     static Button install, remove;
@@ -33,8 +33,12 @@ class OpenLdacSetup {
 #if LOCAL_PREVIEW
             if (args.Length > 0 && (args[0] == "--install" || args[0] == "--remove" || args[0] == "--check")) return 2;
 #endif
-            if (args.Length == 2 && args[0] == "--export-preview") {
+            if (args.Length == 2 && (args[0] == "--export-preview" || args[0] == "--export-settings-preview")) {
                 BuildWindow();
+                if(args[0] == "--export-settings-preview") {
+                    ((FrameworkElement)window.FindName("PlaybackPage")).Visibility=Visibility.Collapsed;
+                    ((FrameworkElement)window.FindName("SettingsPage")).Visibility=Visibility.Visible;
+                }
                 ExportPreview(args[1]);
                 brand.Dispose();
                 window.Close();
@@ -68,7 +72,7 @@ class OpenLdacSetup {
             using (var companion = new DesktopCompanion(window, Installed, () => busy)) new Application().Run(window);
             return 0;
         } catch (Exception error) {
-            MessageBox.Show(error.Message, "OpenLDAC", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(error.Message, "serein", MessageBoxButton.OK, MessageBoxImage.Information);
             return 1;
         }
     }
@@ -87,7 +91,7 @@ class OpenLdacSetup {
         ((Button)window.FindName("Refresh")).Click += (sender,e) => LoadHeadphones();
         install.Click += async (sender, e) => await Elevate("--install");
         remove.Click += async (sender, e) => {
-            if (MessageBox.Show("Stop native playback and restore the Microsoft headset audio driver? Restart Windows afterward.","Remove OpenLDAC",MessageBoxButton.OKCancel)==MessageBoxResult.OK) await Elevate("--remove");
+            if (MessageBox.Show("Stop native playback and restore the Microsoft headset audio driver? Restart Windows afterward.","Remove serein",MessageBoxButton.OKCancel)==MessageBoxResult.OK) await Elevate("--remove");
         };
         ((Button)window.FindName("Help")).Click += (sender,e) => Open(Guide);
         ((Button)window.FindName("Sound")).Click += (sender,e) => Open("ms-settings:sound");
@@ -100,8 +104,20 @@ class OpenLdacSetup {
         var host = (Border)window.FindName("SettingsHost");
         if (host.Child == null) {
             var panel = new PlaybackPanel(value => Task.FromResult(0), () => Task.FromResult(0), false);
-            panel.Update(new PlaybackControlReply { Error = "Connect the local playback service to load saved settings." }, false, null);
+            var bound = OpenLdacDeviceSetup.BoundHeadset();
+            var reply = bound == null ? new PlaybackControlReply { Error = "Connect the local playback service to load saved settings." }
+                : PlaybackControlClient.Exchange(0, PlaybackControlClient.DeviceKey(bound.Instance), new PlaybackPreferences()).GetAwaiter().GetResult();
+            panel.Update(reply, false, null);
             host.Child = panel.View;
+            ((Border)window.FindName("AdvancedSettingsHost")).Child = panel.SettingsView;
+            var snapshot = PlaybackStatus.Read();
+            if (reply.Available && reply.Phase == 2 && snapshot.Current(DateTime.UtcNow)) {
+                ((TextBlock)window.FindName("ConnectionState")).Text = "Streaming";
+                ((TextBlock)window.FindName("CurrentCodec")).Text = snapshot.Codec;
+                ((TextBlock)window.FindName("CurrentFormat")).Text = snapshot.SampleRate.HasValue ? (snapshot.SampleRate.Value / 1000.0).ToString("0.#") + " kHz" : "—";
+                ((TextBlock)window.FindName("MeasuredRate")).Text = snapshot.Rate(DateTime.UtcNow);
+                ((TextBlock)window.FindName("MeasurementNote")).Text = "Stereo · Codec payload · three-second average";
+            }
         }
         // Render the actual view, without a desktop capture, cursor, or non-client chrome.
         var content = (FrameworkElement)window.Content;
@@ -136,7 +152,7 @@ class OpenLdacSetup {
         try { using(var service=new ServiceController(ServiceName)) { ready=service.Status==ServiceControllerStatus.Running && OpenLdacDeviceSetup.BoundHeadset()!=null && OpenLdacDeviceSetup.HasRenderOutput(); } }
         catch(InvalidOperationException) { }
         state.Text=ready ? "Native playback is ready." : installed ? "Native playback needs recovery." : "LDAC, with the app closed.";
-        detail.Text=ready ? "Choose Headphones (OpenLDAC Audio) in Windows Sound. The background service starts with Windows and reconnects when you turn the headset on." : installed ? "Reconnect your adapter and headphones, then remove playback to finish recovery. Restart Windows if requested before installing again." : "Install once, select the OpenLDAC audio output, then turn your headphones on to listen. Windows keeps control of your Bluetooth adapter.";
+        detail.Text=ready ? "Use the installed headphone output in Windows Sound. The background service starts with Windows and reconnects when you turn the headset on." : installed ? "Reconnect your adapter and headphones, then remove playback to finish recovery. Restart Windows if requested before installing again." : "Install once, select the serein audio output, then turn your headphones on to listen. Windows keeps control of your Bluetooth adapter.";
         install.Visibility = installed || previewMode ? Visibility.Collapsed : Visibility.Visible;
         consent.Visibility = installed || previewMode ? Visibility.Collapsed : Visibility.Visible;
         remove.Visibility = installed && !previewMode ? Visibility.Visible : Visibility.Collapsed;
@@ -167,10 +183,10 @@ class OpenLdacSetup {
             string token=action=="--install" && headset!=null ? " "+Convert.ToBase64String(Encoding.UTF8.GetBytes(headset.Instance)) : "";
             using(var process=Process.Start(new ProcessStartInfo(exe,action+token) { UseShellExecute=true, Verb="runas" })) {
                 int result=await Task.Run(() => { process.WaitForExit(); return process.ExitCode; });
-                if(result!=0) MessageBox.Show("Setup did not complete. The elevated setup window shows the reason. Your setup log is in ProgramData\\OpenLDAC.","OpenLDAC");
+                if(result!=0) MessageBox.Show("Setup did not complete. The elevated setup window shows the reason and log location.","serein");
             }
         } catch(System.ComponentModel.Win32Exception error) {
-            MessageBox.Show(error.NativeErrorCode==1223 ? "Windows setup was cancelled." : error.Message,"OpenLDAC");
+            MessageBox.Show(error.NativeErrorCode==1223 ? "Windows setup was cancelled." : error.Message,"serein");
         } finally { busy=false; Refresh(); }
     }
 }

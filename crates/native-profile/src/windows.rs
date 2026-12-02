@@ -146,7 +146,7 @@ impl WindowsLink {
                 } else {
                     io::ErrorKind::InvalidInput
                 },
-                "connect exactly one headset with the OpenLDAC native test profile bound",
+                "connect exactly one headset with the serein native test profile bound",
             ));
         };
         let key = crate::playback::device_key(&path.to_string_lossy()).ok_or_else(|| {
@@ -264,12 +264,20 @@ impl WindowsLink {
 impl L2capLink for WindowsLink {
     fn open(&mut self, channel: Channel) -> io::Result<ChannelMtu> {
         let mut response = [0; 8];
-        if self.request(OPEN, &header(channel), &mut response)? != response.len()
+        if self
+            .request(OPEN, &header(channel), &mut response)
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Open native {channel:?} channel: {error}"),
+                )
+            })?
+            != response.len()
             || response[..4] != ABI.to_le_bytes()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "incompatible OpenLDAC profile driver",
+                "incompatible serein profile driver",
             ));
         }
         let mtu = ChannelMtu {

@@ -102,7 +102,10 @@ pub fn candidates(
         codec.map(|codec| Candidate {
             sink,
             codec: Some(codec),
-            capability: codec.capability(),
+            capability: match codec {
+                FixedCodec::Sbc(config) => config.configuration_capability().to_vec(),
+                _ => codec.capability(),
+            },
             rank,
         })
     }));

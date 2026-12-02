@@ -23,6 +23,7 @@ internal sealed class PlaybackRuntime {
     public string StartupSession {
         get {
             using (var sha = SHA256.Create()) {
+                // Persisted sign-in identity; the product rename must not change it.
                 var name = Encoding.UTF8.GetBytes("OpenLDAC sign-in " + WindowsIdentity.GetCurrent().User.Value);
                 return Hex(sha.ComputeHash(name)).Substring(0, 32).ToLowerInvariant();
             }
@@ -86,7 +87,7 @@ internal sealed class PlaybackRuntime {
 
     public Process Install() {
         if (!hashes.ContainsKey("Session.ps1") || !hashes.ContainsKey("BarrotBinding.cs") || !hashes.ContainsKey("openldac-engine.exe"))
-            throw new InvalidOperationException("Extract the full OpenLDAC bundle before setting up playback.");
+            throw new InvalidOperationException("Extract the full serein bundle before setting up playback.");
         string script;
         using (var resource = typeof(OpenLdac).Assembly.GetManifestResourceStream("InstallRuntime.ps1"))
         using (var reader = new StreamReader(resource)) script = reader.ReadToEnd();

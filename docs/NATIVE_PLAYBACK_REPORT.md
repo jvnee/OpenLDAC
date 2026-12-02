@@ -12,7 +12,7 @@ Sony WH-1000XM5. The owner approved diagnostic driver testing on the mini PC.
 - The native WaveRT output opened at 48 kHz. The four-second native Bluetooth
   tone submitted 1,500 LDAC frames and was confirmed audible.
 - The native background service played Windows music from Headphones
-  (OpenLDAC Audio) with the desktop app closed.
+  (serein Audio) with the desktop app closed.
 - After packet batching and pacing changes, the listener reported steady
   playback and good sound. Windows volume and mute both controlled the XM5.
 
@@ -72,6 +72,6 @@ signed. After the reconnect passed, both kernel services were enabled for Plug a
 does not establish acceptance on other machines.
 
 The current installed service is OpenLDACNativeLab under Program Files. It uses
-the dedicated OpenLDAC render endpoint rather than capturing unrelated default
+the dedicated serein render endpoint rather than capturing unrelated default
 outputs. The service executable directory allows writes only by Administrators
 and Local System.

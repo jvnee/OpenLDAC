@@ -1,4 +1,4 @@
-# OpenLDAC 0.1.0 preview 4
+# serein 0.1.0 preview 4
 
 Experimental native LDAC playback for Windows 11 x64. This build still requires
 Test Mode with Secure Boot off; the drivers are locally test-signed and the EXE
@@ -7,13 +7,16 @@ Microsoft production signature.
 
 ## Downloads
 
-- **OpenLDAC-Setup-0.1.0-preview.4.exe**: native LDAC. Keeps the Windows Bluetooth
+- **Native setup EXE**: native LDAC. Keeps the Windows Bluetooth
   radio driver, pairing and app-closed playback. Start here.
-- **OpenLDAC-USB-0.1.0-preview.4.zip**: separate experimental USB app with LDAC,
+- **USB app ZIP**: separate experimental USB app with LDAC,
   SBC, SBC XQ, aptX, aptX HD, Opus Android and Opus PipeWire. Requires WinUSB
   takeover. Do not run its driver handoff while native playback is installed.
 - **SETUP.md**: the native setup and removal guide.
 - **SHA256SUMS.txt**: download fingerprints for both packages.
+
+The project is now named serein. Existing packages retain their earlier branding
+until the replacement builds complete acceptance testing.
 
 ## Changes
 
@@ -72,6 +75,6 @@ music, volume/mute and reconnect tests are the only confirmed hardware combinati
 Other LDAC devices and Windows laptop radios use generic discovery and binding;
 this does not establish compatibility with every chip or headset.
 
-[Setup guide](https://github.com/jvnee/OpenLDAC/blob/main/docs/SETUP.md) ·
-[Compatibility](https://github.com/jvnee/OpenLDAC/blob/main/docs/COMPATIBILITY.md) ·
-[Third-party codec sources](https://github.com/jvnee/OpenLDAC/blob/main/docs/CODEC_LICENSES.md)
+[Setup guide](https://github.com/jvnee/serein/blob/main/docs/SETUP.md) ·
+[Compatibility](https://github.com/jvnee/serein/blob/main/docs/COMPATIBILITY.md) ·
+[Third-party codec sources](https://github.com/jvnee/serein/blob/main/docs/CODEC_LICENSES.md)

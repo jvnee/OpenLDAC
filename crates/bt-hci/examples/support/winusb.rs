@@ -406,12 +406,10 @@ impl Interface {
                         .ok_or("No new Bluetooth link key was reported")?;
                     store.save(&key, replace_existing)?;
                     println!("OPENLDAC_BOND_SAVED");
-                    println!("Paired and saved the OpenLDAC bond using Windows DPAPI.");
+                    println!("Paired and saved the serein bond using Windows DPAPI.");
                 } else if let Some(key) = saved_key {
                     session.authenticate(address, Some(key))?;
-                    println!(
-                        "Authenticated and encrypted the Classic link using the OpenLDAC bond."
-                    );
+                    println!("Authenticated and encrypted the Classic link using the serein bond.");
                 }
                 session.discover(playback)
             })();
@@ -545,7 +543,7 @@ fn confirm_new_pairing() -> Result<(), String> {
     println!(
         "Pairing can replace the headset's saved bond for this adapter. Windows may need to pair again afterward."
     );
-    print!("Type yes to pair this headset with OpenLDAC: ");
+    print!("Type yes to pair this headset with serein: ");
     io::stdout().flush().map_err(|error| error.to_string())?;
     let mut answer = String::new();
     input
@@ -645,7 +643,7 @@ pub fn probe(
             let limits = acl_limits.ok_or("Controller ACL buffer limits unavailable.")?;
             let key = usb.bond_store(&pipe, &mut events, address)?.load()?;
             if key.is_none() && playback.is_some() {
-                return Err("Playback needs an OpenLDAC bond. Use --pair first.".into());
+                return Err("Playback needs an serein bond. Use --pair first.".into());
             }
             usb.probe_acl(
                 &pipe,
@@ -663,7 +661,10 @@ pub fn probe(
             let limits = acl_limits.ok_or("Controller ACL buffer limits unavailable.")?;
             let store = usb.bond_store(&pipe, &mut events, address)?;
             if !replace_existing && store.load()?.is_some() {
-                return Err("Already paired with OpenLDAC. Use --avdtp to authenticate with the saved bond.".into());
+                return Err(
+                    "Already paired with serein. Use --avdtp to authenticate with the saved bond."
+                        .into(),
+                );
             }
             if !approved {
                 confirm_new_pairing()?;
