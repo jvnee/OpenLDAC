@@ -12,15 +12,27 @@ pub struct PlaybackBuffer {
 }
 
 impl PlaybackBuffer {
-    pub fn new(sample_rate: u32) -> Self {
-        Self {
-            frames: VecDeque::new(),
-            reserve: (sample_rate as usize / 25).max(1),
-            limit: (sample_rate as usize / 8).max(1),
+    pub fn with_limits(sample_rate: u32, reserve_ms: u32, limit_ms: u32) -> Option<Self> {
+        if !(1..=384_000).contains(&sample_rate)
+            || reserve_ms == 0
+            || reserve_ms > limit_ms
+            || limit_ms > 250
+        {
+            return None;
+        }
+        let reserve = (sample_rate as usize * reserve_ms as usize / 1000).max(1);
+        let limit = (sample_rate as usize * limit_ms as usize / 1000).max(reserve);
+        Some(Self {
+            frames: VecDeque::with_capacity(limit),
+            reserve,
+            limit,
             ready: false,
             clock_reset: false,
             discarded: 0,
-        }
+        })
+    }
+    pub fn new(sample_rate: u32) -> Self {
+        Self::with_limits(sample_rate.clamp(1, 384_000), 40, 125).expect("valid default reserve")
     }
 
     pub fn capture_queue(&mut self) -> &mut VecDeque<[f64; 2]> {
@@ -74,6 +86,25 @@ impl PlaybackBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latency_reserve_is_real_and_invalid_sizes_are_rejected() {
+        let mut buffer = PlaybackBuffer::with_limits(48_000, 15, 75).unwrap();
+        let mut hop = [[0.0; 2]; 128];
+        buffer.capture_queue().extend([[0.5; 2]; 719]);
+        assert!(!buffer.read(&mut hop));
+        buffer.capture_queue().push_back([0.5; 2]);
+        assert!(buffer.read(&mut hop));
+        for (rate, reserve, limit) in [
+            (0, 15, 75),
+            (48_000, 0, 75),
+            (48_000, 80, 75),
+            (48_000, 40, u32::MAX),
+            (u32::MAX, 40, 125),
+        ] {
+            assert!(PlaybackBuffer::with_limits(rate, reserve, limit).is_none());
+        }
+    }
 
     #[test]
     fn burst_capture_does_not_insert_silence_between_packets() {

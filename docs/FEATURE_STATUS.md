@@ -1,16 +1,30 @@
 # Feature status
 
-The native installer currently encodes LDAC at its 990 preset. Other implemented
-codec choices belong to the separate USB app; see the codec table in the README.
+The published installer is `v0.1.0-preview.4`. It uses the 990 kbps LDAC preset.
+Source changes are tested locally before the release files are replaced.
 
-AAC, LHDC V5, aptX Adaptive, aptX Adaptive LL, aptX LL, FastStream, LC3, LE Audio
-and Auracast are not implemented. The native bitrate picker, adaptive native LDAC
-quality, battery telemetry and silent driver updates remain open.
+## Native Windows playback
 
-Native headset play/pause/track gestures and sleep/resume still need acceptance
-tests. Update checks notify and open the official download page. They do not run
-downloaded code silently. The native diagnostic viewer reads profile-level
-Windows events; Windows manages AFH, and raw HCI capture is not exposed there.
+The local build adds automatic LDAC quality, manual quality selection, saved
+device preferences, latency presets and playback controls in a compact tray panel.
+Automatic quality responds to delivery delays and buffer interruptions. Windows
+does not expose signal strength through this profile. See [playback settings](PLAYBACK.md).
 
-Only the WH-1000XM5 and UGREEN Barrot combination has passed the native listening
-tests. Other headsets and radios need physical testing.
+The desktop app reads the Windows battery report and completed three-second
+throughput measurements. Compatibility reports can be reviewed, copied or saved;
+sharing is optional. The controls communicate with the installed service without
+an administrator prompt. Setup and removal still require administrator access.
+
+These additions have automated coverage. Listening tests for live quality
+transitions and each latency preset remain open. The older native playback build
+passed Windows volume/mute, headset media controls, service restart, adapter
+removal and sleep/resume checks on the WH-1000XM5/UGREEN Barrot combination.
+Other headphones and radios need physical testing.
+
+## Other codecs and tools
+
+The separate USB app implements the codecs listed in the README. AAC, LHDC V5,
+aptX Adaptive/LL, aptX LL, FastStream, LC3, LE Audio and Auracast are not implemented.
+Update checks open the official download page; they do not install drivers
+silently. Windows manages AFH. The native diagnostic viewer exposes profile
+events, without raw HCI capture or radio controls.

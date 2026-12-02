@@ -24,6 +24,17 @@ internal sealed class DesktopCompanion : IDisposable {
     readonly DispatcherTimer statusTimer;
     readonly Forms.ToolStripMenuItem trayStatus;
     readonly Forms.ToolStripMenuItem trayBattery;
+    readonly PlaybackPanel playbackPanel;
+    PlaybackPanel compactPanel;
+    Window flyout;
+    TextBlock flyoutName, flyoutStatus, flyoutBattery, flyoutRate;
+    PlaybackControlReply controls = new PlaybackControlReply { Error = "Waiting for playback controls." };
+    bool controlBusy;
+    bool nativeReady;
+    string controlMessage;
+    DateTime retryRequestedAt;
+    bool retryPending;
+    Border flyoutBatteryFill, flyoutBatteryBadge;
     PlaybackStatus snapshot = new PlaybackStatus();
     DateTime nextBattery, nextPoll;
     string peerIdentity;
@@ -36,6 +47,8 @@ internal sealed class DesktopCompanion : IDisposable {
         this.window = window;
         this.installed = installed;
         this.setupBusy = setupBusy ?? (() => false);
+        playbackPanel = new PlaybackPanel(SavePreferences, RetryPlayback, false);
+        ((Border)window.FindName("SettingsHost")).Child = playbackPanel.View;
         tray = new Forms.NotifyIcon {
             Text = "OpenLDAC",
             Icon = System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location),
@@ -54,16 +67,18 @@ internal sealed class DesktopCompanion : IDisposable {
         menu.Items.Add("Open OpenLDAC", null, (s, e) => Show());
         menu.Items.Add("Windows sound", null, (s, e) => Open("ms-settings:sound"));
         menu.Items.Add("Diagnostics", null, async (s, e) => await ShowDiagnostics());
+        menu.Items.Add("Compatibility report", null, (s, e) => ShowCompatibility());
         menu.Items.Add("Check for updates", null, async (s, e) => await CheckUpdates(true));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit app", null, (s, e) => { quitting = true; window.Close(); });
         tray.ContextMenuStrip = menu;
-        tray.DoubleClick += (s, e) => Show();
+        tray.MouseUp += (s, e) => { if (e.Button == Forms.MouseButtons.Left) ShowFlyout(); };
         window.Closing += Closing;
         window.Closed += (s, e) => Dispose();
         window.StateChanged += (s, e) => { if (window.WindowState == WindowState.Minimized) window.Hide(); };
         ((Button)window.FindName("Diagnostics")).Click += async (s, e) => await ShowDiagnostics();
         ((Button)window.FindName("Updates")).Click += async (s, e) => await CheckUpdates(true);
+        ((Button)window.FindName("Compatibility")).Click += (s, e) => ShowCompatibility();
         ((Button)window.FindName("MinimizeTray")).Click += (s, e) => window.Hide();
         ((Button)window.FindName("Refresh")).Click += async (s, e) => { nextBattery = nextPoll = DateTime.MinValue; await RefreshStatus(); };
         ((ComboBox)window.FindName("Headphones")).SelectionChanged += async (s, e) => {
@@ -84,24 +99,38 @@ internal sealed class DesktopCompanion : IDisposable {
         try {
             var selected = ((ComboBox)window.FindName("Headphones")).SelectedItem as OpenLdacDeviceSetup.Headset;
             string selectedIdentity = selected == null ? null : selected.Instance;
+            string previousIdentity = peerIdentity;
             bool readBattery = DateTime.UtcNow >= nextBattery;
             var result = await Task.Run(() => {
                 var playback = PlaybackStatus.Read();
                 var bound = OpenLdacDeviceSetup.BoundHeadset();
                 string identity = bound != null ? bound.Instance : selectedIdentity;
                 bool linked = HeadphoneBattery.Connected(identity);
-                if (!linked) { playback.Kbps = null; playback.SampleRate = null; }
-                int? level = readBattery && linked ? HeadphoneBattery.Read(identity) : null;
-                return Tuple.Create(playback, identity, linked, level);
+                bool ready = bound != null && OpenLdacDeviceSetup.HasRenderOutput();
+                if (!linked || !ready) { playback.Kbps = null; playback.SampleRate = null; }
+                int? level = (readBattery || identity != previousIdentity) && linked ? HeadphoneBattery.Read(identity) : null;
+                return Tuple.Create(playback, identity, linked, level, bound, ready);
             });
             if (disposed) return;
             var current = ((ComboBox)window.FindName("Headphones")).SelectedItem as OpenLdacDeviceSetup.Headset;
             if ((current == null ? null : current.Instance) != selectedIdentity) { nextPoll = DateTime.MinValue; return; }
             snapshot = result.Item1;
-            if (peerIdentity != result.Item2) { battery = null; nextBattery = DateTime.MinValue; }
+            nativeReady = result.Item6;
+            bool identityChanged = peerIdentity != result.Item2;
+            if (identityChanged) { battery = null; nextBattery = DateTime.MinValue; }
             peerIdentity = result.Item2;
             connected = result.Item3;
-            if (readBattery || !connected) { battery = result.Item4; nextBattery = DateTime.UtcNow.AddSeconds(20); }
+            if (readBattery || identityChanged || !connected) { battery = result.Item4; nextBattery = DateTime.UtcNow.AddSeconds(20); }
+            if (result.Item5 != null) {
+                ((TextBlock)window.FindName("InstalledHeadphones")).Text = result.Item5.Name;
+                ((TextBlock)window.FindName("Adapter")).Text = "Adapter: " + result.Item5.Adapter + ". Windows manages this radio.";
+            }
+            if (!controlBusy && nativeReady) {
+                controls = await PlaybackControlClient.Exchange(0, PlaybackControlClient.DeviceKey(peerIdentity), new PlaybackPreferences());
+                if (controls.Available && (!retryPending || (controls.Phase == 2 && snapshot.MeasuredAt >= retryRequestedAt))) { controlMessage = null; retryPending = false; }
+            }
+            else if (!nativeReady) controls = new PlaybackControlReply { Error = "Native playback setup is not ready. Review playback setup below." };
+            if (disposed) return;
             PaintStatus();
         } catch (Exception) {
             // A removed adapter or restricted log must not crash the desktop app.
@@ -111,23 +140,35 @@ internal sealed class DesktopCompanion : IDisposable {
             polling = false;
             // Leave margin for the timer tick; a full three-second gate on a
             // three-second timer would skip every other tick after the read.
-            nextPoll = DateTime.UtcNow.AddSeconds(window.IsVisible ? 2.5 : 11.5);
+            nextPoll = DateTime.UtcNow.AddSeconds(window.IsVisible || (flyout != null && flyout.IsVisible) ? 2.5 : 11.5);
         }
     }
 
     void PaintStatus() {
         DateTime now = DateTime.UtcNow;
-        bool streaming = connected && snapshot.Current(now);
+        bool streaming = nativeReady && connected && snapshot.Current(now);
+        if (controls.Available && (controls.Phase != 2 || !controls.Preferences.Enabled || retryPending)) streaming = false;
         string status = streaming ? "Streaming" : snapshot.Error != null ? "Status unavailable" : connected ? "Connected in Windows" : snapshot.ServiceRunning ? "Waiting for headphones" : snapshot.Service == "Not installed" ? "Ready to set up" : "Playback service stopped";
+        if (controls.Available && controls.Preferences.Enabled && !streaming) {
+            status = controls.Phase == 3 ? (snapshot.RecoveryMessage == null ? "Reconnecting audio" : "Playback needs attention") : controls.Phase == 1 || retryPending ? "Connecting audio" : connected ? "Ready for audio" : "Waiting for headphones";
+        }
         ((TextBlock)window.FindName("ConnectionState")).Text = status;
         ((TextBlock)window.FindName("MeasuredRate")).Text = streaming ? snapshot.Rate(now) : "—";
         ((TextBlock)window.FindName("CurrentCodec")).Text = streaming ? "LDAC" : "—";
         ((TextBlock)window.FindName("CurrentFormat")).Text = streaming && snapshot.SampleRate.HasValue ? (snapshot.SampleRate.Value / 1000.0).ToString("0.#") + " kHz stereo" : "—";
-        ((TextBlock)window.FindName("TimingStatus")).Text = snapshot.Timing(now);
+        ((TextBlock)window.FindName("TimingStatus")).Text = streaming ? snapshot.Timing(now) : "Waiting for playback";
         ((TextBlock)window.FindName("MeasurementNote")).Text = streaming ? "Codec payload · three-second average · updates every three seconds" : "No current throughput measurement. Start audio through OpenLDAC Audio.";
-        if (!setupBusy() && snapshot.ServiceRunning) {
+        if (!setupBusy() && snapshot.ServiceRunning && nativeReady) {
             ((TextBlock)window.FindName("State")).Text = streaming ? "Playing through Windows Bluetooth." : "Native playback is ready.";
             ((TextBlock)window.FindName("Detail")).Text = streaming ? "Windows volume and media controls stay available. The app can stay closed." : "Choose Headphones (OpenLDAC Audio) in Windows Sound. Playback reconnects in the background.";
+        }
+        if (!setupBusy() && controls.Available && controls.Preferences.Enabled && (controls.Phase == 1 || controls.Phase == 3 || retryPending)) {
+            ((TextBlock)window.FindName("State")).Text = "Reconnecting playback.";
+            ((TextBlock)window.FindName("Detail")).Text = snapshot.RecoveryMessage ?? "The service is reconnecting in the background. Open Diagnostics if playback does not return.";
+        }
+        if (!setupBusy() && snapshot.ServiceRunning && !nativeReady) {
+            ((TextBlock)window.FindName("State")).Text = "Native playback needs recovery.";
+            ((TextBlock)window.FindName("Detail")).Text = "The headset profile or OpenLDAC audio output is missing. Open playback setup to review recovery options.";
         }
         var badge = (Border)window.FindName("BatteryBadge");
         string batteryText = battery.HasValue ? battery.Value + "% reported by Windows" : "Windows has not reported a battery level for these headphones.";
@@ -146,6 +187,96 @@ internal sealed class DesktopCompanion : IDisposable {
         trayStatus.Text = status + (streaming ? " · LDAC " + snapshot.Rate(now) + " kbps" : "");
         trayBattery.Text = battery.HasValue ? "Battery " + battery.Value + "% · Windows report" : "Battery unavailable";
         tray.Text = ("OpenLDAC · " + status).Substring(0, Math.Min(63, ("OpenLDAC · " + status).Length));
+        if (controls.Available && !controls.Preferences.Enabled) {
+            ((TextBlock)window.FindName("ConnectionState")).Text = "Playback paused";
+            ((TextBlock)window.FindName("State")).Text = "Automatic playback is paused.";
+            ((TextBlock)window.FindName("Detail")).Text = "Resume playback below or from the tray. Your settings are saved for these headphones.";
+            trayStatus.Text = "Playback paused"; tray.Text = "OpenLDAC · Playback paused";
+        }
+        playbackPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage);
+        PaintFlyout();
+    }
+
+    async Task SavePreferences(PlaybackPreferences preferences) {
+        if (controlBusy || !controls.Available || disposed) return;
+        controlBusy = true; controlMessage = "Saving settings…"; PaintStatus();
+        retryPending = false;
+        bool latencyChanged = preferences.Latency != controls.Preferences.Latency;
+        try {
+            controls = await PlaybackControlClient.Exchange(1, controls.Key, preferences);
+            controlMessage = controls.Available ? null : controls.Error;
+            if (controls.Available && preferences.Enabled && latencyChanged) { retryPending = true; retryRequestedAt = DateTime.UtcNow; controlMessage = "Reconnecting audio with the new latency preset…"; }
+        } finally { controlBusy = false; if (!disposed) PaintStatus(); nextPoll = DateTime.MinValue; }
+    }
+    async Task RetryPlayback() {
+        if (controlBusy || !controls.Available || disposed) return;
+        controlBusy = true; controlMessage = "Requesting a fresh audio connection…"; PaintStatus();
+        try {
+            controls = await PlaybackControlClient.Exchange(2, controls.Key, controls.Preferences);
+            retryPending = controls.Available; retryRequestedAt = DateTime.UtcNow;
+            controlMessage = controls.Available ? "Reconnecting audio. Waiting for fresh playback measurements." : controls.Error;
+        } finally { controlBusy = false; if (!disposed) PaintStatus(); nextPoll = DateTime.MinValue; }
+    }
+
+    void PaintFlyout() {
+        if (flyout == null) return;
+        flyoutName.Text = ((TextBlock)window.FindName("InstalledHeadphones")).Text;
+        flyoutStatus.Text = ((TextBlock)window.FindName("ConnectionState")).Text;
+        flyoutBattery.Text = battery.HasValue ? battery.Value.ToString() : "—";
+        flyoutBatteryFill.Width = (battery ?? 0) * .42;
+        flyoutBatteryBadge.ToolTip = battery.HasValue ? battery.Value + "% reported by Windows" : "Battery unavailable";
+        System.Windows.Automation.AutomationProperties.SetName(flyoutBatteryBadge, battery.HasValue ? "Battery " + battery.Value + " percent" : "Battery unavailable");
+        flyoutRate.Text = ((TextBlock)window.FindName("MeasuredRate")).Text + " kbps";
+        compactPanel.Update(controls, controlBusy, controlMessage ?? snapshot.RecoveryMessage);
+    }
+    void ShowFlyout() {
+        if (disposed || setupBusy()) return;
+        if (flyout == null) {
+            flyout = new Window { Width = 390, SizeToContent = SizeToContent.Height, MaxHeight = 760,
+                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
+                Background = Brushes.Transparent, Foreground = Brushes.WhiteSmoke, ShowInTaskbar = false,
+                Resources = window.Resources, FontFamily = window.FontFamily, Title = "OpenLDAC playback" };
+            var content = new StackPanel { Margin = new Thickness(22) };
+            flyoutStatus = new TextBlock { FontSize = 12, Foreground = Brushes.Silver };
+            flyoutName = new TextBlock { FontSize = 23, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 9, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+            flyoutBattery = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            flyoutBatteryFill = new Border { Background = Brushes.DimGray, CornerRadius = new CornerRadius(6), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
+            var batteryGrid = new Grid(); batteryGrid.Children.Add(flyoutBatteryFill); batteryGrid.Children.Add(flyoutBattery);
+            flyoutBatteryBadge = new Border { Width = 44, Height = 23, BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(48, 48, 48)), CornerRadius = new CornerRadius(7), Child = batteryGrid, HorizontalAlignment = HorizontalAlignment.Right };
+            var header = new DockPanel(); DockPanel.SetDock(flyoutBatteryBadge, Dock.Right); header.Children.Add(flyoutBatteryBadge); header.Children.Add(flyoutStatus);
+            flyoutRate = new TextBlock { FontSize = 20, Margin = new Thickness(0, 13, 0, 17) };
+            content.Children.Add(header); content.Children.Add(flyoutName); content.Children.Add(flyoutRate);
+            compactPanel = new PlaybackPanel(SavePreferences, RetryPlayback, true); content.Children.Add(compactPanel.View);
+            var open = new Button { Content = "Open settings", Margin = new Thickness(0, 18, 0, 0) };
+            open.Click += (s, e) => { flyout.Hide(); Show(); }; content.Children.Add(open);
+            var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            flyout.Content = new Border { CornerRadius = new CornerRadius(22), BorderBrush = new SolidColorBrush(Color.FromRgb(74, 74, 74)), BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(26, 26, 26)), Child = scroll };
+            flyout.Deactivated += (s, e) => { if (!disposed && flyout != null) flyout.Hide(); };
+            flyout.PreviewKeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Escape) { flyout.Hide(); e.Handled = true; } };
+        }
+        if (flyout.IsVisible) { flyout.Hide(); return; }
+        PaintFlyout(); flyout.BeginAnimation(UIElement.OpacityProperty, null); flyout.Opacity = 0; flyout.Show(); flyout.UpdateLayout();
+        var cursor = Forms.Control.MousePosition; var area = Forms.Screen.FromPoint(cursor).WorkingArea;
+        var source = PresentationSource.FromVisual(flyout); var transform = source.CompositionTarget.TransformFromDevice;
+        Point start = transform.Transform(new Point(area.Left, area.Top)), end = transform.Transform(new Point(area.Right, area.Bottom));
+        Point anchor = transform.Transform(new Point(cursor.X, cursor.Y));
+        flyout.MaxHeight = Math.Max(100, Math.Min(760, end.Y - start.Y - 16));
+        flyout.Width = Math.Max(100, Math.Min(390, end.X - start.X - 16));
+        flyout.UpdateLayout();
+        flyout.Left = Math.Max(start.X + 8, Math.Min(end.X - flyout.ActualWidth - 8, anchor.X - flyout.ActualWidth + 24));
+        flyout.Top = Math.Max(start.Y + 8, Math.Min(end.Y - flyout.ActualHeight - 8, anchor.Y - flyout.ActualHeight - 12));
+        flyout.Opacity = 1;
+        if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
+            flyout.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)) { FillBehavior = FillBehavior.Stop });
+        flyout.Activate(); nextPoll = DateTime.MinValue; var refresh = RefreshStatus();
+    }
+
+    void ShowCompatibility() {
+        if (disposed || setupBusy()) return;
+        Show();
+        OpenLdacDeviceSetup.Headset headset = null;
+        try { headset = OpenLdacDeviceSetup.BoundHeadset(); } catch (Exception) { }
+        CompatibilityReport.Show(window, headset, battery, snapshot, controls);
     }
 
     void Closing(object sender, System.ComponentModel.CancelEventArgs args) {
@@ -247,7 +378,7 @@ internal sealed class DesktopCompanion : IDisposable {
             dialog.Content = root;
             string report = "";
             Action paint = () => {
-                DateTime now = DateTime.UtcNow; bool current = connected && snapshot.Current(now);
+                DateTime now = DateTime.UtcNow; bool current = connected && snapshot.Current(now) && (!controls.Available || (controls.Phase == 2 && controls.Preferences.Enabled && !retryPending));
                 fields[0].Text = current ? snapshot.Rate(now) + " kbps" : "Unavailable";
                 fields[1].Text = snapshot.Service;
                 fields[2].Text = current ? snapshot.Underruns + " underruns · " + snapshot.ClockResets + " resets" : "Unavailable";
@@ -285,6 +416,7 @@ internal sealed class DesktopCompanion : IDisposable {
         window.Closing -= Closing;
         updateTimer.Stop();
         statusTimer.Stop();
+        if (flyout != null) { flyout.Close(); flyout = null; }
         tray.Visible = false;
         var icon = tray.Icon;
         var menu = tray.ContextMenuStrip;

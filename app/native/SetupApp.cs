@@ -97,23 +97,29 @@ class OpenLdacSetup {
     }
     static void Open(string destination) { Process.Start(new ProcessStartInfo(destination) { UseShellExecute=true }); }
     static void ExportPreview(string path) {
+        var host = (Border)window.FindName("SettingsHost");
+        if (host.Child == null) {
+            var panel = new PlaybackPanel(value => Task.FromResult(0), () => Task.FromResult(0), false);
+            panel.Update(new PlaybackControlReply { Error = "Connect the local playback service to load saved settings." }, false, null);
+            host.Child = panel.View;
+        }
         // Render the actual view, without a desktop capture, cursor, or non-client chrome.
         var content = (FrameworkElement)window.Content;
         window.Content = null;
         var surface = new Border {
-            Width = 760, Height = 820,
+            Width = 760, Height = 950,
             Resources = window.Resources,
             CornerRadius = new CornerRadius(24),
-            Clip = new RectangleGeometry(new Rect(0, 0, 760, 820), 24, 24),
+            Clip = new RectangleGeometry(new Rect(0, 0, 760, 950), 24, 24),
             Background = new SolidColorBrush(Color.FromRgb(20, 20, 20)),
             Child = content
         };
         System.Windows.Documents.TextElement.SetForeground(surface, window.Foreground);
         System.Windows.Documents.TextElement.SetFontFamily(surface, window.FontFamily);
-        surface.Measure(new Size(760, 820));
-        surface.Arrange(new Rect(0, 0, 760, 820));
+        surface.Measure(new Size(760, 950));
+        surface.Arrange(new Rect(0, 0, 760, 950));
         surface.UpdateLayout();
-        var bitmap = new RenderTargetBitmap(1140, 1230, 144, 144, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap(1140, 1425, 144, 144, PixelFormats.Pbgra32);
         bitmap.Render(surface);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));

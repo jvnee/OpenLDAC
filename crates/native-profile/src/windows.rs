@@ -34,6 +34,8 @@ use windows_sys::{
 
 use crate::{Channel, ChannelMtu, L2capLink, MAX_L2CAP_MTU, validate_mtu};
 
+pub mod control;
+
 const INTERFACE: GUID = GUID::from_u128(0x20ed7d8d_b7fe_443b_9ccd_8e7572febb87);
 const ABI: u32 = 1;
 const OPEN: u32 = 0x22e004;
@@ -123,6 +125,7 @@ unsafe extern "system" fn profile_changed(
 pub struct WindowsLink {
     file: File,
     shutdown: Option<&'static AtomicBool>,
+    key: u64,
 }
 
 impl WindowsLink {
@@ -138,23 +141,41 @@ impl WindowsLink {
         let paths = interfaces()?;
         let [path] = paths.as_slice() else {
             return Err(io::Error::new(
-                io::ErrorKind::NotFound,
+                if paths.is_empty() {
+                    io::ErrorKind::NotFound
+                } else {
+                    io::ErrorKind::InvalidInput
+                },
                 "connect exactly one headset with the OpenLDAC native test profile bound",
             ));
         };
+        let key = crate::playback::device_key(&path.to_string_lossy()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the native profile has no valid headset identity",
+            )
+        })?;
         OpenOptions::new()
             .read(true)
             .write(true)
             .share_mode(0)
             .custom_flags(FILE_FLAG_OVERLAPPED)
             .open(path)
-            .map(|file| Self { file, shutdown })
+            .map(|file| Self {
+                file,
+                shutdown,
+                key,
+            })
             .map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!("Open native Bluetooth profile: {error}"),
                 )
             })
+    }
+
+    pub fn device_key(&self) -> u64 {
+        self.key
     }
 
     fn request(&self, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
@@ -426,6 +447,7 @@ fn shutdown_prevents_new_driver_operations() {
     let link = WindowsLink {
         file: File::open(std::env::current_exe().unwrap()).unwrap(),
         shutdown: Some(&STOPPING),
+        key: 1,
     };
     for code in [OPEN, SEND, RECEIVE, POLL] {
         let error = link.request(code, &[], &mut []).unwrap_err();

@@ -12,6 +12,7 @@ public static class OpenLdacDeviceSetup {
         public string Instance { get; set; }
         public string Name { get; set; }
         public string Adapter { get; set; }
+        public string AdapterHardwareId { get; set; }
         public override string ToString() { return Name; }
     }
     const string SinkPrefix = "BTHENUM\\{0000110B-0000-1000-8000-00805F9B34FB}";
@@ -127,7 +128,7 @@ public static class OpenLdacDeviceSetup {
                 Check(SetupDiGetDeviceInstanceIdW(set,ref device,id,(uint)id.Capacity,out needed),"Read Bluetooth audio identity");
                 if(!id.ToString().StartsWith(SinkPrefix,StringComparison.OrdinalIgnoreCase)) continue;
                 string name=Property(set,ref device,12); if(name.Length==0) name=Property(set,ref device,0);
-                string adapter="Windows Bluetooth"; uint node=device.DevInst;
+                string adapter="Windows Bluetooth", adapterHardwareId=""; uint node=device.DevInst;
                 // Walk only this audio child's parent chain; never choose an unrelated radio.
                 for(int depth=0;depth<12;depth++) {
                     uint parent; if(CM_Get_Parent(out parent,node,0)!=0) break; node=parent;
@@ -138,6 +139,8 @@ public static class OpenLdacDeviceSetup {
                         }
                     }
                     if(parentId.ToString().StartsWith("USB\\VID_",StringComparison.OrdinalIgnoreCase)) {
+                        var hardware = Regex.Match(parentId.ToString(), @"^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", RegexOptions.IgnoreCase);
+                        if (hardware.Success) adapterHardwareId = hardware.Groups[1].Value.ToUpperInvariant() + ":" + hardware.Groups[2].Value.ToUpperInvariant();
                         using(var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Enum\\"+parentId)) {
                             if(key!=null) { string label=Convert.ToString(key.GetValue("FriendlyName")??key.GetValue("DeviceDesc")); int separator=label.LastIndexOf(';'); adapter=separator>=0?label.Substring(separator+1):label; }
                         }
@@ -145,7 +148,7 @@ public static class OpenLdacDeviceSetup {
                     }
                 }
                 string paired=PairedName(id.ToString()); if(paired.Length>0) name=paired;
-                result.Add(new Headset{Instance=id.ToString(),Name=name.Length==0?"Bluetooth audio device":name,Adapter=adapter});
+                result.Add(new Headset{Instance=id.ToString(),Name=name.Length==0?"Bluetooth audio device":name,Adapter=adapter,AdapterHardwareId=adapterHardwareId});
             }
         } finally { SetupDiDestroyDeviceInfoList(set); }
         return result.ToArray();

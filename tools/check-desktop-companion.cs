@@ -26,6 +26,9 @@ internal static class CheckDesktopCompanion {
         Assert(NativeDiagnostics.Read().Contains("Playback service:"));
         CheckBattery();
         CheckMeasurements();
+        CheckPlaybackControls();
+        CheckPreferencePanel();
+        CheckCompatibilityReport();
         if (args.Length == 1 && File.Exists(args[0])) CheckView(args[0]);
         if (args.Length == 1 && args[0] == "--live") {
             var headset = OpenLdacDeviceSetup.BoundHeadset();
@@ -35,6 +38,65 @@ internal static class CheckDesktopCompanion {
         }
         Console.WriteLine("Release ordering, untrusted metadata rejection, and diagnostic redaction passed.");
         return 0;
+    }
+    static void CheckPreferencePanel() {
+        PlaybackPreferences saved = null; int saves = 0;
+        var panel = new PlaybackPanel(value => { saved = value; saves++; return System.Threading.Tasks.Task.FromResult(0); }, () => System.Threading.Tasks.Task.FromResult(0), false);
+        var reply = new PlaybackControlReply { Available = true, Key = 17, EffectiveQuality = 1, Phase = 2 };
+        panel.Update(reply, false, null);
+        Assert(saves == 0);
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var quality = (RadioButton[])typeof(PlaybackPanel).GetField("quality", flags).GetValue(panel);
+        var latency = (RadioButton[])typeof(PlaybackPanel).GetField("latency", flags).GetValue(panel);
+        quality[1].IsChecked = true;
+        Assert(saves == 1 && saved.Mode == 1 && saved.Enabled);
+        panel.Update(reply, true, null);
+        Assert(quality[1].IsChecked == true && !quality[1].IsEnabled);
+        reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
+        latency[2].IsChecked = true;
+        Assert(saves == 2 && saved.Mode == 1 && saved.Latency == 2);
+        reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
+        var pause = (Button)typeof(PlaybackPanel).GetField("pause", flags).GetValue(panel);
+        pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(saves == 3 && !saved.Enabled);
+        reply.Preferences = saved.Copy(); panel.Update(reply, false, null);
+        Assert((string)pause.Content == "Resume playback");
+        Assert(!((Button)typeof(PlaybackPanel).GetField("reconnect", flags).GetValue(panel)).IsEnabled);
+        Console.WriteLine("Preference controls preserve pending selection, avoid saves on refresh and retain device settings across actions.");
+    }
+    static void CheckCompatibilityReport() {
+        var facts = new CompatibilityFacts { HeadphoneModel = "WH-1000XM5", AdapterId = "33FA:0010", WindowsBuild = "26100.1234", ListeningResult = "Steady", Battery = 90 };
+        string report = CompatibilityReport.Build(facts, new PlaybackStatus(), new PlaybackControlReply());
+        Assert(report.Contains("WH-1000XM5") && report.Contains("33FA:0010") && report.Contains("Steady"));
+        facts.HeadphoneModel = "C:" + @"\Users\Someone\private.txt";
+        facts.AdapterId = "01:23:45:67:89:AB";
+        facts.WindowsBuild = "machine-identity";
+        facts.ListeningResult = "arbitrary private text";
+        report = CompatibilityReport.Build(facts, new PlaybackStatus(), new PlaybackControlReply());
+        Assert(!report.Contains("Someone") && !report.Contains(facts.AdapterId) && !report.Contains("machine-identity") && !report.Contains("arbitrary private text"));
+        Assert(!report.Contains("Profile key") && !report.Contains("Recent events"));
+        foreach (string address in new[] { "0123456789AB", "device 01-23-45-67-89-AB", "01:23:45:67:89:AB" }) {
+            facts.HeadphoneModel = address;
+            Assert(!CompatibilityReport.Build(facts, new PlaybackStatus(), new PlaybackControlReply()).Contains(address));
+        }
+        Assert(CompatibilityReport.SuggestedModel("A person's custom headphones") == "");
+        Assert(CompatibilityReport.SuggestedModel("WH-1000XM5") == "WH-1000XM5");
+        Console.WriteLine("Compatibility reports include only allowlisted fields and omit personal identifiers and raw logs.");
+    }
+    static void CheckPlaybackControls() {
+        var settings = new PlaybackPreferences { Mode = 2, Latency = 1, Enabled = true };
+        byte[] request = PlaybackControlClient.Encode(1, 17, settings);
+        Assert(request.Length == 24 && request[4] == 1 && request[6] == 2 && request[7] == 1 && request[8] == 1);
+        Assert(BitConverter.ToUInt64(request, 16) == 17);
+        byte[] reply = new byte[32]; System.Text.Encoding.ASCII.GetBytes("OLDR").CopyTo(reply, 0);
+        reply[4] = 1; reply[6] = 2; reply[7] = 1; reply[8] = 1; reply[9] = 2; reply[10] = 2; BitConverter.GetBytes(17UL).CopyTo(reply, 16);
+        var parsed = PlaybackControlClient.Decode(reply, 17);
+        Assert(parsed.Available && parsed.Preferences.Mode == 2 && parsed.EffectiveQuality == 2);
+        Assert(!PlaybackControlClient.Decode(reply, 18).Available);
+        reply[12] = 1; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[12] = 0;
+        reply[7] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available);
+        Assert(PlaybackControlClient.DeviceKey("0123456789AB") == PlaybackControlClient.DeviceKey("bthenum\\dev_0123456789ab\\test"));
+        Console.WriteLine("Playback protocol and device-scoped reply validation passed.");
     }
     static void CheckView(string path) {
         Window window;
@@ -46,6 +108,7 @@ internal static class CheckDesktopCompanion {
         sample.ServiceRunning = true;
         type.GetField("snapshot", flags).SetValue(companion, sample);
         type.GetField("connected", flags).SetValue(companion, true);
+        type.GetField("nativeReady", flags).SetValue(companion, true);
         type.GetField("battery", flags).SetValue(companion, (int?)90);
         var paint = type.GetMethod("PaintStatus", flags);
         paint.Invoke(companion, null);
@@ -57,11 +120,29 @@ internal static class CheckDesktopCompanion {
         paint.Invoke(companion, null);
         Assert(((TextBlock)window.FindName("MeasuredRate")).Text == "—");
         sample.MeasuredAt = DateTime.UtcNow;
+        type.GetField("nativeReady", flags).SetValue(companion, false);
+        paint.Invoke(companion, null);
+        Assert(((TextBlock)window.FindName("MeasuredRate")).Text == "—");
+        Assert(((TextBlock)window.FindName("State")).Text.Contains("needs recovery"));
         type.GetField("connected", flags).SetValue(companion, false);
         type.GetField("battery", flags).SetValue(companion, null);
         paint.Invoke(companion, null);
         Assert(((TextBlock)window.FindName("CurrentCodec")).Text == "—");
         Assert(((TextBlock)window.FindName("BatteryValue")).Text == "—");
+        // Exercise the actual shared flyout with an explicit test snapshot.
+        type.GetField("polling", flags).SetValue(companion, true);
+        type.GetField("controls", flags).SetValue(companion, new PlaybackControlReply {
+            Available = true, Key = 17, Phase = 2, EffectiveQuality = 2,
+            Preferences = new PlaybackPreferences { Mode = 0, Latency = 0 }
+        });
+        type.GetMethod("ShowFlyout", flags).Invoke(companion, null);
+        var flyout = (Window)type.GetField("flyout", flags).GetValue(companion);
+        Assert(flyout.IsVisible && flyout.ActualWidth <= 390 && flyout.ActualHeight <= flyout.MaxHeight);
+        Assert(!flyout.ShowInTaskbar);
+        var compact = (PlaybackPanel)type.GetField("compactPanel", flags).GetValue(companion);
+        Assert(((Button)typeof(PlaybackPanel).GetField("pause", flags).GetValue(compact)).IsEnabled);
+        type.GetMethod("ShowFlyout", flags).Invoke(companion, null);
+        Assert(!flyout.IsVisible);
         var timer = (DispatcherTimer)type.GetField("statusTimer", flags).GetValue(companion);
         companion.Dispose(); companion.Dispose();
         Assert(!timer.IsEnabled);
@@ -110,6 +191,8 @@ internal static class CheckDesktopCompanion {
         Assert(PlaybackStatus.Parse(line.Replace("3.0 s", "0.0 s"), now) == null);
         Assert(PlaybackStatus.Parse("Configured bitrate 990 kbps", now) == null);
         Assert(PlaybackStatus.Parse(line.Replace("0 underruns", "1 underruns"), now).Underruns == 1);
+        Assert(PlaybackStatus.RecoveryHint("connect exactly one headset with the native profile") != null);
+        Assert(PlaybackStatus.RecoveryHint("an arbitrary private error") == null);
         Console.WriteLine("Battery identity isolation, hands-free siblings, invalid values, stale measurements and service state passed.");
     }
     static void Assert(bool condition) { if (!condition) throw new Exception("Desktop companion regression"); }

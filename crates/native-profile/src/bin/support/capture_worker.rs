@@ -14,11 +14,13 @@ use ldac_core::{
     Rate,
     encode::{Quality, Stereo},
 };
+use native_profile::playback::{Control, Latency};
 
 pub struct EncodedAudio {
     pub bytes: Vec<u8>,
     pub audible: bool,
     pub discontinuity: bool,
+    pub quality: Quality,
 }
 
 pub struct CaptureWorker {
@@ -40,7 +42,12 @@ struct CaptureCounters {
 }
 
 impl CaptureWorker {
-    pub fn start(endpoint: Option<String>, rates: &'static [u32]) -> io::Result<(Self, Rate)> {
+    pub fn start(
+        endpoint: Option<String>,
+        rates: &'static [u32],
+        control: Arc<Control>,
+        latency: Latency,
+    ) -> io::Result<(Self, Rate)> {
         let (sender, receiver) = mpsc::sync_channel(48);
         let (ready, format) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
@@ -85,8 +92,13 @@ impl CaptureWorker {
                     thread::sleep(Duration::from_millis(2));
                 }
                 let hop = usize::from(rate.samples_per_channel());
-                let mut encoder = Stereo::new(rate, Quality::Kbps990);
-                let mut buffer = PlaybackBuffer::new(rate.hertz());
+                let mut encoder = Stereo::new(rate, control.quality());
+                let mut buffer = PlaybackBuffer::with_limits(
+                    rate.hertz(),
+                    latency.capture_ms(),
+                    latency.maximum_pcm_ms(),
+                )
+                .expect("validated latency preset");
                 let mut pcm = [[0.0; 2]; 256];
                 let (mut left, mut right) = ([0.0; 256], [0.0; 256]);
                 let mut discontinuity = true;
@@ -134,6 +146,8 @@ impl CaptureWorker {
                         right[index] = r;
                         audible |= l.abs() > 0.00001 || r.abs() > 0.00001;
                     }
+                    let quality = control.quality();
+                    encoder.set_quality(quality);
                     let bytes = encoder
                         .encode(&left[..hop], &right[..hop])
                         .map_err(|error| io::Error::other(format!("LDAC encoder: {error:?}")))?;
@@ -141,6 +155,7 @@ impl CaptureWorker {
                         bytes,
                         audible,
                         discontinuity,
+                        quality,
                     }) {
                         Ok(()) => discontinuity = false,
                         Err(TrySendError::Full(_)) => {
@@ -187,6 +202,10 @@ impl CaptureWorker {
 
     pub fn activate(&self) {
         self.active.store(true, Ordering::Release);
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
     }
 
     pub fn diagnostics(&self) -> (u64, u64, u64, u64, u64, u64) {

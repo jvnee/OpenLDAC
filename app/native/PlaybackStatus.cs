@@ -12,6 +12,16 @@ internal sealed class PlaybackStatus {
     internal int? Underruns, ClockResets, SampleRate;
     internal string Service = "Not installed";
     internal string Error;
+    internal string RecoveryMessage;
+
+    internal static string RecoveryHint(string message) {
+        if (message == null) return null;
+        if (message.Contains("connect exactly one headset")) return "More than one native headset profile is configured. Review playback setup.";
+        if (message.Contains("did not advertise LDAC")) return "The headphones do not advertise LDAC for this audio format.";
+        if (message.Contains("Windows audio capture") || message.Contains("WASAPI")) return "The Windows audio output is unavailable. Check Windows Sound.";
+        if (message.StartsWith("Open native Bluetooth profile:", StringComparison.Ordinal)) return "The Bluetooth profile is unavailable. Check the adapter and playback setup.";
+        return null;
+    }
 
     internal bool Current(DateTime now) {
         TimeSpan age = now - MeasuredAt;
@@ -63,7 +73,7 @@ internal sealed class PlaybackStatus {
                         if (measurement == null) {
                             // A later failure or new session invalidates an old rate.
                             measurement = Parse(line, at);
-                            if (measurement == null) return result;
+                            if (measurement == null) { result.RecoveryMessage = RecoveryHint(line); return result; }
                         }
                         var format = Regex.Match(line, @"\AReady for buffered native LDAC at (44100|48000|88200|96000) Hz ");
                         if (format.Success) measurement.SampleRate = int.Parse(format.Groups[1].Value, CultureInfo.InvariantCulture);

@@ -1,0 +1,402 @@
+//! Playback preferences and delivery policy, independent of Windows I/O.
+
+use ldac_core::encode::Quality;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Mode {
+    #[default]
+    Auto,
+    High,
+    Balanced,
+    Stable,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Latency {
+    #[default]
+    Stable,
+    Balanced,
+    Responsive,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Settings {
+    pub mode: Mode,
+    pub latency: Latency,
+    pub enabled: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Auto,
+            latency: Latency::Stable,
+            enabled: true,
+        }
+    }
+}
+impl Settings {
+    pub fn encode(self) -> u32 {
+        u32::from_le_bytes([
+            1,
+            self.mode as u8,
+            self.latency as u8,
+            u8::from(self.enabled),
+        ])
+    }
+    pub fn decode(value: u32) -> Option<Self> {
+        let [version, mode, latency, enabled] = value.to_le_bytes();
+        if version != 1 || enabled > 1 {
+            return None;
+        }
+        Some(Self {
+            mode: match mode {
+                0 => Mode::Auto,
+                1 => Mode::High,
+                2 => Mode::Balanced,
+                3 => Mode::Stable,
+                _ => return None,
+            },
+            latency: match latency {
+                0 => Latency::Stable,
+                1 => Latency::Balanced,
+                2 => Latency::Responsive,
+                _ => return None,
+            },
+            enabled: enabled != 0,
+        })
+    }
+}
+impl Latency {
+    pub const fn capture_ms(self) -> u32 {
+        match self {
+            Self::Stable => 40,
+            Self::Balanced => 25,
+            Self::Responsive => 15,
+        }
+    }
+    pub const fn sender_ms(self) -> u32 {
+        match self {
+            Self::Stable => 32,
+            Self::Balanced => 20,
+            Self::Responsive => 10,
+        }
+    }
+    pub const fn maximum_pcm_ms(self) -> u32 {
+        match self {
+            Self::Stable => 125,
+            Self::Balanced => 100,
+            Self::Responsive => 75,
+        }
+    }
+}
+
+/// Opaque local profile key. It is not a credential or a cryptographic anonymizer.
+/// Reports deliberately exclude it as well as the underlying Bluetooth address.
+pub fn device_key(identity: &str) -> Option<u64> {
+    let identity = identity.to_ascii_uppercase();
+    let bytes = identity.as_bytes();
+    let address = if bytes.len() == 12 && bytes.iter().all(u8::is_ascii_hexdigit) {
+        bytes
+    } else {
+        bytes
+            .windows(12)
+            .enumerate()
+            .find_map(|(offset, candidate)| {
+                let before = &bytes[..offset];
+                let after = &bytes[offset + 12..];
+                let prefix = before.ends_with(b"&") || before.ends_with(b"DEV_");
+                let suffix =
+                    after.starts_with(b"_C") || after.starts_with(b"\\") || after.is_empty();
+                (prefix && suffix && candidate.iter().all(u8::is_ascii_hexdigit))
+                    .then_some(candidate)
+            })?
+    };
+    if address.iter().all(|byte| *byte == b'0') || address.iter().all(|byte| *byte == b'F') {
+        return None;
+    }
+    let hash = address.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    Some(hash.max(1))
+}
+
+pub const fn quality_code(quality: Quality) -> u8 {
+    match quality {
+        Quality::Kbps990 => 1,
+        Quality::Kbps660 => 2,
+        Quality::Kbps330 => 3,
+    }
+}
+pub const fn quality_from_code(code: u8) -> Option<Quality> {
+    match code {
+        1 => Some(Quality::Kbps990),
+        2 => Some(Quality::Kbps660),
+        3 => Some(Quality::Kbps330),
+        _ => None,
+    }
+}
+
+pub struct Adaptive {
+    mode: Mode,
+    ceiling: u8,
+    tier: u8,
+    weak: u8,
+    clear: u8,
+}
+impl Adaptive {
+    pub fn resume(mode: Mode, ceiling: Quality, previous: Quality) -> Self {
+        let mut policy = Self::new(mode, ceiling);
+        if mode == Mode::Auto {
+            policy.tier = quality_code(previous).max(policy.ceiling);
+        }
+        policy
+    }
+    pub fn new(mode: Mode, ceiling: Quality) -> Self {
+        let ceiling = quality_code(ceiling);
+        Self {
+            mode,
+            ceiling,
+            tier: (mode as u8).max(1).max(ceiling),
+            weak: 0,
+            clear: 0,
+        }
+    }
+    pub fn quality(&self) -> Quality {
+        quality_from_code(self.tier).expect("tier is always between one and three")
+    }
+    pub fn reason(&self, previous: Quality) -> Reason {
+        if self.tier > quality_code(previous) {
+            Reason::DeliveryPressure
+        } else if self.tier < quality_code(previous) {
+            Reason::RecoveringQuality
+        } else if self.tier > (self.mode as u8).max(1) && self.tier == self.ceiling {
+            Reason::MediaLimit
+        } else if self.mode == Mode::Auto && self.tier > self.ceiling {
+            Reason::DeliveryPressure
+        } else {
+            Reason::Selected
+        }
+    }
+    /// Called once for each completed active one-second delivery window.
+    pub fn observe(&mut self, active: bool, pressure: bool) -> Quality {
+        if self.mode != Mode::Auto || !active {
+            self.weak = 0;
+            self.clear = 0;
+            return self.quality();
+        }
+        if pressure {
+            self.clear = 0;
+            self.weak += 1;
+            if self.weak == 2 {
+                self.tier = (self.tier + 1).min(3);
+                self.weak = 0;
+            }
+        } else {
+            self.weak = 0;
+            self.clear += 1;
+            if self.clear == 30 {
+                self.tier = self.tier.saturating_sub(1).max(self.ceiling);
+                self.clear = 0;
+            }
+        }
+        self.quality()
+    }
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            *self = Self::new(
+                mode,
+                quality_from_code(self.ceiling).expect("valid ceiling"),
+            );
+        }
+    }
+}
+#[derive(Default)]
+pub struct Retry {
+    step: usize,
+}
+impl Retry {
+    pub fn failed(&mut self) -> u64 {
+        let delay = [250, 500, 1000, 2000, 5000][self.step];
+        self.step = (self.step + 1).min(4);
+        delay
+    }
+    pub fn reset(&mut self) {
+        self.step = 0;
+    }
+}
+
+pub const REQUEST_LEN: usize = 24;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Command {
+    Get,
+    Set(Settings),
+    Retry,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Request {
+    pub key: u64,
+    pub command: Command,
+}
+impl Request {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; REQUEST_LEN] = bytes.try_into().ok()?;
+        if &bytes[..4] != b"OLDC" || bytes[4] != 1 || bytes[9..16] != [0; 7] {
+            return None;
+        }
+        let key = u64::from_le_bytes(bytes[16..].try_into().ok()?);
+        let command = match bytes[5] {
+            0 | 2 if bytes[6..9] == [0; 3] => {
+                if bytes[5] == 0 {
+                    Command::Get
+                } else {
+                    Command::Retry
+                }
+            }
+            1 if key != 0 => Command::Set(Settings::decode(u32::from_le_bytes([
+                1, bytes[6], bytes[7], bytes[8],
+            ]))?),
+            _ => return None,
+        };
+        if command == Command::Retry && key == 0 {
+            return None;
+        }
+        Some(Self { key, command })
+    }
+}
+
+use std::{
+    io,
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+    },
+};
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Phase {
+    Waiting,
+    Connecting,
+    Streaming,
+    Recovering,
+    Paused,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Reason {
+    Selected,
+    DeliveryPressure,
+    RecoveringQuality,
+    MediaLimit,
+}
+
+pub struct Control {
+    active: Mutex<(u64, u32)>,
+    preferences: AtomicU32,
+    quality: AtomicU8,
+    target_quality: AtomicU8,
+    phase: AtomicU8,
+    reason: AtomicU8,
+    retry: AtomicU64,
+}
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            active: Mutex::new((0, 0)),
+            preferences: AtomicU32::new(Settings::default().encode()),
+            quality: AtomicU8::new(1),
+            target_quality: AtomicU8::new(1),
+            phase: AtomicU8::new(0),
+            reason: AtomicU8::new(0),
+            retry: AtomicU64::new(0),
+        }
+    }
+}
+impl Control {
+    pub fn settings(&self) -> Settings {
+        Settings::decode(self.preferences.load(Ordering::Acquire))
+            .expect("only validated settings are stored")
+    }
+    pub fn generation(&self) -> u64 {
+        self.retry.load(Ordering::Acquire)
+    }
+    pub fn phase(&self, phase: Phase) {
+        self.phase.store(phase as u8, Ordering::Release);
+    }
+    pub fn effective(&self, quality: Quality, reason: Reason) {
+        self.target_quality
+            .store(quality_code(quality), Ordering::Release);
+        self.reason.store(reason as u8, Ordering::Release);
+    }
+    pub fn quality(&self) -> Quality {
+        quality_from_code(self.target_quality.load(Ordering::Acquire)).expect("validated quality")
+    }
+    pub fn sent(&self, quality: Quality) {
+        self.quality.store(quality_code(quality), Ordering::Release);
+    }
+    pub fn bind(&self, key: u64, load: impl FnOnce() -> Settings) {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if key != 0 && active.0 != key {
+            self.preferences.store(load().encode(), Ordering::Release);
+            self.target_quality.store(1, Ordering::Release);
+            self.quality.store(1, Ordering::Release);
+            self.reason.store(0, Ordering::Release);
+            *active = (key, active.1.wrapping_add(1));
+        }
+    }
+    /// Persistence and binding are serialized here, outside the audio path.
+    pub fn handle(
+        &self,
+        request: Request,
+        save: impl FnOnce(u64, Settings) -> io::Result<()>,
+    ) -> [u8; 32] {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut status = 0;
+        if active.0 == 0 {
+            status = 4;
+        } else if (request.key != 0 && request.key != active.0)
+            || (request.key == 0 && request.command != Command::Get)
+        {
+            status = 3;
+        } else {
+            match request.command {
+                Command::Get => (),
+                Command::Retry => {
+                    self.retry.fetch_add(1, Ordering::AcqRel);
+                }
+                Command::Set(settings) => {
+                    if save(active.0, settings).is_ok() {
+                        let latency_changed = self.settings().latency != settings.latency;
+                        self.preferences.store(settings.encode(), Ordering::Release);
+                        if latency_changed {
+                            self.retry.fetch_add(1, Ordering::AcqRel);
+                        }
+                        active.1 = active.1.wrapping_add(1);
+                    } else {
+                        status = 2;
+                    }
+                }
+            }
+        }
+        let settings = self.settings();
+        let mut reply = [0; 32];
+        reply[..4].copy_from_slice(b"OLDR");
+        reply[4] = 1;
+        reply[5] = status;
+        reply[6] = settings.mode as u8;
+        reply[7] = settings.latency as u8;
+        reply[8] = u8::from(settings.enabled);
+        reply[9] = self.quality.load(Ordering::Acquire);
+        reply[10] = self.phase.load(Ordering::Acquire);
+        reply[11] = self.reason.load(Ordering::Acquire);
+        reply[16..24].copy_from_slice(&active.0.to_le_bytes());
+        reply[24..28].copy_from_slice(&active.1.to_le_bytes());
+        reply
+    }
+}

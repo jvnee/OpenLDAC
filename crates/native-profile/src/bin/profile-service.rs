@@ -13,7 +13,7 @@ mod lab {
         io,
         ptr::{null, null_mut},
         sync::{
-            OnceLock,
+            Arc, OnceLock,
             atomic::{AtomicBool, AtomicPtr, Ordering},
         },
         thread,
@@ -22,6 +22,7 @@ mod lab {
 
     use super::capture_worker::CaptureWorker;
     use ldac_core::encode::Quality;
+    use native_profile::playback::{Adaptive, Control, Phase, Retry};
     use native_profile::{
         LdacSession,
         windows::{ProfileChanges, WindowsLink},
@@ -82,7 +83,19 @@ mod lab {
             EVENTLOG_INFORMATION_TYPE,
             "Waiting for the OpenLDAC native test profile.",
         );
-        supervise();
+        let control = Arc::new(Control::default());
+        let server = native_profile::windows::control::start(control.clone(), &STOP)
+            .map_err(|error| {
+                log(
+                    EVENTLOG_WARNING_TYPE,
+                    &format!("Playback controls unavailable: {error}"),
+                )
+            })
+            .ok();
+        supervise(&control);
+        if let Some(server) = server {
+            let _ = server.join();
+        }
         report(SERVICE_STOPPED);
     }
 
@@ -116,7 +129,8 @@ mod lab {
         unsafe { SetServiceStatus(handle, &status) };
     }
 
-    fn supervise() {
+    fn supervise(control: &Arc<Control>) {
+        let mut retry = Retry::default();
         // Subscribe before enumerating so a profile arriving during lookup wakes the next attempt.
         let mut changes = match ProfileChanges::subscribe() {
             Ok(changes) => Some(changes),
@@ -127,12 +141,37 @@ mod lab {
         };
         let mut last_error = None;
         while !STOP.load(Ordering::Acquire) {
+            let generation = control.generation();
+            let attempt = Instant::now();
             let result = match WindowsLink::connect_with_shutdown(&STOP) {
-                Ok(link) => stream(link),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Ok(link) => {
+                    let key = link.device_key();
+                    control.bind(key, || native_profile::windows::control::load_settings(key));
+                    if control.settings().enabled {
+                        control.phase(Phase::Connecting);
+                        stream(link, control)
+                    } else {
+                        control.phase(Phase::Paused);
+                        Ok(())
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    control.phase(Phase::Waiting);
+                    Ok(())
+                }
                 Err(error) => Err(error),
             };
             let message = result.err().map(|error| error.to_string());
+            let delay = if message.is_some() {
+                control.phase(Phase::Recovering);
+                retry.failed()
+            } else {
+                retry.reset();
+                250
+            };
+            if attempt.elapsed() >= Duration::from_secs(5) {
+                retry.reset();
+            }
             if message != last_error {
                 if let Some(text) = &message {
                     log(EVENTLOG_WARNING_TYPE, text);
@@ -142,12 +181,15 @@ mod lab {
             // A configured profile remains present while its headset reconnects.
             // Retry promptly so a completed Bluetooth connection is not followed
             // by an additional two-second polling delay.
-            for _ in 0..3 {
+            for _ in 0..delay.div_ceil(50) {
                 if STOP.load(Ordering::Acquire) {
                     return;
                 }
+                if generation != control.generation() {
+                    break;
+                }
                 if let Some(subscription) = &changes {
-                    match subscription.wait(100) {
+                    match subscription.wait(50) {
                         Ok(true) => break,
                         Ok(false) => continue,
                         Err(error) => {
@@ -155,18 +197,30 @@ mod lab {
                             changes = None;
                         }
                     }
+                } else {
+                    thread::sleep(Duration::from_millis(50));
                 }
-                thread::sleep(Duration::from_millis(100));
             }
         }
     }
 
-    fn stream(link: WindowsLink) -> io::Result<()> {
+    fn stream(link: WindowsLink, control: &Arc<Control>) -> io::Result<()> {
+        let generation = control.generation();
+        let settings = control.settings();
         let _audio_thread = super::audio_thread::AudioThread::enter()?;
-        let (capture, rate) = CaptureWorker::start(RENDER_ENDPOINT.get().cloned(), SAMPLE_RATES)?;
+        let (capture, rate) = CaptureWorker::start(
+            RENDER_ENDPOINT.get().cloned(),
+            SAMPLE_RATES,
+            control.clone(),
+            settings.latency,
+        )?;
         let hop = f64::from(rate.samples_per_channel());
         let sample_rate = f64::from(rate.hertz());
-        let mut session = LdacSession::prepare(link, rate, Quality::Kbps990)?;
+        let mut session = LdacSession::prepare(link, rate, Quality::Kbps330)?;
+        let ceiling = session.maximum_quality();
+        let mut current_mode = settings.mode;
+        let mut adaptive = Adaptive::resume(current_mode, ceiling, control.quality());
+        control.effective(adaptive.quality(), adaptive.reason(adaptive.quality()));
         // Complete the potentially slow peer Start transaction before producing
         // encoded audio. Startup must not fill and overflow the live queue.
         session.start()?;
@@ -190,14 +244,30 @@ mod lab {
         let mut clock_resets = 0_u64;
         let mut peak_lateness = Duration::ZERO;
         let mut peak_send = Duration::ZERO;
-        let mut reserve = std::collections::VecDeque::new();
+        let reserve_frames = (u64::from(rate.hertz()) * u64::from(settings.latency.sender_ms()))
+            .div_ceil(u64::from(rate.samples_per_channel()) * 1000)
+            as usize;
+        let mut reserve = std::collections::VecDeque::with_capacity(reserve_frames + 2);
+        let mut observed_from = Instant::now();
+        let settled_from = observed_from;
+        let (mut delivery_late, mut delivery_send, mut delivery_resets, mut previous_drops) =
+            (Duration::ZERO, Duration::ZERO, 0_u64, 0_u64);
         let mut primed = false;
         while !STOP.load(Ordering::Acquire) {
+            if !control.settings().enabled || generation != control.generation() {
+                break;
+            }
+            let mode = control.settings().mode;
+            if mode != current_mode {
+                current_mode = mode;
+                adaptive.set_mode(mode);
+                control.effective(adaptive.quality(), adaptive.reason(adaptive.quality()));
+            }
             if !primed {
                 if let Some(packet) = capture.receive()? {
                     reserve.push_back(packet);
                 }
-                if reserve.len() < 12 {
+                if reserve.len() < reserve_frames {
                     continue;
                 }
                 primed = true;
@@ -212,6 +282,7 @@ mod lab {
                         if session.is_streaming() && last_sound.elapsed() >= Duration::from_secs(3)
                         {
                             session.suspend()?;
+                            control.phase(Phase::Waiting);
                             peer_paused = false;
                             measured_from = Instant::now();
                             sent_packets = 0;
@@ -224,20 +295,25 @@ mod lab {
                 },
             };
             let mut encoded_hops = 1;
-            if session.frames_per_packet(Quality::Kbps990) >= 2 {
+            if session.frames_per_packet(packet.quality) >= 2 {
                 let next = match reserve.pop_front() {
                     Some(next) => Some(next),
                     None => capture.receive()?,
                 };
                 if let Some(next) = next {
-                    packet.bytes.extend_from_slice(&next.bytes);
-                    packet.audible |= next.audible;
-                    packet.discontinuity |= next.discontinuity;
-                    encoded_hops += 1;
+                    if next.quality != packet.quality {
+                        reserve.push_front(next);
+                    } else {
+                        packet.bytes.extend_from_slice(&next.bytes);
+                        packet.audible |= next.audible;
+                        packet.discontinuity |= next.discontinuity;
+                        encoded_hops += 1;
+                    }
                 }
             }
             if packet.discontinuity {
                 clock_resets += 1;
+                delivery_resets += 1;
                 origin = Instant::now();
                 samples = 0.0;
             }
@@ -247,6 +323,11 @@ mod lab {
                 let was_streaming = session.is_streaming();
                 session.poll_control()?;
                 if was_streaming != session.is_streaming() {
+                    control.phase(if session.is_streaming() {
+                        Phase::Connecting
+                    } else {
+                        Phase::Waiting
+                    });
                     peer_paused = was_streaming;
                     if !peer_paused {
                         origin = Instant::now();
@@ -265,6 +346,7 @@ mod lab {
             } else if now.saturating_duration_since(last_sound) >= Duration::from_secs(3) {
                 if session.is_streaming() {
                     session.suspend()?;
+                    control.phase(Phase::Waiting);
                 }
                 peer_paused = false;
             }
@@ -281,13 +363,36 @@ mod lab {
             let deadline = origin + Duration::from_secs_f64(samples / sample_rate);
             let late = now.saturating_duration_since(deadline);
             peak_lateness = peak_lateness.max(late);
+            delivery_late = delivery_late.max(late);
             if late >= Duration::from_millis(32) {
                 origin += late;
             }
             thread::sleep(deadline.saturating_duration_since(now));
             let send_started = Instant::now();
             session.send_encoded(&packet.bytes)?;
-            peak_send = peak_send.max(send_started.elapsed());
+            let send_time = send_started.elapsed();
+            peak_send = peak_send.max(send_time);
+            delivery_send = delivery_send.max(send_time);
+            control.sent(packet.quality);
+            control.phase(Phase::Streaming);
+            if observed_from.elapsed() >= Duration::from_secs(1) {
+                let drops = capture.diagnostics().0;
+                let active = last_sound.elapsed() < Duration::from_secs(1)
+                    && settled_from.elapsed() >= Duration::from_secs(2);
+                let pressure = delivery_late >= Duration::from_millis(24)
+                    || delivery_send >= Duration::from_millis(8)
+                    || delivery_resets > 0
+                    || drops != previous_drops;
+                let before = adaptive.quality();
+                let quality = adaptive.observe(active, pressure);
+                let reason = adaptive.reason(before);
+                control.effective(quality, reason);
+                observed_from = Instant::now();
+                delivery_late = Duration::ZERO;
+                delivery_send = Duration::ZERO;
+                delivery_resets = 0;
+                previous_drops = drops;
+            }
             sent_packets += 1;
             sent_codec_bytes += packet.bytes.len() as u64;
             samples += hop * f64::from(encoded_hops);
@@ -314,6 +419,12 @@ mod lab {
                 peak_send = Duration::ZERO;
             }
         }
+        capture.stop();
+        control.phase(if control.settings().enabled {
+            Phase::Connecting
+        } else {
+            Phase::Paused
+        });
         session.close()
     }
     fn log(kind: u16, text: &str) {

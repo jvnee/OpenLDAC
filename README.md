@@ -21,6 +21,11 @@ adapter stays on its Windows driver.
 - The tray app checks GitHub for updates on launch and once a day.
 - The native installer keeps Windows Bluetooth pairing. A separate USB app offers experimental codec choices through WinUSB.
 
+The local build adds adaptive native LDAC, per-device quality and latency
+preferences, a compact tray panel and reviewable compatibility reports.
+See [playback settings](docs/PLAYBACK.md) for behavior and testing limits. These
+changes are not yet in the published installer.
+
 <details>
 <summary>See the Windows app</summary>
 

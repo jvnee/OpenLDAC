@@ -11,6 +11,49 @@ enum Exchange {
 }
 
 #[test]
+fn quality_changes_preserve_rtp_sequence_time_and_media_limits() {
+    let (device, history) = headset(672);
+    let mut session = LdacSession::connect(device, Rate::Hz48000, Quality::Kbps330).unwrap();
+    assert_eq!(session.maximum_quality(), Quality::Kbps990);
+    let mut encoder = ldac_core::encode::Stereo::new(Rate::Hz48000, Quality::Kbps990);
+    for quality in [
+        Quality::Kbps990,
+        Quality::Kbps660,
+        Quality::Kbps330,
+        Quality::Kbps990,
+    ] {
+        encoder.set_quality(quality);
+        let frame = encoder.encode(&[0.1; 128], &[0.1; 128]).unwrap();
+        session.send_encoded(&frame).unwrap();
+    }
+    session.close().unwrap();
+    let operations = history.borrow();
+    let packets: Vec<_> = operations
+        .iter()
+        .filter_map(|event| match event {
+            Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    for (index, packet) in packets.iter().enumerate() {
+        assert_eq!(
+            u16::from_be_bytes(packet[2..4].try_into().unwrap()) as usize,
+            index
+        );
+        assert_eq!(
+            u32::from_be_bytes(packet[4..8].try_into().unwrap()) as usize,
+            index * 128
+        );
+        assert_eq!(packet.len(), [343, 233, 123, 343][index]);
+    }
+    for (mtu, maximum) in [(128, Quality::Kbps330), (240, Quality::Kbps660)] {
+        let (device, _) = headset(mtu);
+        let session = LdacSession::prepare(device, Rate::Hz48000, Quality::Kbps330).unwrap();
+        assert_eq!(session.maximum_quality(), maximum);
+    }
+}
+
+#[test]
 fn a_headset_without_ldac_is_rejected_before_opening_media() {
     let (mut device, history) = headset(895);
     // A standards-compliant SBC sink from any brand is not an LDAC sink.

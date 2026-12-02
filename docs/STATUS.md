@@ -9,7 +9,7 @@ OpenLDAC adds a Windows audio output and a Bluetooth audio profile. Its service
 encodes LDAC in the background while Windows keeps the adapter and pairing.
 The desktop app handles setup, settings and diagnostics.
 
-The native path currently uses the 990 kbps preset. It has been tested at
+The published native path uses the 990 kbps preset. It has been tested at
 48 kHz stereo with a WH-1000XM5 and UGREEN Barrot `33FA:0010` adapter on one PC.
 LDAC remains lossy at this preset.
 
@@ -41,9 +41,20 @@ Diagnostics shows buffer interruptions, sender lateness and send duration.
 Windows manages radio signal and AFH; the native profile exposes neither metric.
 The tray app can close without stopping playback.
 
+The updated local build adds a shared device panel and tray controls for quality,
+pause/resume and reconnect. Automatic LDAC responds to delivery pressure; manual
+tiers stay locked within the media-channel limit. Preferences are stored per
+device. Latency presets change capture and sender reserves through an orderly
+reconnect. [Playback settings](PLAYBACK.md) explains the controls.
+
+Policy, persistence failure, device isolation, strict control messages, pipe
+shutdown and encoder tier transitions pass automated tests. Live quality changes,
+the latency presets and ordinary-user control access still need acceptance with
+the updated service. Compatibility reports are reviewed locally before sharing.
+
 ## Source checks
 
-The workspace's 99 Rust tests, strict Clippy checks and formatting checks passed.
+The workspace's 111 Rust tests, strict Clippy checks and formatting checks passed.
 Windows checks cover recovery, runtime integrity, device identity, battery
 matching, stale measurements, UI state and tray cleanup. GitHub runs the checks
 on each push.

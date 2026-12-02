@@ -2,6 +2,8 @@
 
 use std::io;
 
+pub mod playback;
+
 use bt_avdtp::{
     Source, Stage,
     a2dp::{RTP_AND_LDAC_HEADER_LEN, RtpStream, ldac_stereo},
@@ -174,6 +176,15 @@ impl<T: L2capLink> LdacSession<T> {
         (usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN)
             / quality.frame_bytes())
         .clamp(1, 2)
+    }
+
+    pub fn maximum_quality(&self) -> Quality {
+        [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
+            .into_iter()
+            .find(|quality| {
+                quality.frame_bytes() + RTP_AND_LDAC_HEADER_LEN <= usize::from(self.media_mtu)
+            })
+            .expect("configuration checked that at least the lowest quality fits")
     }
 
     pub fn poll_control(&mut self) -> io::Result<()> {
