@@ -101,12 +101,22 @@ fn only_transport_timeouts_reduce_the_tier_retained_for_reconnect() {
 fn pressure_at_the_probe_boundary_keeps_failed_probe_attribution() {
     let mut policy = Adaptive::new(Mode::Auto, Quality::Kbps990);
     policy.observe_delivery(true, Pressure::Critical);
-    for _ in 0..39 { policy.observe_delivery(true, Pressure::Clear); }
+    for _ in 0..39 {
+        policy.observe_delivery(true, Pressure::Clear);
+    }
     policy.observe_delivery(true, Pressure::Strained);
     policy.observe_delivery(true, Pressure::Strained);
     assert_eq!(policy.quality(), Quality::Kbps660);
-    for _ in 0..59 { assert_eq!(policy.observe_delivery(true, Pressure::Clear), Quality::Kbps660); }
-    assert_eq!(policy.observe_delivery(true, Pressure::Clear), Quality::Kbps990);
+    for _ in 0..59 {
+        assert_eq!(
+            policy.observe_delivery(true, Pressure::Clear),
+            Quality::Kbps660
+        );
+    }
+    assert_eq!(
+        policy.observe_delivery(true, Pressure::Clear),
+        Quality::Kbps990
+    );
 }
 
 #[test]
