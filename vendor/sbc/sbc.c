@@ -1,7 +1,7 @@
 /******************************************************************************
  *
  *  Copyright 2022 Google LLC
- *  Modified by OpenLDAC, 2026: validate the SBC bitpool range without an
+ *  Modified by serein, 2026: validate the SBC bitpool range without an
  *  additional encoded-size-versus-PCM-size restriction. Frame buffers remain
  *  bounded by the caller's size. Removed a repeated dual-channel scale-factor
  *  pass that accessed beyond the two-channel arrays. See tools/check-sbc-settings.c.

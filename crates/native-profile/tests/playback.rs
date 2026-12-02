@@ -22,11 +22,14 @@ fn native_aac_negotiates_lc_and_fragments_a_complete_latm_element() {
         vec![0x52, 8],
     ]);
     let mut session = native_profile::AudioSession::prepare_aac(device).unwrap();
+    assert_eq!(session.media_mtu(), 100);
+    assert_eq!(session.sent_media_packets(), 0);
     assert_eq!(session.aac_config().unwrap().bitrate(), 320_000);
     assert_eq!(session.frames_per_packet(Quality::Kbps990), 1);
     session.start().unwrap();
     session.send_encoded(&[1; 700]).unwrap();
     session.send_encoded(&[2; 20]).unwrap();
+    let sent = session.sent_media_packets();
     session.close().unwrap();
     let events = history.borrow();
     let packets: Vec<_> = events
@@ -37,6 +40,7 @@ fn native_aac_negotiates_lc_and_fragments_a_complete_latm_element() {
         })
         .collect();
     assert!(packets.len() > 2);
+    assert_eq!(sent, packets.len() as u64);
     assert!(packets.iter().all(|p| p.len() <= 100));
     assert_eq!(packets.last().unwrap()[1] & 0x80, 0x80);
     assert_eq!(

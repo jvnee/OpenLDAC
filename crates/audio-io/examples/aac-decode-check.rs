@@ -23,7 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
             reader.SetCurrentMediaType(stream, None, &output)?;
             let mut pcm = Vec::new();
-            for _ in 0..1000 {
+            let mut ended = false;
+            for _ in 0..4096 {
                 let mut flags = 0;
                 let mut sample = None;
                 reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
@@ -36,8 +37,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     buffer.Unlock()?;
                 }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    ended = true;
                     break;
                 }
+            }
+            if !ended {
+                return Err("decoder fixture exceeded the bounded sample limit".into());
             }
             if pcm.len() < 300000 {
                 return Err("too few decoded PCM frames".into());

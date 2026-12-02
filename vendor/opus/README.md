@@ -1,6 +1,6 @@
 # Opus encoder
 
-`openldac.c` is OpenLDAC's wrapper around Xiph.Org libopus 1.6.1. It encodes one
+`openldac.c` is serein's wrapper around Xiph.Org libopus 1.6.1. It encodes one
 48 kHz stereo, 20 ms frame at 256 kbps CBR. The Android and PipeWire Bluetooth
 formats share the encoder but negotiate separate vendor codec IDs.
 
@@ -11,7 +11,7 @@ the generic floating-point implementation without optional DNN features. The
 source archive stays in the ignored build cache, outside public Git history.
 
 libopus uses the BSD license in [COPYING](COPYING), which accompanies the built
-DLL as `LICENSE-opus.txt`. The OpenLDAC wrapper uses the project MIT license.
+DLL as `LICENSE-opus.txt`. The serein wrapper uses the project MIT license.
 The upstream patent-license references remain in COPYING.
 
 Build the optional USB app with `app/build.ps1 -IncludeOpus`. This does not add

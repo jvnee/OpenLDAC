@@ -150,3 +150,17 @@ model rather than a personal device name, and review any text you supply.
 The report form opens a blank GitHub issue form. Nothing is submitted or uploaded
 automatically. A successful packet counter does not prove that audio was audible;
 the listening result is supplied by the person testing.
+
+## Offline AAC checks
+
+`tools/check-aac-transport.ps1 -Ffmpeg <ffmpeg.exe>` generates tone and transient
+fixtures at each bitrate accepted by the local Windows encoder. It exercises
+672- and 895-byte RTP packet boundaries, reconstructs the payload, and checks
+independent decoding and exact stereo sample counts. It does not use an audio
+device, install drivers or send Bluetooth traffic. Fixture files stay in `target`.
+
+These checks passed on the development PC. They do not establish that a physical
+receiver accepts the same fragmentation or renders sustained music correctly.
+Native packet counters count completed transport sends, including AAC fragments;
+throughput excludes RTP and transport headers. Session logs include the negotiated
+media packet size to help diagnose receiver failures.

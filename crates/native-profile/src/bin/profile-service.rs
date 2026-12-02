@@ -287,8 +287,9 @@ mod lab {
         log(
             EVENTLOG_INFORMATION_TYPE,
             &format!(
-                "Ready for buffered native {codec_name} at {} Hz from the configured Windows render endpoint.",
-                rate.hertz()
+                "Ready for buffered native {codec_name} at {} Hz from the configured Windows render endpoint. Media MTU: {} bytes.",
+                rate.hertz(),
+                session.media_mtu()
             ),
         );
         let mut origin = Instant::now();
@@ -444,6 +445,7 @@ mod lab {
             }
             thread::sleep(deadline.saturating_duration_since(now));
             let send_started = Instant::now();
+            let previous_packets = session.sent_media_packets();
             if let Err(error) = session.send_at_quality(&packet.bytes, Some(packet.quality)) {
                 capture.stop();
                 let before = adaptive.quality();
@@ -474,7 +476,9 @@ mod lab {
                 delivery_reset = false;
                 previous_drops = drops;
             }
-            sent_packets += 1;
+            sent_packets += session
+                .sent_media_packets()
+                .saturating_sub(previous_packets);
             sent_codec_bytes += packet.bytes.len() as u64;
             samples += hop * f64::from(encoded_hops);
             let elapsed = measured_from.elapsed();

@@ -44,6 +44,7 @@ pub struct AudioSession<T: L2capLink> {
     link: T,
     source: Source,
     media_mtu: u16,
+    sent_media_packets: u64,
     rate: Rate,
     encoder: Stereo,
     rtp: RtpStream,
@@ -104,6 +105,13 @@ impl<T: L2capLink> AudioSession<T> {
     pub fn aac_config(&self) -> Option<bt_avdtp::aac::AacConfig> {
         self.aac
     }
+    pub fn media_mtu(&self) -> u16 {
+        self.media_mtu
+    }
+    /// Completed transport sends, including every fragment of an AAC access unit.
+    pub fn sent_media_packets(&self) -> u64 {
+        self.sent_media_packets
+    }
     /// Set the transport clock when replaying a fixture or recovering dropped source frames.
     pub fn set_transport_timestamp(&mut self, timestamp: u32) {
         self.rtp.set_timestamp(timestamp);
@@ -138,6 +146,7 @@ impl<T: L2capLink> AudioSession<T> {
             link,
             source: Source::new(1).map_err(protocol_error)?,
             media_mtu: 0,
+            sent_media_packets: 0,
             rate,
             encoder: Stereo::new(rate, quality),
             rtp: RtpStream::new(0, 0, 1),
@@ -451,6 +460,7 @@ impl<T: L2capLink> AudioSession<T> {
                 .map_err(protocol_error)?
             {
                 self.link.send(Channel::Media, &packet)?;
+                self.sent_media_packets = self.sent_media_packets.saturating_add(1);
             }
             self.aac_config_interval = self.aac_config_interval.wrapping_add(1) & 127;
             return Ok(());
@@ -489,7 +499,9 @@ impl<T: L2capLink> AudioSession<T> {
                 .ldac_transport_packet(encoded, self.rate, Channels::Stereo, self.media_mtu)
                 .map_err(protocol_error)?
         };
-        self.link.send(Channel::Media, &packet)
+        self.link.send(Channel::Media, &packet)?;
+        self.sent_media_packets = self.sent_media_packets.saturating_add(1);
+        Ok(())
     }
 
     pub fn close(mut self) -> io::Result<()> {

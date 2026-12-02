@@ -53,7 +53,7 @@ explains how Windows handles this setting.
    check the consent box, and choose **Install native playback**. Approve the
    Windows administrator prompt.
 4. When setup finishes, open **Windows sound** and select
-   **Headphones (serein Audio)** as your output.
+   **the installed headphone output** as your output.
 5. Play music. If Windows requested a restart, restart before testing playback.
 
 Setup verifies the bundled files, adds the two local test certificates, installs
@@ -68,7 +68,7 @@ playback, Windows volume/mute, headset power-cycle, and reboot tests on one PC.
 
 ## 3. Listen
 
-Keep **Headphones (serein Audio)** selected in Windows Sound. Turn your headphones on
+Keep **the installed headphone output** selected in Windows Sound. Turn your headphones on
 normally. Windows connects the headset and the background service starts LDAC.
 The app can stay closed. Windows volume and mute control the output.
 
@@ -109,7 +109,7 @@ Windows playback service. Update checks run on launch and daily while the tray
 app runs; **Updates** opens the official download page for a newer build. Driver
 updates are not installed silently.
 
-- Check that Windows is using **Headphones (serein Audio)** and is not muted.
+- Check that Windows is using **the installed headphone output** and is not muted.
 - Keep the headset close to the adapter. This preview fixes LDAC at its highest
   preset, which needs a reliable radio link.
 - Turn the headphones off for ten seconds, then on again.

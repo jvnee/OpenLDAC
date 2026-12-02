@@ -8,7 +8,7 @@
 <p align="center">Windows 11 x64 · experimental native driver · Test Mode required</p>
 
 serein sends Windows audio to LDAC headphones. Set it up once, choose
-**Headphones (serein Audio)** in Windows Sound, then turn your headphones on to
+**the installed headphone output** in Windows Sound, then turn your headphones on to
 listen. The background service reconnects with the app closed. Your Bluetooth
 adapter stays on its Windows driver.
 
@@ -43,7 +43,10 @@ not yet in the published installer. The waveform is decorative.
 1. Prepare [Windows Test Mode](docs/SETUP.md#1-prepare-windows).
 2. Pair your LDAC headphones in Windows Bluetooth.
 3. Run the [latest setup EXE](https://github.com/jvnee/serein/releases/latest), select your headphones, accept the test-certificate notice, and install.
-4. Choose **Headphones (serein Audio)** in Windows Sound. Play music.
+4. Choose **the installed headphone output** in Windows Sound. Play music.
+
+The project is now named serein. Existing downloads and Windows outputs can
+still carry the earlier name while the replacement builds complete testing.
 
 After setup, the desktop app can stay closed. To remove playback, run the EXE,
 choose **Remove playback**, and restart. The [full guide](docs/SETUP.md) covers
