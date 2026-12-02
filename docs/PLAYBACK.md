@@ -8,7 +8,7 @@ driver. Installation and driver-signing requirements remain unchanged.
 ## Sound quality
 
 These quality tiers adapt LDAC only. The local native build also offers
-experimental SBC, SBC XQ and AAC-LC. Switching codec reconnects the audio channel
+experimental SBC, SBC XQ, AAC-LC, aptX and aptX HD. Switching codec reconnects the audio channel
 while Windows retains ownership of the Bluetooth adapter and pairing.
 
 SBC and SBC XQ run at 48 kHz. Their safe preset uses bitpool 27; XQ negotiates
@@ -27,10 +27,23 @@ up to 320 kbps within the receiver's advertised ceiling. Older Windows encoders
 can fall back to a lower rate. AAC quality is fixed for a session; adaptive
 quality remains LDAC-only. Encoding, independent decoding and packet tests pass.
 An XM5 tone test passed after correcting LATM configuration reuse and packet
-timestamps. Sustained XM5 music at 320 kbps is audibly interrupted despite clean
-delivery counters; that receiver compatibility problem remains unresolved.
+timestamps. Sustained XM5 music passed at 96 kbps but failed at 192 and 320 kbps.
+The receiver negotiated 440-byte media packets; split AAC frames are the main
+remaining diagnostic lead. Sending configuration with every frame did not fix
+the failure. Clean delivery counters do not prove audible playback.
 AAC remains experimental. Receivers that require 44.1 kHz AAC are not supported
 by this path yet. The published installer does not yet include these codecs.
+
+Native aptX uses 384 kbps at 48 kHz with 16-bit encoder input. aptX HD uses
+576 kbps at 48 kHz with 24-bit encoder input. Both use the bundled libfreeaptx
+DLL and require the matching codec in the receiver's advertised capabilities.
+They do not enable aptX Adaptive or Low Latency. The XM5 does not advertise
+aptX. Native receiver acceptance is pending for both formats.
+
+The desktop app negotiates the control protocol with the service. Older services
+retain LDAC, SBC and AAC controls; native aptX choices require the updated
+service. Saved preferences migrate from earlier formats without changing
+pairings, driver identifiers or the control-pipe name.
 
 **Automatic** starts at the highest tier the media channel permits. Isolated slow
 packets are filtered out. Sustained or recurring pressure lowers quality one tier;
@@ -155,7 +168,7 @@ the listening result is supplied by the person testing.
 
 `tools/check-aac-transport.ps1 -Ffmpeg <ffmpeg.exe>` generates tone and transient
 fixtures at each bitrate accepted by the local Windows encoder. It exercises
-672- and 895-byte RTP packet boundaries, reconstructs the payload, and checks
+440-, 672- and 895-byte RTP packet boundaries, reconstructs the payload, and checks
 independent decoding and exact stereo sample counts. It does not use an audio
 device, install drivers or send Bluetooth traffic. Fixture files stay in `target`.
 
@@ -164,3 +177,15 @@ receiver accepts the same fragmentation or renders sustained music correctly.
 Native packet counters count completed transport sends, including AAC fragments;
 throughput excludes RTP and transport headers. Session logs include the negotiated
 media packet size to help diagnose receiver failures.
+
+## Offline aptX checks
+
+`tools/check-aptx-fidelity.ps1 -Dll <openldac-aptx.dll> -Ffmpeg <ffmpeg.exe>`
+encodes separate left/right tones through the playback encoder and decodes both
+classic aptX and aptX HD independently. It checks exact sample counts, tone levels
+and channel isolation. The DLL is loaded from an isolated test directory; no
+Bluetooth connection or audio output is used. A pass does not establish receiver
+compatibility.
+
+Native installer builds include this encoder through `app/native/build.ps1`'s
+`-AptxEncoder` option. The package includes its LGPL license and source files.

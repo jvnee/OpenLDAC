@@ -31,6 +31,7 @@ function Remove-ServiceFiles {
     }
     [IO.File]::Delete($installed)
     [IO.File]::Delete((Join-Path $root 'openldac-sbc.dll'))
+    [IO.File]::Delete((Join-Path $root 'openldac-aptx.dll'))
     [IO.Directory]::Delete($root, $false)
 }
 
@@ -104,6 +105,8 @@ try {
     [IO.File]::Copy($source, $installed, $false)
     $sbc=Join-Path $PSScriptRoot 'openldac-sbc.dll'
     if(Test-Path -LiteralPath $sbc){[IO.File]::Copy($sbc,(Join-Path $root 'openldac-sbc.dll'),$false)}
+    $aptx=Join-Path $PSScriptRoot 'openldac-aptx.dll'
+    if(Test-Path -LiteralPath $aptx){[IO.File]::Copy($aptx,(Join-Path $root 'openldac-aptx.dll'),$false)}
     $fileAcl = [IO.File]::GetAccessControl($installed)
     $fileAcl.SetOwner($admins)
     [IO.File]::SetAccessControl($installed, $fileAcl)
@@ -116,6 +119,7 @@ try {
     if (-not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
         [IO.File]::Delete($installed)
         [IO.File]::Delete((Join-Path $root 'openldac-sbc.dll'))
+        [IO.File]::Delete((Join-Path $root 'openldac-aptx.dll'))
         [IO.Directory]::Delete($root, $false)
     }
     throw

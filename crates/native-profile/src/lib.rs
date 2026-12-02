@@ -57,6 +57,7 @@ pub struct AudioSession<T: L2capLink> {
     aac_requested: bool,
     aac_maximum: u32,
     aac_config_interval: u8,
+    aptx: Option<bool>,
 }
 pub type LdacSession<T> = AudioSession<T>;
 
@@ -68,7 +69,7 @@ impl<T: L2capLink> AudioSession<T> {
     }
 
     pub fn prepare(link: T, rate: Rate, quality: Quality) -> io::Result<Self> {
-        Self::prepare_inner(link, rate, quality, None, false, 0)
+        Self::prepare_inner(link, rate, quality, None, false, 0, None)
     }
     pub fn prepare_sbc(link: T, options: SbcOptions) -> io::Result<Self> {
         Self::prepare_inner(
@@ -78,6 +79,7 @@ impl<T: L2capLink> AudioSession<T> {
             Some(options),
             false,
             0,
+            None,
         )
     }
     pub fn prepare_sbc_xq(link: T, options: SbcOptions) -> io::Result<Self> {
@@ -88,6 +90,7 @@ impl<T: L2capLink> AudioSession<T> {
             Some(options),
             true,
             0,
+            None,
         )
     }
     pub fn prepare_aac(link: T) -> io::Result<Self> {
@@ -100,7 +103,38 @@ impl<T: L2capLink> AudioSession<T> {
                 "unsupported local AAC rate",
             ));
         }
-        Self::prepare_inner(link, Rate::Hz48000, Quality::Kbps330, None, false, maximum)
+        Self::prepare_inner(
+            link,
+            Rate::Hz48000,
+            Quality::Kbps330,
+            None,
+            false,
+            maximum,
+            None,
+        )
+    }
+    pub fn prepare_aptx(link: T, hd: bool) -> io::Result<Self> {
+        Self::prepare_inner(
+            link,
+            Rate::Hz48000,
+            Quality::Kbps330,
+            None,
+            false,
+            0,
+            Some(hd),
+        )
+    }
+    pub fn fixed_config(&self) -> Option<FixedCodec> {
+        self.sbc
+            .map(FixedCodec::Sbc)
+            .or_else(|| self.aptx.map(|hd| FixedCodec::Aptx { hd }))
+    }
+    fn media_header_len(&self) -> usize {
+        match self.aptx {
+            Some(false) => 0,
+            Some(true) => 12,
+            None => RTP_AND_LDAC_HEADER_LEN,
+        }
     }
     pub fn aac_config(&self) -> Option<bt_avdtp::aac::AacConfig> {
         self.aac
@@ -141,6 +175,7 @@ impl<T: L2capLink> AudioSession<T> {
         sbc_options: Option<SbcOptions>,
         sbc_xq: bool,
         aac_maximum: u32,
+        aptx: Option<bool>,
     ) -> io::Result<Self> {
         let mut session = Self {
             link,
@@ -159,7 +194,14 @@ impl<T: L2capLink> AudioSession<T> {
             aac_requested: aac_maximum != 0,
             aac_maximum,
             aac_config_interval: 0,
+            aptx,
         };
+        if let Some(hd) = aptx {
+            session
+                .source
+                .advertise_codec(&FixedCodec::Aptx { hd }.capability())
+                .map_err(protocol_error)?;
+        }
         if sbc_options.is_some() {
             session
                 .source
@@ -213,6 +255,11 @@ impl<T: L2capLink> AudioSession<T> {
                 let capability = config.configuration_capability();
                 self.sbc_negotiated_max = capability[5];
                 capability.to_vec()
+            } else if let Some(hd) = self.aptx {
+                let Ok(config) = FixedCodec::select_aptx(&capabilities, hd) else {
+                    continue;
+                };
+                config.capability()
             } else if self.aac_requested {
                 let Ok(config) =
                     bt_avdtp::aac::AacConfig::select_with_ceiling(&capabilities, self.aac_maximum)
@@ -247,10 +294,10 @@ impl<T: L2capLink> AudioSession<T> {
                 );
             }
             let frame_bytes = self
-                .sbc
+                .fixed_config()
                 .map_or(quality.frame_bytes(), |config| config.frame_bytes());
             if self.aac.is_none()
-                && frame_bytes + RTP_AND_LDAC_HEADER_LEN > usize::from(self.media_mtu)
+                && frame_bytes + self.media_header_len() > usize::from(self.media_mtu)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -266,6 +313,8 @@ impl<T: L2capLink> AudioSession<T> {
                 "the headset did not advertise {} stereo at {} Hz",
                 if self.aac_requested {
                     "AAC-LC"
+                } else if let Some(hd) = self.aptx {
+                    if hd { "aptX HD" } else { "aptX" }
                 } else if self.sbc_options.is_some() {
                     "SBC"
                 } else {
@@ -332,14 +381,16 @@ impl<T: L2capLink> AudioSession<T> {
         if self.aac.is_some() {
             return 1;
         }
-        (usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN)
+        (usize::from(self.media_mtu).saturating_sub(self.media_header_len())
             / self
                 .sbc_for_quality(quality)
+                .map(FixedCodec::Sbc)
+                .or_else(|| self.fixed_config())
                 .map_or(quality.frame_bytes(), |config| config.frame_bytes()))
         .clamp(1, 2)
     }
     pub fn can_batch(&self, bytes: usize) -> bool {
-        self.aac.is_none() && bytes + RTP_AND_LDAC_HEADER_LEN <= usize::from(self.media_mtu)
+        self.aac.is_none() && bytes + self.media_header_len() <= usize::from(self.media_mtu)
     }
     pub fn sbc_payload_capacity(&self) -> usize {
         usize::from(self.media_mtu).saturating_sub(RTP_AND_LDAC_HEADER_LEN)
@@ -367,7 +418,7 @@ impl<T: L2capLink> AudioSession<T> {
     }
 
     pub fn maximum_quality(&self) -> Quality {
-        if self.sbc.is_some() || self.aac.is_some() {
+        if self.fixed_config().is_some() || self.aac.is_some() {
             return Quality::Kbps990;
         } // SBC tiers are clamped by its fitted bitpool range.
         [Quality::Kbps990, Quality::Kbps660, Quality::Kbps330]
@@ -405,7 +456,7 @@ impl<T: L2capLink> AudioSession<T> {
     }
 
     pub fn send_pcm(&mut self, frames: &[[f64; 2]]) -> io::Result<()> {
-        if self.sbc.is_some() || self.aac.is_some() {
+        if self.fixed_config().is_some() || self.aac.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "use encoded codec frames",
@@ -491,6 +542,16 @@ impl<T: L2capLink> AudioSession<T> {
                     FixedCodec::Sbc(config),
                     encoded,
                     (count * config.samples_per_frame()) as u32,
+                    self.media_mtu,
+                )
+                .map_err(protocol_error)?
+        } else if let Some(hd) = self.aptx {
+            let codec = FixedCodec::Aptx { hd };
+            self.rtp
+                .fixed_packet(
+                    codec,
+                    encoded,
+                    (encoded.len() / codec.frame_bytes() * 128) as u32,
                     self.media_mtu,
                 )
                 .map_err(protocol_error)?

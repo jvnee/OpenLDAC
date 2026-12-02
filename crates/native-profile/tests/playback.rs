@@ -11,6 +11,59 @@ enum Exchange {
 }
 
 #[test]
+fn native_aptx_selects_only_advertised_formats_and_sends_the_expected_payload() {
+    for hd in [false, true] {
+        let codec = bt_avdtp::a2dp::FixedCodec::Aptx { hd };
+        let (mut device, history) = headset((codec.frame_bytes() + if hd { 12 } else { 0 }) as u16);
+        let capability = codec.capability();
+        let mut response = vec![0x12, 2, 1, 0, 7, capability.len() as u8];
+        response.extend_from_slice(&capability);
+        device.replies = VecDeque::from([
+            vec![2, 1, 8, 8],
+            response,
+            vec![0x22, 3],
+            vec![0x32, 6],
+            vec![0x42, 7],
+            vec![0x52, 8],
+        ]);
+        let mut session = native_profile::AudioSession::prepare_aptx(device, hd).unwrap();
+        assert_eq!(session.fixed_config(), Some(codec));
+        session.start().unwrap();
+        assert_eq!(
+            session.send_pcm(&[[0.0; 2]; 128]).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        let frame = vec![0x55; codec.frame_bytes()];
+        session.send_encoded(&frame).unwrap();
+        session.send_encoded(&frame).unwrap();
+        session.close().unwrap();
+        let events = history.borrow();
+        let media: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(media.len(), 2);
+        if hd {
+            assert_eq!(&media[0][12..], &frame);
+            assert_eq!(u32::from_be_bytes(media[1][4..8].try_into().unwrap()), 128);
+        } else {
+            assert_eq!(media[0], &frame);
+        }
+        let (device, _) = headset(440); // LDAC-only receiver.
+        assert_eq!(
+            native_profile::AudioSession::prepare_aptx(device, hd)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
+
+#[test]
 fn native_aac_negotiates_lc_and_fragments_a_complete_latm_element() {
     let (mut device, history) = headset(100);
     device.replies = VecDeque::from([

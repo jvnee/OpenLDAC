@@ -223,9 +223,12 @@ mod lab {
         };
         let sample_rate = f64::from(rate.hertz());
         let fixed_codec = settings.codec != 0;
-        let codec_name = ["LDAC", "SBC", "SBC XQ", "AAC"][usize::from(settings.codec)];
+        let codec_name =
+            ["LDAC", "SBC", "SBC XQ", "AAC", "aptX", "aptX HD"][usize::from(settings.codec)];
         let mut session = if settings.codec == 3 {
             LdacSession::prepare_aac_with_ceiling(link, capture.maximum_aac_bitrate())?
+        } else if settings.codec == 4 || settings.codec == 5 {
+            LdacSession::prepare_aptx(link, settings.codec == 5)?
         } else if settings.codec == 2 {
             LdacSession::prepare_sbc_xq(
                 link,
@@ -486,8 +489,10 @@ mod lab {
                 let (drops, resets, frames, gaps, inserted, discarded) = capture.diagnostics();
                 let kbps = sent_codec_bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1000.0;
                 let (mix_rate, mix_bits, mix_channels) = capture.source_format();
-                let processing_bits = if settings.codec == 3 {
+                let processing_bits = if settings.codec == 3 || settings.codec == 4 {
                     16
+                } else if settings.codec == 5 {
+                    24
                 } else {
                     control.settings().pcm_depth().unwrap_or(32)
                 };

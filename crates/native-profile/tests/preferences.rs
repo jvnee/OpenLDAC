@@ -5,6 +5,40 @@ use native_profile::playback::{
 };
 
 #[test]
+fn invalid_settings_cannot_alias_a_supported_codec_or_format() {
+    for codec in [6, 7, 8, 255] {
+        let settings = Settings {
+            codec,
+            ..Settings::default()
+        };
+        assert!(Settings::decode(settings.encode()).is_none());
+    }
+    for codec in [4, 5] {
+        assert!(Settings::decode(u32::from_le_bytes([3, codec << 2, 0, 1])).is_none());
+    }
+    for settings in [
+        Settings {
+            depth: 4,
+            ..Settings::default()
+        },
+        Settings {
+            rate: 8,
+            ..Settings::default()
+        },
+        Settings {
+            comparison: 4,
+            ..Settings::default()
+        },
+        Settings {
+            bitpool: 1,
+            ..Settings::default()
+        },
+    ] {
+        assert!(Settings::decode(settings.encode()).is_none());
+    }
+}
+
+#[test]
 fn adaptive_ignores_an_isolated_slow_send_but_tracks_recurring_pressure() {
     use std::time::Duration;
     let mut delivery = DeliveryWindow::default();
@@ -121,7 +155,7 @@ fn pressure_at_the_probe_boundary_keeps_failed_probe_attribution() {
 
 #[test]
 fn preferences_round_trip_and_reject_unknown_fields() {
-    for codec in 0..=3 {
+    for codec in 0..=5 {
         for bitpool in [0, 2, 27, 53, 61, 128, 250] {
             for sbc_override in [false, true] {
                 let settings = Settings {
@@ -134,7 +168,7 @@ fn preferences_round_trip_and_reject_unknown_fields() {
             }
         }
     }
-    for codec in 0..=3 {
+    for codec in 0..=5 {
         let value = Settings {
             codec,
             ..Default::default()
@@ -144,7 +178,7 @@ fn preferences_round_trip_and_reject_unknown_fields() {
     assert!(
         Settings::decode(
             Settings {
-                codec: 4,
+                codec: 6,
                 ..Default::default()
             }
             .encode()
@@ -172,6 +206,41 @@ fn preferences_round_trip_and_reject_unknown_fields() {
     for value in [0, 0x01000401, 0x01030001, 0x02000001, u32::MAX] {
         assert!(Settings::decode(value).is_none(), "{value:#x}");
     }
+}
+
+#[test]
+fn aptx_preferences_preserve_format_bits_and_legacy_requests_stay_bounded() {
+    for codec in 0..=5 {
+        for rate in 0..=4 {
+            let settings = Settings {
+                codec,
+                rate,
+                depth: 3,
+                bitpool: 250,
+                sbc_override: true,
+                ..Default::default()
+            };
+            assert_eq!(Settings::decode(settings.encode()), Some(settings));
+        }
+    }
+    let old = Settings::decode(u32::from_le_bytes([4, 12, 0x4c, 1])).unwrap();
+    assert_eq!((old.codec, old.rate, old.depth), (3, 4, 3));
+    let mut request = [0; 24];
+    request[..4].copy_from_slice(b"OLDC");
+    request[4] = 5;
+    request[5] = 1;
+    request[8] = 1;
+    request[12] = 5;
+    request[16] = 17;
+    let Command::Set(settings) = Request::decode(&request).unwrap().command else {
+        panic!("expected preferences");
+    };
+    assert_eq!(settings.codec, 5);
+    request[4] = 4;
+    assert!(Request::decode(&request).is_none());
+    request[4] = 5;
+    request[12] = 6;
+    assert!(Request::decode(&request).is_none());
 }
 
 #[test]

@@ -19,6 +19,7 @@ internal sealed class PlaybackControlReply {
     internal ulong Key;
     internal uint Revision;
     internal byte EffectiveQuality, Phase, Reason;
+    internal byte MaximumCodec = 3;
     internal PlaybackPreferences Preferences = new PlaybackPreferences();
 }
 internal static class PlaybackControlClient {
@@ -31,22 +32,22 @@ internal static class PlaybackControlClient {
         return Math.Max(1UL, hash);
     }
     internal static byte[] Encode(byte command, ulong key, PlaybackPreferences settings) {
-        if (command > 2 || (command != 0 && key == 0) || settings.Mode > 3 || settings.Latency > 2 || settings.Depth > 3 || settings.Rate > 4 || settings.Comparison > 2 || settings.Codec > 3 || settings.Bitpool == 1 || settings.Bitpool > 250) throw new ArgumentException("Invalid playback preference.");
-        var request = new byte[24]; Encoding.ASCII.GetBytes("OLDC").CopyTo(request, 0); request[4] = 4; request[5] = command;
+        if (command > 2 || (command != 0 && key == 0) || settings.Mode > 3 || settings.Latency > 2 || settings.Depth > 3 || settings.Rate > 4 || settings.Comparison > 2 || settings.Codec > 5 || settings.Bitpool == 1 || settings.Bitpool > 250) throw new ArgumentException("Invalid playback preference.");
+        var request = new byte[24]; Encoding.ASCII.GetBytes("OLDC").CopyTo(request, 0); request[4] = 5; request[5] = command;
         if (command == 1) { request[6] = settings.Mode; request[7] = settings.Latency; request[8] = settings.Enabled ? (byte)1 : (byte)0; request[9] = settings.Depth; request[10] = settings.Rate; request[11] = settings.Comparison; request[12] = settings.Codec; }
         if (command == 1) { request[13] = settings.Bitpool; request[14] = settings.SbcOverride ? (byte)1 : (byte)0; }
         BitConverter.GetBytes(key).CopyTo(request, 16); return request;
     }
     internal static PlaybackControlReply Decode(byte[] bytes, ulong expectedKey) {
-        if (bytes == null || bytes.Length != 32 || Encoding.ASCII.GetString(bytes, 0, 4) != "OLDR" || bytes[4] != 4 || bytes[5] > 4 || bytes[6] > 3 || bytes[7] > 2 || bytes[8] > 1 || bytes[9] < 1 || bytes[9] > 3 || bytes[10] > 4 || bytes[11] > 3 || bytes[12] > 3 || bytes[13] > 4) return Unavailable("The playback service returned an unsupported response.");
-        if (bytes[14] > 2 || bytes[15] > 3) return Unavailable("Unsupported playback response.");
+        if (bytes == null || bytes.Length != 32 || Encoding.ASCII.GetString(bytes, 0, 4) != "OLDR" || (bytes[4] != 4 && bytes[4] != 5) || bytes[5] > 4 || bytes[6] > 3 || bytes[7] > 2 || bytes[8] > 1 || bytes[9] < 1 || bytes[9] > 3 || bytes[10] > 4 || bytes[11] > 3 || bytes[12] > 3 || bytes[13] > 4) return Unavailable("The playback service returned an unsupported response.");
+        if (bytes[14] > 2 || bytes[15] > (bytes[4] == 5 ? 5 : 3)) return Unavailable("Unsupported playback response.");
         if (bytes[28] == 1 || bytes[28] > 250 || bytes[29] > 1) return Unavailable("Unsupported SBC response.");
         for (int i = 30; i < 32; i++) if (bytes[i] != 0) return Unavailable("Unsupported playback response.");
         ulong key = BitConverter.ToUInt64(bytes, 16);
         if (bytes[5] == 4 || key == 0) return Unavailable("Playback settings load when the configured headphones become available.");
         if (key == 0 || (expectedKey != 0 && key != expectedKey) || bytes[5] == 3) return Unavailable("The selected headphones changed. Refresh the device before changing settings.");
         if (bytes[5] != 0) return Unavailable(bytes[5] == 2 ? "Could not save the settings. No changes were applied." : "Playback controls are not ready yet.");
-        return new PlaybackControlReply { Available = true, Key = key, Revision = BitConverter.ToUInt32(bytes, 24), EffectiveQuality = bytes[9], Phase = bytes[10], Reason = bytes[11], Preferences = new PlaybackPreferences { Mode = bytes[6], Latency = bytes[7], Enabled = bytes[8] != 0, Depth = bytes[12], Rate = bytes[13], Comparison = bytes[14], Codec = bytes[15], Bitpool = bytes[28], SbcOverride = bytes[29] != 0 } };
+        return new PlaybackControlReply { Available = true, MaximumCodec = bytes[4] == 5 ? (byte)5 : (byte)3, Key = key, Revision = BitConverter.ToUInt32(bytes, 24), EffectiveQuality = bytes[9], Phase = bytes[10], Reason = bytes[11], Preferences = new PlaybackPreferences { Mode = bytes[6], Latency = bytes[7], Enabled = bytes[8] != 0, Depth = bytes[12], Rate = bytes[13], Comparison = bytes[14], Codec = bytes[15], Bitpool = bytes[28], SbcOverride = bytes[29] != 0 } };
     }
     internal static Task<PlaybackControlReply> Exchange(byte command, ulong key, PlaybackPreferences settings) {
         return Task.Run(() => {
@@ -59,6 +60,11 @@ internal static class PlaybackControlClient {
         });
     }
     static PlaybackControlReply Unavailable(string reason) { return new PlaybackControlReply { Error = reason }; }
+    internal static bool NeedsLegacyProtocol(byte[] request, byte[] reply) {
+        return request != null && request.Length == 24 && request[4] == 5 &&
+            reply != null && reply.Length == 32 && Encoding.ASCII.GetString(reply,0,4)=="OLDR" &&
+            reply[4]==4 && reply[5]==1;
+    }
     static PlaybackControlReply Send(byte[] request, ulong key) {
         var elapsed = Stopwatch.StartNew();
         SafeFileHandle handle;
@@ -88,6 +94,12 @@ internal static class PlaybackControlClient {
                 byte[] part = new byte[available]; uint read;
                 if (!ReadFile(handle, part, available, out read, IntPtr.Zero) || read == 0) throw new System.IO.IOException("Incomplete playback response.");
                 Buffer.BlockCopy(part, 0, reply, offset, (int)read); offset += (int)read;
+            }
+            if (NeedsLegacyProtocol(request,reply)) {
+                if (request[12] > 3) return Unavailable("Install the updated playback service to use native aptX.");
+                request[4] = 4;
+                handle.Dispose(); // The single-instance server waits for the old client to close.
+                return Send(request, key);
             }
             return Decode(reply, key);
         }

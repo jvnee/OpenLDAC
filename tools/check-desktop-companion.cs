@@ -110,6 +110,10 @@ internal static class CheckDesktopCompanion {
         Assert(saves==before);
         reply.Preferences=new PlaybackPreferences {Codec=3,Enabled=true};panel.Update(reply,false,null,48000);
         Assert(!quality[1].IsEnabled && !formatDepth.IsEnabled && formatDepth.SelectedIndex==1);
+        var codecPicker=(ComboBox)typeof(PlaybackPanel).GetField("codec",flags).GetValue(panel);
+        Assert(!((ComboBoxItem)codecPicker.Items[4]).IsEnabled);
+        reply.MaximumCodec=5;reply.Preferences=new PlaybackPreferences{Codec=5,Enabled=true};panel.Update(reply,false,null,48000);
+        Assert(((ComboBoxItem)codecPicker.Items[5]).IsEnabled && !formatDepth.IsEnabled && formatDepth.SelectedIndex==2);
         reply.Preferences=new PlaybackPreferences {Codec=0,Enabled=true,Rate=4,Depth=2};panel.Update(reply,false,null,96000);
         Assert(quality[1].IsEnabled && formatRate.IsEnabled && formatRate.SelectedIndex==4 && formatDepth.SelectedIndex==2);
         Console.WriteLine("Preference controls preserve pending selection, avoid saves on refresh and retain device settings across actions.");
@@ -136,7 +140,7 @@ internal static class CheckDesktopCompanion {
     static void CheckPlaybackControls() {
         var settings = new PlaybackPreferences { Mode = 2, Latency = 1, Enabled = true };
         byte[] request = PlaybackControlClient.Encode(1, 17, settings);
-        Assert(request.Length == 24 && request[4] == 4 && request[6] == 2 && request[7] == 1 && request[8] == 1);
+        Assert(request.Length == 24 && request[4] == 5 && request[6] == 2 && request[7] == 1 && request[8] == 1);
         Assert(BitConverter.ToUInt64(request, 16) == 17);
         settings.Depth = 2; settings.Rate = 4; settings.Comparison = 1;
         request = PlaybackControlClient.Encode(1, 17, settings);
@@ -145,6 +149,14 @@ internal static class CheckDesktopCompanion {
         reply[4] = 4; reply[6] = 2; reply[7] = 1; reply[8] = 1; reply[9] = 2; reply[10] = 2; BitConverter.GetBytes(17UL).CopyTo(reply, 16);
         var parsed = PlaybackControlClient.Decode(reply, 17);
         Assert(parsed.Available && parsed.Preferences.Mode == 2 && parsed.EffectiveQuality == 2);
+        Assert(parsed.MaximumCodec == 3);
+        reply[5]=1; Assert(PlaybackControlClient.NeedsLegacyProtocol(request,reply));
+        request[4]=4;Assert(!PlaybackControlClient.NeedsLegacyProtocol(request,reply));request[4]=5;
+        reply[0]=0;Assert(!PlaybackControlClient.NeedsLegacyProtocol(request,reply));reply[0]=(byte)'O';reply[5]=0;
+        reply[15]=5; Assert(!PlaybackControlClient.Decode(reply,17).Available);
+        reply[4]=5; parsed=PlaybackControlClient.Decode(reply,17);
+        Assert(parsed.Available && parsed.MaximumCodec==5 && parsed.Preferences.Codec==5);
+        reply[15]=6;Assert(!PlaybackControlClient.Decode(reply,17).Available);reply[15]=0;
         Assert(!PlaybackControlClient.Decode(reply, 18).Available);
         reply[15] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[15] = 0;
         reply[7] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available);
@@ -253,6 +265,8 @@ internal static class CheckDesktopCompanion {
         var aac=PlaybackStatus.Parse(line.Replace("Native LDAC:","Native AAC:")+" Windows mix: 44100 Hz 16-bit 2 channels. Processing: 16-bit.",now);
         Assert(aac.Codec=="AAC" && aac.MixRate==44100 && aac.MixBits==16 && aac.ProcessingBits==16);
         Assert(PlaybackStatus.Parse(line.Replace("Native LDAC:","Native SBC XQ:"),now).Codec=="SBC XQ");
+        Assert(PlaybackStatus.Parse(line.Replace("Native LDAC:","Native aptX HD:"),now).Codec=="aptX HD");
+        Assert(PlaybackStatus.Parse(line.Replace("Native LDAC:","Native aptX:"),now).Codec=="aptX");
         Assert(!sample.Current(now)); // A stopped service cannot have live telemetry.
         sample.ServiceRunning = true;
         Assert(sample.Current(now) && sample.Rate(now) != "—");

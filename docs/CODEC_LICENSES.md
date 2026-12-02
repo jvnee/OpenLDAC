@@ -12,7 +12,11 @@ The optional USB fallback build loads its third-party encoders as separate DLLs.
 
 The published native Windows release uses the project's LDAC encoder. The local
 development build also uses `openldac-sbc.dll` for native SBC and SBC XQ, with its
-Apache 2.0 notice included in the package. AAC-LC uses the Windows Media Foundation
+Apache 2.0 notice included in the package. Native aptX and aptX HD optionally use
+the same separate libfreeaptx DLL as the USB app. The native build's `-AptxEncoder`
+option includes the DLL, LGPL license and corresponding source in the payload.
+The installer copies the DLL into its protected service directory.
+AAC-LC uses the Windows Media Foundation
 encoder installed with Windows; serein does not redistribute that encoder.
 The USB ZIP includes the licenses and libfreeaptx source alongside
 the runtime. To use a modified libfreeaptx, rebuild its DLL and run playback setup

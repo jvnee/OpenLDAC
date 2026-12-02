@@ -41,7 +41,7 @@ internal static class CompatibilityReport {
             report.AppendLine("Clock resets in measured window: " + status.ClockResets);
         }
         if (controls.Available) {
-            report.AppendLine("Requested codec: "+new[] {"LDAC","SBC","SBC XQ","AAC"}[controls.Preferences.Codec]);
+            report.AppendLine("Requested codec: "+new[] {"LDAC","SBC","SBC XQ","AAC","aptX","aptX HD"}[controls.Preferences.Codec]);
             if(controls.Preferences.Codec==1 || controls.Preferences.Codec==2) {
                 report.AppendLine("Requested SBC bitpool: "+(controls.Preferences.Bitpool==0 ? "Quality preset" : controls.Preferences.Bitpool.ToString(CultureInfo.InvariantCulture)));
                 report.AppendLine("SBC override: "+(controls.Preferences.SbcOverride ? "Enabled" : "Disabled"));

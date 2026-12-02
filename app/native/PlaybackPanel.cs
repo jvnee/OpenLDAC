@@ -35,6 +35,7 @@ internal sealed class PlaybackPanel {
     readonly bool compact;
     PlaybackPreferences preferences = new PlaybackPreferences();
     bool painting;
+    byte maximumCodec = 3;
     static readonly Style Choice = (Style)XamlReader.Parse(@"
       <Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='RadioButton'>
         <Style.Resources><Style x:Key='focus' TargetType='Control'><Setter Property='Template'><Setter.Value><ControlTemplate><Border CornerRadius='9' BorderBrush='#9C9C9C' BorderThickness='1'/></ControlTemplate></Setter.Value></Setter></Style></Style.Resources>
@@ -86,9 +87,11 @@ internal sealed class PlaybackPanel {
         noiseSurface=new Border {Child=noiseView,Visibility=Visibility.Collapsed,Margin=new Thickness(0,8,0,22)};
         if(!compact)View.Children.Add(noiseSurface);
         if (!compact) View.Children.Add(Label("Codec", 12, 6, 8));
-        codec = new ComboBox { ItemsSource = new[] { "LDAC", "SBC · experimental", "SBC XQ · experimental", "AAC · experimental" }, SelectedIndex = 0 };
+        codec = new ComboBox();
+        foreach(string name in new[] { "LDAC", "SBC · experimental", "SBC XQ · experimental", "AAC · experimental", "aptX · experimental", "aptX HD · experimental" }) codec.Items.Add(new ComboBoxItem {Content=name});
+        codec.SelectedIndex=0;
         if (!compact) View.Children.Add(codec);
-        codec.SelectionChanged += async (s, e) => { if (!painting && codec.IsEnabled) { var value = preferences.Copy(); value.Codec = (byte)codec.SelectedIndex; await this.save(value); } };
+        codec.SelectionChanged += async (s, e) => { if (!painting && codec.IsEnabled && codec.SelectedIndex>=0 && codec.SelectedIndex<=maximumCodec) { var value = preferences.Copy(); value.Codec = (byte)codec.SelectedIndex; await this.save(value); } };
         var poolView = new StackPanel();
         var poolHeading = new DockPanel(); poolHeading.Children.Add(Label("SBC bitpool", 13, 0, 10));
         bitpoolNumber = new TextBox { Width = 76, Height = 40, FontSize = 16, TextAlignment = TextAlignment.Center, Padding = new Thickness(0), Foreground = Brushes.WhiteSmoke, Background = new SolidColorBrush(Color.FromRgb(44,44,44)), BorderBrush = Brushes.DimGray, VerticalContentAlignment = VerticalAlignment.Center, MaxLength = 3, HorizontalAlignment = HorizontalAlignment.Right };
@@ -228,7 +231,7 @@ internal sealed class PlaybackPanel {
             if (reply.Available && !busy) {
                 preferences = reply.Preferences.Copy();
                 quality[preferences.Mode].IsChecked = true; latency[preferences.Latency].IsChecked = true;
-                depth.SelectedIndex = preferences.Codec == 3 ? 1 : preferences.Depth; rateChoice.SelectedIndex = preferences.Codec != 0 ? 2 : preferences.Rate;
+                depth.SelectedIndex = preferences.Codec == 3 || preferences.Codec == 4 ? 1 : preferences.Codec == 5 ? 2 : preferences.Depth; rateChoice.SelectedIndex = preferences.Codec != 0 ? 2 : preferences.Rate;
                 comparison.SelectedIndex = preferences.Comparison;
                 codec.SelectedIndex = preferences.Codec;
                 bitpoolSurface.Visibility = preferences.Codec == 1 || preferences.Codec == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -243,7 +246,9 @@ internal sealed class PlaybackPanel {
                 pause.Content = preferences.Enabled ? (compact ? "Pause" : "Pause playback") : (compact ? "Resume" : "Resume playback");
             }
             SetEnabled(reply.Available && !busy);
-            qualitySurface.Visibility=preferences.Codec==3 ? Visibility.Collapsed : Visibility.Visible;
+            maximumCodec=reply.MaximumCodec;
+            for(int i=4;i<codec.Items.Count;i++) {var item=(ComboBoxItem)codec.Items[i];item.IsEnabled=reply.Available && maximumCodec>=i;item.ToolTip=maximumCodec<i ? "Install the updated playback service to use native aptX." : "Requires headphones that advertise this codec. Hardware acceptance is pending.";}
+            qualitySurface.Visibility=preferences.Codec>=3 ? Visibility.Collapsed : Visibility.Visible;
             unit.Text = preferences.Codec == 0 ? "LDAC · kbps" : preferences.Codec == 3 ? "AAC · kbps" : "SBC · bitpool";
             if (preferences.Codec == 1 || preferences.Codec == 2) {
                 if(preferences.Bitpool!=0)foreach(var field in quality)field.IsChecked=false;
@@ -253,9 +258,9 @@ internal sealed class PlaybackPanel {
                 quality[1].ToolTip = "Higher bitpool, clamped to the advertised range. Some receivers accept configuration but stay silent; choose Balanced if that happens.";
                 quality[2].ToolTip = "SBC bitpool 27, clamped to the advertised range.";
                 quality[3].ToolTip = "SBC bitpool 2 for a low-bitrate comparison, clamped to the advertised minimum.";
-            } else if (preferences.Codec == 3) {
+            } else if (preferences.Codec >= 3) {
                 foreach(var field in qualityRates) field.Text = "Fixed";
-                foreach(var field in quality) { field.IsEnabled = false; field.ToolTip = "AAC uses the highest rate supported by Windows and the headphones, up to 320 kbps. Adaptive quality is LDAC-only."; }
+                foreach(var field in quality) { field.IsEnabled = false; field.ToolTip = "The selected codec uses a fixed rate. Adaptive quality is LDAC-only."; }
                 depth.IsEnabled = false;
                 resetFormat.IsEnabled = false;
             } else {
@@ -274,6 +279,7 @@ internal sealed class PlaybackPanel {
         if (!reply.Preferences.Enabled) return "Automatic playback is paused. Resume here or from the tray.";
         if (reply.Phase == 3) return "Reconnecting to the headphones. You can retry without changing pairing.";
         if (reply.Preferences.Codec == 3) return "AAC-LC · 48 kHz · 16-bit encoder input. The rate is selected from Windows and headphone capabilities.";
+        if (reply.Preferences.Codec >= 4) return reply.Preferences.Codec==5 ? "aptX HD · 576 kbps · 48 kHz · 24-bit encoder input. Experimental; receiver testing pending." : "aptX · 384 kbps · 48 kHz · 16-bit encoder input. Experimental; receiver testing pending.";
         if (reply.Preferences.Codec == 1 || reply.Preferences.Codec == 2) return (reply.Preferences.Codec == 2 ? "SBC XQ · dual channel" : "SBC") + " · 48 kHz · " + (reply.Preferences.Bitpool!=0 ? "custom bitpool "+reply.Preferences.Bitpool : reply.Preferences.Mode == 0 ? "conservative quality" : "manual quality") + " · saved for this device";
         string mode = reply.Preferences.Mode == 0 ? "Automatic quality" : "Quality locked";
         if (reply.Preferences.Comparison != 0) mode = "Voice bandwidth simulation over LDAC. " + mode;

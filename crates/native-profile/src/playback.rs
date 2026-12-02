@@ -68,10 +68,19 @@ impl Settings {
         })
     }
     pub fn encode(self) -> u32 {
+        if self.codec > 5
+            || self.depth > 3
+            || self.rate > 4
+            || self.comparison > 2
+            || self.bitpool == 1
+            || self.bitpool > 250
+        {
+            return 0;
+        }
         u32::from_le_bytes([
-            4,
-            self.mode as u8 | (self.codec << 2) | ((self.bitpool & 15) << 4),
-            self.latency as u8 | (self.depth << 2) | (self.rate << 4),
+            5,
+            self.mode as u8 | ((self.codec & 3) << 2) | ((self.bitpool & 15) << 4),
+            self.latency as u8 | (self.depth << 2) | (self.rate << 4) | ((self.codec & 4) << 5),
             u8::from(self.enabled)
                 | (self.comparison << 1)
                 | (u8::from(self.sbc_override) << 3)
@@ -80,7 +89,7 @@ impl Settings {
     }
     pub fn decode(value: u32) -> Option<Self> {
         let [version, packed_mode, packed, flags] = value.to_le_bytes();
-        let (bitpool, sbc_override, enabled) = if version == 4 {
+        let (bitpool, sbc_override, enabled) = if version == 4 || version == 5 {
             (
                 (packed_mode >> 4) | (flags & 0xf0),
                 flags & 8 != 0,
@@ -91,11 +100,11 @@ impl Settings {
         };
         let (mode, codec) = if version <= 2 {
             (packed_mode, 0)
-        } else if version == 3 || version == 4 {
+        } else if (3..=5).contains(&version) {
             (
                 packed_mode & 3,
-                if version == 4 {
-                    (packed_mode >> 2) & 3
+                if version >= 4 {
+                    ((packed_mode >> 2) & 3) | if version == 5 { (packed >> 5) & 4 } else { 0 }
                 } else {
                     packed_mode >> 2
                 },
@@ -105,8 +114,8 @@ impl Settings {
         };
         let (latency, depth, rate) = if version == 1 {
             (packed, 0, 0)
-        } else if (2..=4).contains(&version) && packed & 0x80 == 0 {
-            (packed & 3, (packed >> 2) & 3, packed >> 4)
+        } else if (2..=5).contains(&version) && (version == 5 || packed & 0x80 == 0) {
+            (packed & 3, (packed >> 2) & 3, (packed >> 4) & 7)
         } else {
             return None;
         };
@@ -114,7 +123,7 @@ impl Settings {
             || enabled > 5
             || depth > 3
             || rate > 4
-            || codec > 3
+            || codec > if version == 5 { 5 } else { 3 }
             || bitpool == 1
             || bitpool > 250
         {
@@ -410,7 +419,7 @@ pub struct Request {
 impl Request {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; REQUEST_LEN] = bytes.try_into().ok()?;
-        if &bytes[..4] != b"OLDC" || bytes[4] != 4 || bytes[15] != 0 {
+        if &bytes[..4] != b"OLDC" || ![4, 5].contains(&bytes[4]) || bytes[15] != 0 {
             return None;
         }
         let key = u64::from_le_bytes(bytes[16..].try_into().ok()?);
@@ -424,7 +433,7 @@ impl Request {
             }
             1 if key != 0
                 && bytes[6] <= 3
-                && bytes[12] <= 3
+                && bytes[12] <= if bytes[4] == 5 { 5 } else { 3 }
                 && bytes[13] != 1
                 && bytes[13] <= 250
                 && bytes[14] <= 1
@@ -435,9 +444,9 @@ impl Request {
                 && bytes[11] <= 2 =>
             {
                 Command::Set(Settings::decode(u32::from_le_bytes([
-                    4,
-                    bytes[6] | (bytes[12] << 2) | ((bytes[13] & 15) << 4),
-                    bytes[7] | (bytes[9] << 2) | (bytes[10] << 4),
+                    5,
+                    bytes[6] | ((bytes[12] & 3) << 2) | ((bytes[13] & 15) << 4),
+                    bytes[7] | (bytes[9] << 2) | (bytes[10] << 4) | ((bytes[12] & 4) << 5),
                     bytes[8] | (bytes[11] << 1) | (bytes[14] << 3) | (bytes[13] & 0xf0),
                 ]))?)
             }
@@ -557,7 +566,9 @@ impl Control {
                     self.retry.fetch_add(1, Ordering::AcqRel);
                 }
                 Command::Set(settings) => {
-                    if save(active.0, settings).is_ok() {
+                    if Settings::decode(settings.encode()) != Some(settings) {
+                        status = 1;
+                    } else if save(active.0, settings).is_ok() {
                         let old = self.settings();
                         let latency_changed = old.latency != settings.latency
                             || old.rate != settings.rate

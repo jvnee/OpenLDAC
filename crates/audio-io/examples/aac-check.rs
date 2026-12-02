@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut stream = Vec::new();
         let mut latm_stream = Vec::new();
-        let mut transports: Vec<_> = [672_u16, 895]
+        let mut transports: Vec<_> = [440_u16, 672, 895]
             .into_iter()
             .map(|mtu| {
                 (

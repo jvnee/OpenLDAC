@@ -256,6 +256,8 @@ fn start_named(
                 );
                 if request.is_none() {
                     reply[5] = 1;
+                } else {
+                    reply[4] = bytes[4];
                 }
                 let mut written = 0;
                 let sent = unsafe {
@@ -364,6 +366,10 @@ mod tests {
         let response = exchange(&name, &request);
         assert_eq!(response[5], 0);
         assert_eq!(u64::from_le_bytes(response[16..24].try_into().unwrap()), 17);
+        request[4] = 5;
+        let response = exchange(&name, &request);
+        assert_eq!((response[4], response[5]), (5, 0));
+        request[4] = 4;
         request[5] = 77;
         assert_eq!(exchange(&name, &request)[5], 1);
         assert_eq!(exchange(&name, &[0; 64])[5], 1);

@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string] $RenderPackage,
     [Parameter(Mandatory)][string] $ServiceBinary,
     [string] $SbcEncoder,
+    [string] $AptxEncoder,
     [string] $OutputDirectory = 'target/release-native',
     [string] $Version = '0.1.0-preview.4'
 )
@@ -28,6 +29,12 @@ try {
     }
     Copy-Item -LiteralPath $service -Destination (Join-Path $stage 'profile-service.exe')
     if($SbcEncoder){Copy-Item -LiteralPath (Resolve-Path -LiteralPath $SbcEncoder).Path -Destination (Join-Path $stage 'openldac-sbc.dll');Copy-Item -LiteralPath (Join-Path $repo 'vendor/sbc/LICENSE') -Destination (Join-Path $stage 'SBC-LICENSE.txt')}
+    if($AptxEncoder){
+        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $AptxEncoder).Path -Destination (Join-Path $stage 'openldac-aptx.dll')
+        Copy-Item -LiteralPath (Join-Path $repo 'vendor/aptx/COPYING') -Destination (Join-Path $stage 'APTX-LICENSE.txt')
+        $aptxSource=New-Item -ItemType Directory -Path (Join-Path $stage 'aptx-source')
+        foreach($name in 'freeaptx.c','freeaptx.h','exports.def','COPYING','README.md'){Copy-Item -LiteralPath (Join-Path $repo ('vendor/aptx/'+$name)) -Destination $aptxSource}
+    }
     Copy-Item -LiteralPath (Join-Path $repo 'driver/windows/install-lab-service.ps1') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Setup.ps1'),(Join-Path $PSScriptRoot 'DeviceSetup.cs') -Destination $stage
     & (Join-Path $repo 'tools/check-release-privacy.ps1') -Directory $stage

@@ -31,15 +31,20 @@ Settings; the main page keeps the playback controls.
 
 ## Other codecs and tools
 
-The local native build adds experimental SBC, dual-channel SBC XQ and AAC-LC.
+The local native build adds experimental SBC, dual-channel SBC XQ, AAC-LC,
+aptX and aptX HD. Native aptX negotiation, packet boundaries and capability
+rejection have automated coverage. The shared encoder's classic and HD output
+decoded independently with correct sample counts, tone levels and frequencies.
+No aptX-capable Bluetooth receiver has been physically tested.
 SBC has live bitpool controls; AAC probes the Windows encoder and selects up to
 320 kbps within the receiver's advertised ceiling. These paths have automated
 negotiation and packet tests. Native SBC music at bitpool 27 and 53 passed on the
 XM5 after correcting the negotiated override range. AAC passes independent
 decoding at 96, 128, 160, 192, 256 and 320 kbps on the test PC. An XM5 AAC tone
-test also passed after the transport correction. Sustained XM5 music at 320 kbps
-is audibly interrupted; clean delivery counters do not establish a listening
-pass. The USB source now requests the explicit SBC
+test also passed after the transport correction. Sustained XM5 music was steady
+at 96 kbps but interrupted at 192 and 320 kbps with a negotiated 440-byte media
+packet limit. Sending configuration with every frame did not fix 192 kbps.
+Clean delivery counters do not establish a listening pass. The USB source now requests the explicit SBC
 override range during negotiation; that change still needs hardware acceptance.
 See [playback settings](PLAYBACK.md) for limits and format behavior.
 

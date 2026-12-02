@@ -21,8 +21,9 @@ internal sealed class PlaybackStatus {
         if (message == null) return null;
         if(message.StartsWith("Open native ",StringComparison.Ordinal) && message.Contains("os error 22"))return "The Bluetooth controller rejected the audio channel. Leave the headphones on and reconnect the USB adapter.";
         if (message.Contains("connect exactly one headset")) return "More than one native headset profile is configured. Review playback setup.";
-        if (message.Contains("did not advertise LDAC") || message.Contains("did not advertise SBC") || message.Contains("did not advertise AAC")) return "The headphones do not advertise the selected codec and audio format.";
+        if (message.Contains("did not advertise LDAC") || message.Contains("did not advertise SBC") || message.Contains("did not advertise AAC") || message.Contains("did not advertise aptX")) return "The headphones do not advertise the selected codec and audio format. Choose a supported codec in Playback.";
         if (message.Contains("bundled openldac-sbc.dll")) return "The native SBC encoder is missing. Use LDAC or install a build that includes SBC.";
+        if (message.Contains("bundled openldac-aptx.dll")) return "The native aptX encoder is missing. Use LDAC or install a build that includes aptX.";
         if (message.Contains("Windows audio capture") || message.Contains("WASAPI")) return "The Windows audio output is unavailable. Check Windows Sound.";
         if (message.StartsWith("Open native Bluetooth profile:", StringComparison.Ordinal)) return "The Bluetooth profile is unavailable. Check the adapter and playback setup.";
         return null;
@@ -42,7 +43,7 @@ internal sealed class PlaybackStatus {
     internal static PlaybackStatus Parse(string message, DateTime at) {
         if (message == null || message.Length > 4096) return null;
         string codec = "LDAC";
-        foreach(string name in new[] { "SBC XQ", "SBC", "AAC" }) {
+        foreach(string name in new[] { "SBC XQ", "SBC", "AAC", "aptX HD", "aptX" }) {
             string prefix = "Native " + name + ":";
             if (message.StartsWith(prefix, StringComparison.Ordinal)) { codec = name; message = "Native LDAC:" + message.Substring(prefix.Length); break; }
         }

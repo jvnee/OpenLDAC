@@ -106,7 +106,7 @@
       <Border Height='1' Background='#303030' Margin='0,24,0,12'/>
       <Expander x:Name='Requirements' Header='Playback setup'>
         <StackPanel>
-          <TextBlock Text='Pair your headphones in Windows first. Native playback needs LDAC-compatible headphones, Windows 11 x64 and Test Mode. Other brands and laptop adapters are experimental.' TextWrapping='Wrap' Foreground='#AEAEAE' FontSize='12' LineHeight='20' Margin='0,0,0,15'/>
+          <TextBlock Text='Pair your headphones in Windows first. Native playback needs Classic Bluetooth audio, Windows 11 x64 and Test Mode. Select a codec your headphones support. Other brands and laptop adapters need compatibility testing.' TextWrapping='Wrap' Foreground='#AEAEAE' FontSize='12' LineHeight='20' Margin='0,0,0,15'/>
           <CheckBox x:Name='Consent' Foreground='#DDDDDD' FontSize='12' Margin='0,0,0,16'><TextBlock Text='I accept installing the local test certificates and experimental drivers.' TextWrapping='Wrap'/></CheckBox>
           <WrapPanel><Button x:Name='Install' Content='Install native playback'/><Button x:Name='Remove' Content='Remove playback'/><Button x:Name='Help' Content='Setup guide'/></WrapPanel>
         </StackPanel>
