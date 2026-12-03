@@ -32,6 +32,9 @@ function Remove-ServiceFiles {
     [IO.File]::Delete($installed)
     [IO.File]::Delete((Join-Path $root 'openldac-sbc.dll'))
     [IO.File]::Delete((Join-Path $root 'openldac-aptx.dll'))
+    [IO.File]::Delete((Join-Path $root 'serein-sony-ldac.dll'))
+    [IO.File]::Delete((Join-Path $root 'serein-aac.dll'))
+    [IO.File]::Delete((Join-Path $root 'serein-lhdc-v5.dll'))
     [IO.Directory]::Delete($root, $false)
 }
 
@@ -107,6 +110,10 @@ try {
     if(Test-Path -LiteralPath $sbc){[IO.File]::Copy($sbc,(Join-Path $root 'openldac-sbc.dll'),$false)}
     $aptx=Join-Path $PSScriptRoot 'openldac-aptx.dll'
     if(Test-Path -LiteralPath $aptx){[IO.File]::Copy($aptx,(Join-Path $root 'openldac-aptx.dll'),$false)}
+    foreach($name in 'serein-sony-ldac.dll','serein-aac.dll','serein-lhdc-v5.dll'){
+        $encoder=Join-Path $PSScriptRoot $name
+        if(Test-Path -LiteralPath $encoder){[IO.File]::Copy($encoder,(Join-Path $root $name),$false)}
+    }
     $fileAcl = [IO.File]::GetAccessControl($installed)
     $fileAcl.SetOwner($admins)
     [IO.File]::SetAccessControl($installed, $fileAcl)
@@ -120,6 +127,9 @@ try {
         [IO.File]::Delete($installed)
         [IO.File]::Delete((Join-Path $root 'openldac-sbc.dll'))
         [IO.File]::Delete((Join-Path $root 'openldac-aptx.dll'))
+        [IO.File]::Delete((Join-Path $root 'serein-sony-ldac.dll'))
+        [IO.File]::Delete((Join-Path $root 'serein-aac.dll'))
+    [IO.File]::Delete((Join-Path $root 'serein-lhdc-v5.dll'))
         [IO.Directory]::Delete($root, $false)
     }
     throw

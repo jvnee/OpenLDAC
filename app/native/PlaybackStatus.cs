@@ -16,14 +16,18 @@ internal sealed class PlaybackStatus {
     internal string Error;
     internal string RecoveryMessage;
     internal string Codec = "LDAC";
+    internal string Encoder;
 
     internal static string RecoveryHint(string message) {
         if (message == null) return null;
         if(message.StartsWith("Open native ",StringComparison.Ordinal) && message.Contains("os error 22"))return "The Bluetooth controller rejected the audio channel. Leave the headphones on and reconnect the USB adapter.";
         if (message.Contains("connect exactly one headset")) return "More than one native headset profile is configured. Review playback setup.";
-        if (message.Contains("did not advertise LDAC") || message.Contains("did not advertise SBC") || message.Contains("did not advertise AAC") || message.Contains("did not advertise aptX")) return "The headphones do not advertise the selected codec and audio format. Choose a supported codec in Playback.";
+        if (message.Contains("did not advertise LDAC") || message.Contains("did not advertise SBC") || message.Contains("did not advertise AAC") || message.Contains("did not advertise aptX") || message.Contains("did not advertise LHDC")) return "The headphones do not advertise the selected codec and audio format. Choose a supported codec in Playback.";
         if (message.Contains("bundled openldac-sbc.dll")) return "The native SBC encoder is missing. Use LDAC or install a build that includes SBC.";
         if (message.Contains("bundled openldac-aptx.dll")) return "The native aptX encoder is missing. Use LDAC or install a build that includes aptX.";
+        if (message.Contains("bundled serein-aac.dll")) return "The peak-limited AAC encoder is missing. Install a build that includes AAC or choose another supported codec.";
+        if (message.Contains("bundled serein-sony-ldac.dll")) return "The Sony AOSP encoder is missing. Choose serein in Settings or install a build that includes Sony AOSP.";
+        if (message.Contains("bundled serein-lhdc-v5.dll")) return "The experimental LHDC V5 encoder is missing. Install a build that includes it or choose another supported codec.";
         if (message.Contains("Windows audio capture") || message.Contains("WASAPI")) return "The Windows audio output is unavailable. Check Windows Sound.";
         if (message.StartsWith("Open native Bluetooth profile:", StringComparison.Ordinal)) return "The Bluetooth profile is unavailable. Check the adapter and playback setup.";
         return null;
@@ -43,7 +47,7 @@ internal sealed class PlaybackStatus {
     internal static PlaybackStatus Parse(string message, DateTime at) {
         if (message == null || message.Length > 4096) return null;
         string codec = "LDAC";
-        foreach(string name in new[] { "SBC XQ", "SBC", "AAC", "aptX HD", "aptX" }) {
+        foreach(string name in new[] { "SBC XQ", "SBC", "AAC", "aptX HD", "aptX", "LHDC V5" }) {
             string prefix = "Native " + name + ":";
             if (message.StartsWith(prefix, StringComparison.Ordinal)) { codec = name; message = "Native LDAC:" + message.Substring(prefix.Length); break; }
         }
@@ -56,6 +60,8 @@ internal sealed class PlaybackStatus {
             !Number(match.Groups[6].Value, out lateness) || !Number(match.Groups[7].Value, out send)) return null;
         var result = new PlaybackStatus { MeasuredAt = at, Kbps = rate, Underruns = underruns,
             ClockResets = resets, LatenessMs = lateness, SendMs = send, Codec = codec };
+        var encoder = Regex.Match(message, @" Encoder: (Sony AOSP|serein experimental)\.");
+        if (codec == "LDAC" && encoder.Success) result.Encoder = encoder.Groups[1].Value;
         var format = Regex.Match(message, @" Format: (44100|48000|88200|96000) Hz stereo\.");
         if (format.Success) result.SampleRate = int.Parse(format.Groups[1].Value, CultureInfo.InvariantCulture);
         var path = Regex.Match(message, @" Windows mix: ([0-9]{4,6}) Hz (16|24|32)-bit ([0-9]{1,2}) channels\. Processing: (16|24|32)-bit\.");

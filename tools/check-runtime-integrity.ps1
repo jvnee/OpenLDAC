@@ -3,7 +3,7 @@ $root=Split-Path -Parent $PSScriptRoot
 $fixture=Join-Path $root ('target/runtime-integrity-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 $manifest=Join-Path $fixture 'runtime-hashes.txt'
-$lines=foreach($name in 'Session.ps1','BarrotBinding.cs','openldac-engine.exe','openldac-sbc.dll'){
+$lines=foreach($name in 'Session.ps1','BarrotBinding.cs','openldac-engine.exe','openldac-sbc.dll','serein-lhdc-v5.dll'){
     $file=Join-Path $fixture $name
     [IO.File]::WriteAllText($file,'verified fixture')
     $name+' '+(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash

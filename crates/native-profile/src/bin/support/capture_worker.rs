@@ -31,7 +31,8 @@ pub struct CaptureWorker {
     counters: Arc<CaptureCounters>,
     active: Arc<AtomicBool>,
     sbc: Arc<OnceLock<(SbcConfig, usize)>>,
-    aac: Arc<OnceLock<u32>>,
+    lhdc: Arc<OnceLock<bt_avdtp::lhdc::LhdcV5Config>>,
+    aac: Arc<OnceLock<(u32, u16)>>,
     aac_supported: Arc<OnceLock<u32>>,
     source: Arc<OnceLock<(u32, u16, u16)>>,
 }
@@ -63,7 +64,9 @@ impl CaptureWorker {
         let activated = active.clone();
         let sbc = Arc::new(OnceLock::<(SbcConfig, usize)>::new());
         let sbc_config = sbc.clone();
-        let aac = Arc::new(OnceLock::<u32>::new());
+        let lhdc = Arc::new(OnceLock::new());
+        let lhdc_config = lhdc.clone();
+        let aac = Arc::new(OnceLock::<(u32, u16)>::new());
         let aac_bitrate = aac.clone();
         let aac_supported = Arc::new(OnceLock::new());
         let aac_supported_rate = aac_supported.clone();
@@ -75,7 +78,7 @@ impl CaptureWorker {
                 let setup = (|| {
                     let priority = crate::audio_thread::AudioThread::enter()?;
                     let settings = control.settings();
-                    let capture = if let Some(rate) = if settings.codec != 0 {
+                    let capture = if let Some(rate) = if !settings.is_ldac() {
                         Some(48_000)
                     } else {
                         settings.sample_rate()
@@ -90,12 +93,7 @@ impl CaptureWorker {
                     .map_err(io::Error::other)?;
                     let rate = Rate::from_hertz(capture.sample_rate())
                         .ok_or_else(|| io::Error::other("unsupported LDAC sample rate"))?;
-                    let maximum = if settings.codec == 3 {
-                        audio_io::aac_encoder::AacEncoder::maximum_bitrate()
-                            .map_err(io::Error::other)?
-                    } else {
-                        0
-                    };
+                    let maximum = if settings.codec == 3 { 256_000 } else { 0 };
                     let _ = aac_supported_rate.set(maximum);
                     Ok::<_, io::Error>((priority, capture, rate, settings.codec))
                 })();
@@ -123,19 +121,32 @@ impl CaptureWorker {
                 }
                 let hop = if aac_bitrate.get().is_some() {
                     1024
+                } else if active_codec == 7 {
+                    240
                 } else {
                     usize::from(rate.samples_per_channel())
                 };
                 let mut aac_encoder = aac_bitrate
                     .get()
                     .copied()
-                    .map(audio_io::aac_encoder::AacEncoder::new)
+                    .map(|(bitrate, mtu)| {
+                        audio_io::fdk_aac_encoder::FdkAacEncoder::new(bitrate, mtu)
+                    })
                     .transpose()
                     .map_err(io::Error::other)?;
                 let mut encoder = Stereo::new(rate, control.quality());
+                let mut sony = if active_codec == 6 {
+                    Some(
+                        audio_io::sony_ldac_encoder::SonyLdacEncoder::new(rate.hertz())
+                            .map_err(io::Error::other)?,
+                    )
+                } else {
+                    None
+                };
                 let aptx = match active_codec {
                     4 => Some(FixedCodec::Aptx { hd: false }),
                     5 => Some(FixedCodec::Aptx { hd: true }),
+                    7 => lhdc_config.get().copied().map(FixedCodec::LhdcV5),
                     _ => None,
                 };
                 let mut fixed = sbc_config
@@ -200,6 +211,7 @@ impl CaptureWorker {
                     let depth = match settings.codec {
                         3 | 4 => Some(16),
                         5 => Some(24),
+                        7 => lhdc_config.get().map(|config| config.bits()),
                         _ => settings.pcm_depth(),
                     }
                     .and_then(audio_io::PcmDepth::from_bits);
@@ -225,6 +237,11 @@ impl CaptureWorker {
                     let frames = if let Some(aac) = &mut aac_encoder {
                         aac.encode(&left[..hop], &right[..hop])
                             .map_err(io::Error::other)?
+                    } else if let Some(sony) = &mut sony {
+                        vec![
+                            sony.encode(&left[..hop], &right[..hop], quality.frame_bytes())
+                                .map_err(io::Error::other)?,
+                        ]
                     } else if let Some(fixed) = &mut fixed {
                         let codec = if let Some(&(base, capacity)) = sbc_config.get() {
                             let config = base
@@ -279,6 +296,7 @@ impl CaptureWorker {
             counters,
             active,
             sbc,
+            lhdc,
             aac,
             aac_supported,
             source,
@@ -326,8 +344,12 @@ impl CaptureWorker {
         let _ = self.sbc.set((config, capacity));
         self.activate();
     }
-    pub fn activate_aac(&self, bitrate: u32) {
-        let _ = self.aac.set(bitrate);
+    pub fn activate_lhdc(&self, config: bt_avdtp::lhdc::LhdcV5Config) {
+        let _ = self.lhdc.set(config);
+        self.activate();
+    }
+    pub fn activate_aac(&self, bitrate: u32, mtu: u16) {
+        let _ = self.aac.set((bitrate, mtu));
         self.activate();
     }
     pub fn maximum_aac_bitrate(&self) -> u32 {

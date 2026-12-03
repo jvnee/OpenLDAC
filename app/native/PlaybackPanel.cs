@@ -12,7 +12,8 @@ internal sealed class PlaybackPanel {
     internal readonly StackPanel View = new StackPanel();
     internal readonly StackPanel SettingsView = new StackPanel();
     readonly RadioButton[] quality = new RadioButton[4], latency = new RadioButton[3];
-    readonly ComboBox depth, rateChoice, comparison, codec;
+    readonly ComboBox depth, rateChoice, comparison, codec, ldacEncoder;
+    readonly StackPanel ldacEncoderSurface;
     readonly TextBlock[] qualityRates = new TextBlock[4];
     readonly TextBlock note;
     readonly TextBlock unit;
@@ -88,10 +89,16 @@ internal sealed class PlaybackPanel {
         if(!compact)View.Children.Add(noiseSurface);
         if (!compact) View.Children.Add(Label("Codec", 12, 6, 8));
         codec = new ComboBox();
-        foreach(string name in new[] { "LDAC", "SBC · experimental", "SBC XQ · experimental", "AAC · experimental", "aptX · experimental", "aptX HD · experimental" }) codec.Items.Add(new ComboBoxItem {Content=name});
+        foreach(string name in new[] { "LDAC", "SBC · experimental", "SBC XQ · experimental", "AAC · experimental", "aptX · experimental", "aptX HD · experimental", "LHDC V5 · experimental" }) codec.Items.Add(new ComboBoxItem {Content=name});
         codec.SelectedIndex=0;
         if (!compact) View.Children.Add(codec);
-        codec.SelectionChanged += async (s, e) => { if (!painting && codec.IsEnabled && codec.SelectedIndex>=0 && codec.SelectedIndex<=maximumCodec) { var value = preferences.Copy(); value.Codec = (byte)codec.SelectedIndex; await this.save(value); } };
+        codec.SelectionChanged += async (s, e) => { if (!painting && codec.IsEnabled && codec.SelectedIndex>=0) { var value = preferences.Copy(); value.Codec = codec.SelectedIndex==6 ? (byte)7 : codec.SelectedIndex == 0 && ldacEncoder.SelectedIndex == 1 && maximumCodec >= 6 ? (byte)6 : (byte)codec.SelectedIndex; if(value.Codec<=maximumCodec)await this.save(value); } };
+        ldacEncoder = new ComboBox();
+        ldacEncoder.Items.Add("serein · experimental"); ldacEncoder.Items.Add("Sony AOSP"); ldacEncoder.SelectedIndex=0;
+        ldacEncoderSurface = new StackPanel(); ldacEncoderSurface.Children.Add(Label("LDAC encoder",12,12,8)); ldacEncoderSurface.Children.Add(ldacEncoder);
+        ldacEncoderSurface.Children.Add(new TextBlock { Text="Saved for these headphones. Changing the encoder reconnects audio.", Foreground=Brushes.Silver, FontSize=12, TextWrapping=TextWrapping.Wrap, Margin=new Thickness(2,8,2,0) });
+        if(!compact) SettingsView.Children.Add(ldacEncoderSurface);
+        ldacEncoder.SelectionChanged += async (s,e) => { if(!painting && ldacEncoder.IsEnabled && ldacEncoder.SelectedIndex>=0) { var value=preferences.Copy(); value.Codec=ldacEncoder.SelectedIndex==1 ? (byte)6 : (byte)0; await this.save(value); } };
         var poolView = new StackPanel();
         var poolHeading = new DockPanel(); poolHeading.Children.Add(Label("SBC bitpool", 13, 0, 10));
         bitpoolNumber = new TextBox { Width = 76, Height = 40, FontSize = 16, TextAlignment = TextAlignment.Center, Padding = new Thickness(0), Foreground = Brushes.WhiteSmoke, Background = new SolidColorBrush(Color.FromRgb(44,44,44)), BorderBrush = Brushes.DimGray, VerticalContentAlignment = VerticalAlignment.Center, MaxLength = 3, HorizontalAlignment = HorizontalAlignment.Right };
@@ -160,7 +167,7 @@ internal sealed class PlaybackPanel {
         comparison = new ComboBox { ItemsSource = new[] { "Off — full stereo", "Narrow voice — 8 kHz-style mono", "Wide voice — 16 kHz-style mono" }, SelectedIndex = 0 };
         compare.Children.Add(comparison);
         compare.Children.Add(new TextBlock { Text = "Listen to a mono voice-bandwidth simulation. The selected Bluetooth codec stays active; this does not enable hands-free mode.", FontSize = 12, Foreground = Brushes.Silver, LineHeight = 18, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 12, 2, 0) });
-        SettingsView.Children.Add(Label("Listening experiments", 16, 0, 10));
+        SettingsView.Children.Add(Label("Listening experiments", 16, 20, 10));
         if (!compact) SettingsView.Children.Add(new Expander { Header = "Voice-quality comparison", Content = new Border { Background = formatSurface.Background, CornerRadius = new CornerRadius(14), Padding = new Thickness(18), Child = compare }, Margin = new Thickness(0, 0, 0, 0) });
         comparison.SelectionChanged += async (s, e) => { if (!painting && comparison.IsEnabled) { var value = preferences.Copy(); value.Comparison = (byte)comparison.SelectedIndex; await this.save(value); } };
         depth.SelectionChanged += async (s, e) => { if (!painting && depth.IsEnabled) { var value = preferences.Copy(); value.Depth = (byte)depth.SelectedIndex; await this.save(value); } };
@@ -219,7 +226,7 @@ internal sealed class PlaybackPanel {
         depth.IsEnabled = rateChoice.IsEnabled = enabled;
         comparison.IsEnabled = enabled;
         codec.IsEnabled = enabled;
-        rateChoice.IsEnabled = enabled && preferences.Codec == 0;
+        rateChoice.IsEnabled = enabled && preferences.IsLdac;
         resetFormat.IsEnabled = enabled && (preferences.Rate != 0 || preferences.Depth != 0);
         bitpoolSurface.IsEnabled = enabled;
     }
@@ -231,9 +238,10 @@ internal sealed class PlaybackPanel {
             if (reply.Available && !busy) {
                 preferences = reply.Preferences.Copy();
                 quality[preferences.Mode].IsChecked = true; latency[preferences.Latency].IsChecked = true;
-                depth.SelectedIndex = preferences.Codec == 3 || preferences.Codec == 4 ? 1 : preferences.Codec == 5 ? 2 : preferences.Depth; rateChoice.SelectedIndex = preferences.Codec != 0 ? 2 : preferences.Rate;
+                depth.SelectedIndex = preferences.Codec == 3 || preferences.Codec == 4 ? 1 : preferences.Codec == 5 ? 2 : preferences.Depth; rateChoice.SelectedIndex = !preferences.IsLdac ? 2 : preferences.Rate;
                 comparison.SelectedIndex = preferences.Comparison;
-                codec.SelectedIndex = preferences.Codec;
+                codec.SelectedIndex = preferences.IsLdac ? 0 : preferences.Codec==7 ? 6 : preferences.Codec;
+                ldacEncoder.SelectedIndex = preferences.Codec == 6 ? 1 : 0;
                 bitpoolSurface.Visibility = preferences.Codec == 1 || preferences.Codec == 2 ? Visibility.Visible : Visibility.Collapsed;
                 bitpool.Maximum = preferences.SbcOverride ? 250 : advertisedBitpool ?? 53;
                 overrideBitpool.IsChecked = preferences.SbcOverride;
@@ -247,9 +255,11 @@ internal sealed class PlaybackPanel {
             }
             SetEnabled(reply.Available && !busy);
             maximumCodec=reply.MaximumCodec;
-            for(int i=4;i<codec.Items.Count;i++) {var item=(ComboBoxItem)codec.Items[i];item.IsEnabled=reply.Available && maximumCodec>=i;item.ToolTip=maximumCodec<i ? "Install the updated playback service to use native aptX." : "Requires headphones that advertise this codec. Hardware acceptance is pending.";}
-            qualitySurface.Visibility=preferences.Codec>=3 ? Visibility.Collapsed : Visibility.Visible;
-            unit.Text = preferences.Codec == 0 ? "LDAC · kbps" : preferences.Codec == 3 ? "AAC · kbps" : "SBC · bitpool";
+            ldacEncoder.IsEnabled=reply.Available && !busy && preferences.IsLdac && maximumCodec>=6;
+            ldacEncoderSurface.Visibility=preferences.IsLdac ? Visibility.Visible : Visibility.Collapsed;
+            for(int i=4;i<codec.Items.Count;i++) {int code=i==6 ? 7 : i;var item=(ComboBoxItem)codec.Items[i];item.IsEnabled=reply.Available && maximumCodec>=code;item.ToolTip=maximumCodec<code ? "Install the updated playback service to use this codec." : "Requires headphones that advertise this codec. Hardware acceptance is pending.";}
+            qualitySurface.Visibility=!preferences.IsLdac && preferences.Codec>=3 ? Visibility.Collapsed : Visibility.Visible;
+            unit.Text = preferences.IsLdac ? "LDAC · kbps" : preferences.Codec == 3 ? "AAC · kbps" : "SBC · bitpool";
             if (preferences.Codec == 1 || preferences.Codec == 2) {
                 if(preferences.Bitpool!=0)foreach(var field in quality)field.IsChecked=false;
                 string[] pools = { "Safe", preferences.Codec == 2 ? "38" : "51", "27", "2" };
@@ -258,7 +268,7 @@ internal sealed class PlaybackPanel {
                 quality[1].ToolTip = "Higher bitpool, clamped to the advertised range. Some receivers accept configuration but stay silent; choose Balanced if that happens.";
                 quality[2].ToolTip = "SBC bitpool 27, clamped to the advertised range.";
                 quality[3].ToolTip = "SBC bitpool 2 for a low-bitrate comparison, clamped to the advertised minimum.";
-            } else if (preferences.Codec >= 3) {
+            } else if (!preferences.IsLdac && preferences.Codec >= 3) {
                 foreach(var field in qualityRates) field.Text = "Fixed";
                 foreach(var field in quality) { field.IsEnabled = false; field.ToolTip = "The selected codec uses a fixed rate. Adaptive quality is LDAC-only."; }
                 depth.IsEnabled = false;
@@ -278,13 +288,14 @@ internal sealed class PlaybackPanel {
         if (!reply.Available) return "Playback controls are unavailable.";
         if (!reply.Preferences.Enabled) return "Automatic playback is paused. Resume here or from the tray.";
         if (reply.Phase == 3) return "Reconnecting to the headphones. You can retry without changing pairing.";
-        if (reply.Preferences.Codec == 3) return "AAC-LC · 48 kHz · 16-bit encoder input. The rate is selected from Windows and headphone capabilities.";
-        if (reply.Preferences.Codec >= 4) return reply.Preferences.Codec==5 ? "aptX HD · 576 kbps · 48 kHz · 24-bit encoder input. Experimental; receiver testing pending." : "aptX · 384 kbps · 48 kHz · 16-bit encoder input. Experimental; receiver testing pending.";
+        if (reply.Preferences.Codec == 3) return "AAC-LC · 48 kHz · 16-bit encoder input. Peak-limited to fit the receiver’s media packet size.";
+        if (reply.Preferences.Codec == 7) return "LHDC V5 · 400 kbps · 48 kHz stereo. Requires advertised V5 support; physical receiver testing is pending.";
+        if (reply.Preferences.Codec == 4 || reply.Preferences.Codec == 5) return reply.Preferences.Codec==5 ? "aptX HD · 576 kbps · 48 kHz · 24-bit encoder input. Experimental; receiver testing pending." : "aptX · 384 kbps · 48 kHz · 16-bit encoder input. Experimental; receiver testing pending.";
         if (reply.Preferences.Codec == 1 || reply.Preferences.Codec == 2) return (reply.Preferences.Codec == 2 ? "SBC XQ · dual channel" : "SBC") + " · 48 kHz · " + (reply.Preferences.Bitpool!=0 ? "custom bitpool "+reply.Preferences.Bitpool : reply.Preferences.Mode == 0 ? "conservative quality" : "manual quality") + " · saved for this device";
         string mode = reply.Preferences.Mode == 0 ? "Automatic quality" : "Quality locked";
         if (reply.Preferences.Comparison != 0) mode = "Voice bandwidth simulation over LDAC. " + mode;
         string tier = reply.Phase == 2 ? ". Encoding tier: " + new[] { "", "High", "Balanced", "Low" }[reply.EffectiveQuality] : "";
         string reason = reply.Reason == 1 ? ". Reduced to keep delivery steady" : reply.Reason == 2 ? ". Recovering higher quality" : reply.Reason == 3 ? ". Limited by the media channel" : "";
-        return mode + tier + reason + ". Saved for these headphones.";
+        return mode + tier + reason + ". " + (reply.Preferences.Codec==6 ? "Sony AOSP encoder" : "serein experimental encoder") + ". Saved for these headphones.";
     }
 }

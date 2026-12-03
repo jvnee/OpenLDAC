@@ -47,6 +47,9 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub const fn is_ldac(self) -> bool {
+        self.codec == 0 || self.codec == 6
+    }
     pub fn sbc_bitpool(self) -> Option<u8> {
         if self.codec != 1 && self.codec != 2 {
             return None;
@@ -68,7 +71,7 @@ impl Settings {
         })
     }
     pub fn encode(self) -> u32 {
-        if self.codec > 5
+        if self.codec > 7
             || self.depth > 3
             || self.rate > 4
             || self.comparison > 2
@@ -78,7 +81,7 @@ impl Settings {
             return 0;
         }
         u32::from_le_bytes([
-            5,
+            7,
             self.mode as u8 | ((self.codec & 3) << 2) | ((self.bitpool & 15) << 4),
             self.latency as u8 | (self.depth << 2) | (self.rate << 4) | ((self.codec & 4) << 5),
             u8::from(self.enabled)
@@ -89,7 +92,7 @@ impl Settings {
     }
     pub fn decode(value: u32) -> Option<Self> {
         let [version, packed_mode, packed, flags] = value.to_le_bytes();
-        let (bitpool, sbc_override, enabled) = if version == 4 || version == 5 {
+        let (bitpool, sbc_override, enabled) = if (4..=7).contains(&version) {
             (
                 (packed_mode >> 4) | (flags & 0xf0),
                 flags & 8 != 0,
@@ -100,11 +103,11 @@ impl Settings {
         };
         let (mode, codec) = if version <= 2 {
             (packed_mode, 0)
-        } else if (3..=5).contains(&version) {
+        } else if (3..=7).contains(&version) {
             (
                 packed_mode & 3,
                 if version >= 4 {
-                    ((packed_mode >> 2) & 3) | if version == 5 { (packed >> 5) & 4 } else { 0 }
+                    ((packed_mode >> 2) & 3) | if version >= 5 { (packed >> 5) & 4 } else { 0 }
                 } else {
                     packed_mode >> 2
                 },
@@ -114,7 +117,7 @@ impl Settings {
         };
         let (latency, depth, rate) = if version == 1 {
             (packed, 0, 0)
-        } else if (2..=5).contains(&version) && (version == 5 || packed & 0x80 == 0) {
+        } else if (2..=7).contains(&version) && (version >= 5 || packed & 0x80 == 0) {
             (packed & 3, (packed >> 2) & 3, (packed >> 4) & 7)
         } else {
             return None;
@@ -123,7 +126,16 @@ impl Settings {
             || enabled > 5
             || depth > 3
             || rate > 4
-            || codec > if version == 5 { 5 } else { 3 }
+            || codec
+                > if version == 7 {
+                    7
+                } else if version == 6 {
+                    6
+                } else if version == 5 {
+                    5
+                } else {
+                    3
+                }
             || bitpool == 1
             || bitpool > 250
         {
@@ -419,7 +431,7 @@ pub struct Request {
 impl Request {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; REQUEST_LEN] = bytes.try_into().ok()?;
-        if &bytes[..4] != b"OLDC" || ![4, 5].contains(&bytes[4]) || bytes[15] != 0 {
+        if &bytes[..4] != b"OLDC" || ![4, 5, 6, 7].contains(&bytes[4]) || bytes[15] != 0 {
             return None;
         }
         let key = u64::from_le_bytes(bytes[16..].try_into().ok()?);
@@ -433,7 +445,16 @@ impl Request {
             }
             1 if key != 0
                 && bytes[6] <= 3
-                && bytes[12] <= if bytes[4] == 5 { 5 } else { 3 }
+                && bytes[12]
+                    <= if bytes[4] == 7 {
+                        7
+                    } else if bytes[4] == 6 {
+                        6
+                    } else if bytes[4] == 5 {
+                        5
+                    } else {
+                        3
+                    }
                 && bytes[13] != 1
                 && bytes[13] <= 250
                 && bytes[14] <= 1
@@ -444,7 +465,7 @@ impl Request {
                 && bytes[11] <= 2 =>
             {
                 Command::Set(Settings::decode(u32::from_le_bytes([
-                    5,
+                    7,
                     bytes[6] | ((bytes[12] & 3) << 2) | ((bytes[13] & 15) << 4),
                     bytes[7] | (bytes[9] << 2) | (bytes[10] << 4) | ((bytes[12] & 4) << 5),
                     bytes[8] | (bytes[11] << 1) | (bytes[14] << 3) | (bytes[13] & 0xf0),

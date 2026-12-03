@@ -58,18 +58,26 @@ class OpenLdacSetup {
                 return SetupRunner.Run(args[0].Substring(2),token);
             }
             bool preview = args.Length == 1 && args[0] == "--preview";
+            bool startInTray = args.Length == 1 && args[0] == "--tray";
 #if LOCAL_PREVIEW
             preview = true;
 #endif
-            if (args.Length != 0 && !preview) return 2;
+            if (args.Length != 0 && !preview && !startInTray) return 2;
             previewMode = preview;
+            using(var activation=new DesktopActivation()) {
+            if(activation.Existing){if(!startInTray)activation.Notify();return 0;}
             BuildWindow();
             if (preview) {
                 // Local visual testing never offers driver installation/removal.
                 install.Visibility = remove.Visibility = consent.Visibility = Visibility.Collapsed;
                 ((TextBlock)window.FindName("Version")).Text += " · local preview";
             }
-            using (var companion = new DesktopCompanion(window, Installed, () => busy)) new Application().Run(window);
+            if(startInTray){window.Opacity=0;window.ShowInTaskbar=false;window.ShowActivated=false;window.Loaded+=(s,e)=>window.Hide();}
+            using (var companion = new DesktopCompanion(window, Installed, () => busy)) {
+                activation.Attach(window,companion.ActivateWindow);
+                new Application().Run(window);
+            }
+            }
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message, "serein", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -110,6 +118,10 @@ class OpenLdacSetup {
             panel.Update(reply, false, null);
             host.Child = panel.View;
             ((Border)window.FindName("AdvancedSettingsHost")).Child = panel.SettingsView;
+            var desktop=new DesktopSettingsPanel(DesktopPreferences.Load(),value=>Task.FromResult("Preview only."),()=>Task.FromResult<System.Collections.Generic.IList<AudioOutput>>(new System.Collections.Generic.List<AudioOutput>()));
+            ((Border)window.FindName("DesktopSettingsHost")).Child=desktop.View;
+            var tuner=new StabilityTuner(()=>reply,value=>Task.FromResult(false));
+            ((Border)window.FindName("TuningHost")).Child=new StabilityTunerPanel(tuner).View;
             var snapshot = PlaybackStatus.Read();
             if (reply.Available && reply.Phase == 2 && snapshot.Current(DateTime.UtcNow)) {
                 ((TextBlock)window.FindName("ConnectionState")).Text = "Streaming";

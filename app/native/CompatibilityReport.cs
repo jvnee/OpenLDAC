@@ -32,6 +32,7 @@ internal static class CompatibilityReport {
         report.AppendLine("Battery reporting: " + (facts.Battery >= 0 && facts.Battery <= 100 ? "Available" : "Unavailable"));
         report.AppendLine("Listening result: " + (Array.IndexOf(Results, facts.ListeningResult) >= 0 ? facts.ListeningResult : Results[0]));
         report.AppendLine("Measured codec: " + (current ? status.Codec : "Unavailable"));
+        if(current && status.Codec=="LDAC") report.AppendLine("Measured LDAC encoder: "+(status.Encoder ?? "Unavailable"));
         report.AppendLine("Measured payload: " + (current ? status.Kbps.Value.ToString("0.0", CultureInfo.InvariantCulture) + " kbps (three-second average)" : "Unavailable"));
         report.AppendLine("Sample rate: " + (current && status.SampleRate.HasValue ? status.SampleRate + " Hz stereo" : "Unavailable"));
         if (current) {
@@ -41,7 +42,8 @@ internal static class CompatibilityReport {
             report.AppendLine("Clock resets in measured window: " + status.ClockResets);
         }
         if (controls.Available) {
-            report.AppendLine("Requested codec: "+new[] {"LDAC","SBC","SBC XQ","AAC","aptX","aptX HD"}[controls.Preferences.Codec]);
+            report.AppendLine("Requested codec: "+new[] {"LDAC","SBC","SBC XQ","AAC","aptX","aptX HD","LDAC","LHDC V5"}[controls.Preferences.Codec]);
+            if(controls.Preferences.IsLdac) report.AppendLine("Requested LDAC encoder: "+(controls.Preferences.Codec==6 ? "Sony AOSP" : "serein experimental"));
             if(controls.Preferences.Codec==1 || controls.Preferences.Codec==2) {
                 report.AppendLine("Requested SBC bitpool: "+(controls.Preferences.Bitpool==0 ? "Quality preset" : controls.Preferences.Bitpool.ToString(CultureInfo.InvariantCulture)));
                 report.AppendLine("SBC override: "+(controls.Preferences.SbcOverride ? "Enabled" : "Disabled"));

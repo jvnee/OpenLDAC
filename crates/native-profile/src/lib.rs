@@ -57,7 +57,10 @@ pub struct AudioSession<T: L2capLink> {
     aac_requested: bool,
     aac_maximum: u32,
     aac_config_interval: u8,
+    aac_complete_only: bool,
     aptx: Option<bool>,
+    lhdc_requested: bool,
+    lhdc: Option<bt_avdtp::lhdc::LhdcV5Config>,
 }
 pub type LdacSession<T> = AudioSession<T>;
 
@@ -69,7 +72,7 @@ impl<T: L2capLink> AudioSession<T> {
     }
 
     pub fn prepare(link: T, rate: Rate, quality: Quality) -> io::Result<Self> {
-        Self::prepare_inner(link, rate, quality, None, false, 0, None)
+        Self::prepare_inner(link, rate, quality, None, false, 0, None, false)
     }
     pub fn prepare_sbc(link: T, options: SbcOptions) -> io::Result<Self> {
         Self::prepare_inner(
@@ -80,6 +83,7 @@ impl<T: L2capLink> AudioSession<T> {
             false,
             0,
             None,
+            false,
         )
     }
     pub fn prepare_sbc_xq(link: T, options: SbcOptions) -> io::Result<Self> {
@@ -91,6 +95,7 @@ impl<T: L2capLink> AudioSession<T> {
             true,
             0,
             None,
+            false,
         )
     }
     pub fn prepare_aac(link: T) -> io::Result<Self> {
@@ -111,6 +116,7 @@ impl<T: L2capLink> AudioSession<T> {
             false,
             maximum,
             None,
+            false,
         )
     }
     pub fn prepare_aptx(link: T, hd: bool) -> io::Result<Self> {
@@ -122,14 +128,34 @@ impl<T: L2capLink> AudioSession<T> {
             false,
             0,
             Some(hd),
+            false,
         )
+    }
+    pub fn prepare_lhdcv5(link: T) -> io::Result<Self> {
+        Self::prepare_inner(
+            link,
+            Rate::Hz48000,
+            Quality::Kbps330,
+            None,
+            false,
+            0,
+            None,
+            true,
+        )
+    }
+    pub fn lhdc_config(&self) -> Option<bt_avdtp::lhdc::LhdcV5Config> {
+        self.lhdc
     }
     pub fn fixed_config(&self) -> Option<FixedCodec> {
         self.sbc
             .map(FixedCodec::Sbc)
             .or_else(|| self.aptx.map(|hd| FixedCodec::Aptx { hd }))
+            .or_else(|| self.lhdc.map(FixedCodec::LhdcV5))
     }
     fn media_header_len(&self) -> usize {
+        if self.lhdc_requested {
+            return 14;
+        }
         match self.aptx {
             Some(false) => 0,
             Some(true) => 12,
@@ -138,6 +164,10 @@ impl<T: L2capLink> AudioSession<T> {
     }
     pub fn aac_config(&self) -> Option<bt_avdtp::aac::AacConfig> {
         self.aac
+    }
+    /// Native playback sends complete, peak-limited AAC access units.
+    pub fn require_complete_aac_frames(&mut self) {
+        self.aac_complete_only = true;
     }
     pub fn media_mtu(&self) -> u16 {
         self.media_mtu
@@ -168,6 +198,7 @@ impl<T: L2capLink> AudioSession<T> {
             })
         })
     }
+    #[allow(clippy::too_many_arguments)]
     fn prepare_inner(
         link: T,
         rate: Rate,
@@ -176,6 +207,7 @@ impl<T: L2capLink> AudioSession<T> {
         sbc_xq: bool,
         aac_maximum: u32,
         aptx: Option<bool>,
+        lhdc_requested: bool,
     ) -> io::Result<Self> {
         let mut session = Self {
             link,
@@ -194,8 +226,17 @@ impl<T: L2capLink> AudioSession<T> {
             aac_requested: aac_maximum != 0,
             aac_maximum,
             aac_config_interval: 0,
+            aac_complete_only: false,
             aptx,
+            lhdc_requested,
+            lhdc: None,
         };
+        if lhdc_requested {
+            session
+                .source
+                .advertise_codec(&bt_avdtp::lhdc::LhdcV5Config::local_capability())
+                .map_err(protocol_error)?;
+        }
         if let Some(hd) = aptx {
             session
                 .source
@@ -260,6 +301,12 @@ impl<T: L2capLink> AudioSession<T> {
                     continue;
                 };
                 config.capability()
+            } else if self.lhdc_requested {
+                let Ok(config) = bt_avdtp::lhdc::LhdcV5Config::select(&capabilities) else {
+                    continue;
+                };
+                self.lhdc = Some(config);
+                config.capability().to_vec()
             } else if self.aac_requested {
                 let Ok(config) =
                     bt_avdtp::aac::AacConfig::select_with_ceiling(&capabilities, self.aac_maximum)
@@ -284,6 +331,12 @@ impl<T: L2capLink> AudioSession<T> {
             let media = self.link.open(Channel::Media)?;
             validate_mtu(media)?;
             self.media_mtu = media.send;
+            if self.lhdc_requested && self.media_mtu < bt_avdtp::lhdc::LhdcV5Config::MIN_MEDIA_MTU {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "LHDC V5 requires a media MTU of at least 314 bytes",
+                ));
+            }
             if let Some(config) = self.sbc {
                 self.sbc = Some(
                     config
@@ -313,6 +366,8 @@ impl<T: L2capLink> AudioSession<T> {
                 "the headset did not advertise {} stereo at {} Hz",
                 if self.aac_requested {
                     "AAC-LC"
+                } else if self.lhdc_requested {
+                    "LHDC V5"
                 } else if let Some(hd) = self.aptx {
                     if hd { "aptX HD" } else { "aptX" }
                 } else if self.sbc_options.is_some() {
@@ -505,6 +560,12 @@ impl<T: L2capLink> AudioSession<T> {
                 config.latm_reusing_config(encoded)
             }
             .map_err(protocol_error)?;
+            if self.aac_complete_only && element.len() + 12 > usize::from(self.media_mtu) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "AAC frame exceeds the complete media packet budget",
+                ));
+            }
             for packet in self
                 .rtp
                 .aac_packets(&element, self.media_mtu)
@@ -544,6 +605,11 @@ impl<T: L2capLink> AudioSession<T> {
                     (count * config.samples_per_frame()) as u32,
                     self.media_mtu,
                 )
+                .map_err(protocol_error)?
+        } else if let Some(config) = self.lhdc {
+            let samples = u32::from(config.frame_count(encoded).map_err(protocol_error)?) * 240;
+            self.rtp
+                .fixed_packet(FixedCodec::LhdcV5(config), encoded, samples, self.media_mtu)
                 .map_err(protocol_error)?
         } else if let Some(hd) = self.aptx {
             let codec = FixedCodec::Aptx { hd };

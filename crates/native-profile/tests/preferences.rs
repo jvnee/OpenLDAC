@@ -6,7 +6,7 @@ use native_profile::playback::{
 
 #[test]
 fn invalid_settings_cannot_alias_a_supported_codec_or_format() {
-    for codec in [6, 7, 8, 255] {
+    for codec in [8, 9, 255] {
         let settings = Settings {
             codec,
             ..Settings::default()
@@ -36,6 +36,32 @@ fn invalid_settings_cannot_alias_a_supported_codec_or_format() {
     ] {
         assert!(Settings::decode(settings.encode()).is_none());
     }
+}
+
+#[test]
+fn lhdc_preferences_require_v7_without_reusing_the_sony_backend_id() {
+    let value = Settings {
+        codec: 7,
+        ..Settings::default()
+    };
+    assert!(!value.is_ldac());
+    assert_eq!(Settings::decode(value.encode()), Some(value));
+    let mut packed = value.encode().to_le_bytes();
+    packed[0] = 6;
+    assert!(Settings::decode(u32::from_le_bytes(packed)).is_none());
+    let mut request = [0; 24];
+    request[..4].copy_from_slice(b"OLDC");
+    request[4] = 7;
+    request[5] = 1;
+    request[8] = 1;
+    request[12] = 7;
+    request[16..].copy_from_slice(&17u64.to_le_bytes());
+    assert!(Request::decode(&request).is_some());
+    request[4] = 6;
+    assert!(Request::decode(&request).is_none());
+    request[4] = 7;
+    request[12] = 8;
+    assert!(Request::decode(&request).is_none());
 }
 
 #[test]
@@ -155,7 +181,7 @@ fn pressure_at_the_probe_boundary_keeps_failed_probe_attribution() {
 
 #[test]
 fn preferences_round_trip_and_reject_unknown_fields() {
-    for codec in 0..=5 {
+    for codec in 0..=7 {
         for bitpool in [0, 2, 27, 53, 61, 128, 250] {
             for sbc_override in [false, true] {
                 let settings = Settings {
@@ -168,7 +194,7 @@ fn preferences_round_trip_and_reject_unknown_fields() {
             }
         }
     }
-    for codec in 0..=5 {
+    for codec in 0..=7 {
         let value = Settings {
             codec,
             ..Default::default()
@@ -178,7 +204,7 @@ fn preferences_round_trip_and_reject_unknown_fields() {
     assert!(
         Settings::decode(
             Settings {
-                codec: 6,
+                codec: 8,
                 ..Default::default()
             }
             .encode()
@@ -210,7 +236,7 @@ fn preferences_round_trip_and_reject_unknown_fields() {
 
 #[test]
 fn aptx_preferences_preserve_format_bits_and_legacy_requests_stay_bounded() {
-    for codec in 0..=5 {
+    for codec in 0..=7 {
         for rate in 0..=4 {
             let settings = Settings {
                 codec,

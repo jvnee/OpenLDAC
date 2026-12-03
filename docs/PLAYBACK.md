@@ -21,18 +21,21 @@ clears the custom value. Bitpool changes retain queued frames and RTP timing.
 Enabling override alone keeps the current channel open. A value above the
 agreed range briefly reconnects audio to ask the receiver to accept that range.
 
-AAC-LC uses Windows Media Foundation with 16-bit, 48 kHz stereo encoder input.
-It probes the available Windows encoder and chooses the highest supported rate
-up to 320 kbps within the receiver's advertised ceiling. Older Windows encoders
-can fall back to a lower rate. AAC quality is fixed for a session; adaptive
-quality remains LDAC-only. Encoding, independent decoding and packet tests pass.
-An XM5 tone test passed after correcting LATM configuration reuse and packet
-timestamps. Sustained XM5 music passed at 96 kbps but failed at 192 and 320 kbps.
-The receiver negotiated 440-byte media packets; split AAC frames are the main
-remaining diagnostic lead. Sending configuration with every frame did not fix
-the failure. Clean delivery counters do not prove audible playback.
-AAC remains experimental. Receivers that require 44.1 kHz AAC are not supported
-by this path yet. The published installer does not yet include these codecs.
+AAC-LC uses 16-bit, 48 kHz stereo encoder input. The local native build uses
+FDK-AAC with average and peak bitrate limits derived from the receiver's media
+packet size. Each access unit must fit a complete RTP packet, including LATM
+headers. The encoder leaves a small alignment margin, and the transport rejects
+oversized frames rather than fragmenting them. Its target is at most 256 kbps;
+a smaller negotiated packet can impose a lower rate. Offline tests selected
+154 kbps at a 440-byte MTU, 241 kbps at 672 bytes and 256 kbps at 895 bytes.
+
+The earlier Windows-encoder path played XM5 music steadily at 96 kbps, clicked
+at 128 kbps and failed at higher rates. Deliberately splitting 96 kbps frames
+also failed. A peak-limited FDK prototype at 128 kbps passed a listening check;
+the packet-size-aware targets above still need receiver acceptance. AAC remains
+experimental. Adaptive quality is LDAC-only, and receivers requiring 44.1 kHz
+AAC are not supported by this path yet. The published installer does not yet
+include these codecs.
 
 Native aptX uses 384 kbps at 48 kHz with 16-bit encoder input. aptX HD uses
 576 kbps at 48 kHz with 24-bit encoder input. Both use the bundled libfreeaptx
@@ -65,6 +68,41 @@ encoding tier separately from measured payload throughput.
 
 Quality changes apply at encoding frame boundaries. Existing queued frames keep
 their original tier and order. LDAC remains lossy at every setting.
+
+### LDAC encoder
+
+Settings offers Sony AOSP and serein's independent encoder. Both use the same
+negotiated Bluetooth format and quality controls. Sony AOSP is optional and
+requires the matching bundled DLL; the service reports a missing backend instead
+of silently substituting another one. The choice is saved for each device.
+
+The Sony wrapper produces identical output to upstream `libldacBT` for the tested
+tone/transient fixtures at four sample rates and three quality tiers, including
+live tier changes. This is an offline adapter check. The existing listening and
+recovery results use serein's encoder; Sony receiver acceptance remains pending.
+
+## Stability trials and desktop controls
+
+Settings offers a guided stability trial for the current headphones. It changes
+one setting, waits for fresh measurements and asks whether the music sounds
+better. Keep the window open until you keep or undo the trial. Undo restores
+the previous settings only while the trial still owns them; a manual edit or a
+different device takes priority. Clean counters do not prove inaudible playback.
+After keeping a change, Try another step starts a new trial; Undo then restores
+the settings from immediately before that step. Trial choices are applied to the
+service, so exiting the app leaves them saved. Finish or undo before exiting.
+
+Automatic output switching is optional. Choose a fallback output before enabling
+it. While the desktop helper runs, it selects serein when the headphones are
+ready and returns to the fallback after disconnection. A manual Windows output
+change suspends switching until the next disconnect. Communications and app-specific
+routes are unchanged. The playback service itself does not need the helper.
+
+Global shortcuts are off by default. Settings lets you choose Ctrl + Alt plus a
+letter or F1–F11 for the tray panel, playback pause, noise mode and LDAC quality.
+Conflicting shortcuts are rejected. Noise mode requires compatible connected
+headphone controls. Enable tray startup to keep these desktop features available
+after Windows sign-in. Minimize to tray is under Settings → App.
 
 ## Latency options
 
@@ -166,17 +204,45 @@ the listening result is supplied by the person testing.
 
 ## Offline AAC checks
 
+`tools/check-aac-packet-budget.ps1 -Dll <serein-aac.dll> -Ffmpeg <ffmpeg.exe>`
+checks the current FDK backend with tone and complex audio at four media packet
+limits. It independently decodes both ADTS and LATM fixtures, checks exact sample
+counts and requires every encoded frame to fit one packet. Build the DLL and
+its source/license bundle with `tools/build-aac.ps1`.
+
 `tools/check-aac-transport.ps1 -Ffmpeg <ffmpeg.exe>` generates tone and transient
 fixtures at each bitrate accepted by the local Windows encoder. It exercises
 440-, 672- and 895-byte RTP packet boundaries, reconstructs the payload, and checks
 independent decoding and exact stereo sample counts. It does not use an audio
 device, install drivers or send Bluetooth traffic. Fixture files stay in `target`.
 
-These checks passed on the development PC. They do not establish that a physical
+The older transport checks passed on the development PC. They do not establish that a physical
 receiver accepts the same fragmentation or renders sustained music correctly.
-Native packet counters count completed transport sends, including AAC fragments;
-throughput excludes RTP and transport headers. Session logs include the negotiated
+Packet counters count completed transport sends; the older lab path permits AAC fragments,
+while the current native FDK path requires complete frames.
+Throughput excludes RTP and transport headers. Session logs include the negotiated
 media packet size to help diagnose receiver failures.
+
+## Experimental LHDC V5
+
+Native and USB builds can include LHDC V5 through a separate optional encoder
+DLL. Select it explicitly; automatic codec choice does not select this untested
+receiver path. The initial format is 400 kbps, 48 kHz stereo, with 16/24-bit input
+chosen from the receiver's advertised capabilities. The media channel must allow
+at least 314 bytes. Windows pairing remains intact on the native path; the USB
+app still requires control of the adapter.
+
+This supports V5 version 1 and 5 ms lossy frames. It does not support V3/V4,
+lossless extensions, 96/192 kHz or adaptive LHDC bitrate. Neither the XM5 nor the
+Mini 3 can validate LHDC receiver playback.
+
+`tools/build-lhdc-v5.ps1` builds the pinned encoder and its license/source bundle.
+`audio-io`'s `lhdc-v5-check` example exercises the actual DLL loader and 400 frames
+per input depth. `tools/check-lhdc-v5.ps1 -DecoderDirectory <decoder>` checks a
+separate decoder from WillyBilly06/LHDC-V5-Decoder revision
+`cf857ce1a1429965e161e54adbc3f293fd9ce273`. Tone level assertions account for that
+decoder's documented output calibration. Correct offline output is useful
+evidence, but physical receiver acceptance is still required.
 
 ## Offline aptX checks
 

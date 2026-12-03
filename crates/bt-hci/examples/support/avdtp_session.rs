@@ -18,6 +18,7 @@ pub enum CodecChoice {
     AptxHd,
     Opus,
     OpusPipeWire,
+    LhdcV5,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +97,12 @@ pub fn candidates(
             )
             .ok(),
         )],
+        CodecChoice::LhdcV5 => vec![(
+            0,
+            bt_avdtp::lhdc::LhdcV5Config::select(caps)
+                .ok()
+                .map(FixedCodec::LhdcV5),
+        )],
         CodecChoice::Ldac => vec![],
     };
     result.extend(fixed.into_iter().filter_map(|(rank, codec)| {
@@ -116,6 +123,7 @@ pub fn media_payload_limit(codec: Option<FixedCodec>, mtu: u16) -> usize {
     usize::from(mtu).saturating_sub(match codec {
         Some(FixedCodec::Aptx { hd: false }) => 0,
         Some(FixedCodec::Aptx { hd: true }) => 12,
+        Some(FixedCodec::LhdcV5(_)) => 14,
         _ => RTP_AND_LDAC_HEADER_LEN,
     })
 }
@@ -133,6 +141,11 @@ pub fn validate_live(
     mtu: u16,
 ) -> Option<(u16, Option<FixedCodec>, Quality)> {
     let budget = media_payload_limit(codec, mtu);
+    if matches!(codec, Some(FixedCodec::LhdcV5(_)))
+        && mtu < bt_avdtp::lhdc::LhdcV5Config::MIN_MEDIA_MTU
+    {
+        return None;
+    }
     if let Some(FixedCodec::Sbc(config)) = codec {
         codec = Some(FixedCodec::Sbc(config.fit_payload(budget).ok()?));
     }

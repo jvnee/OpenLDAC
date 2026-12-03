@@ -23,6 +23,16 @@ internal sealed class DesktopCompanion : IDisposable {
     readonly DispatcherTimer updateTimer;
     readonly DispatcherTimer statusTimer;
     readonly PlaybackPanel playbackPanel;
+    readonly DesktopSettingsPanel desktopSettings;
+    readonly StabilityTuner tuner;
+    readonly StabilityTunerPanel tunerPanel;
+    readonly DesktopShortcuts shortcuts;
+    readonly OutputSwitching outputSwitching;
+    readonly bool isolated;
+    DesktopPreferences desktopPreferences;
+    string nativeOutputId;
+    DateTime outputsReadAt;
+    bool outputBusy;
     PlaybackPanel compactPanel;
     Window flyout;
     Rect flyoutArea;
@@ -48,17 +58,31 @@ internal sealed class DesktopCompanion : IDisposable {
     bool quitting, checking, disposed;
     static readonly Uri Releases = new Uri("https://github.com/jvnee/serein/releases/latest");
 
-    internal DesktopCompanion(Window window, Func<bool> installed, Func<bool> setupBusy = null) {
+    internal DesktopCompanion(Window window, Func<bool> installed, Func<bool> setupBusy = null, bool isolated = false) {
         this.window = window;
         this.installed = installed;
         this.setupBusy = setupBusy ?? (() => false);
+        this.isolated=isolated;
+        desktopPreferences=isolated ? new DesktopPreferences() : DesktopPreferences.Load();
+        outputSwitching=new OutputSwitching(new WindowsAudioOutputs());
+        shortcuts=new DesktopShortcuts(window,OnShortcut);
+        desktopSettings=new DesktopSettingsPanel(desktopPreferences,SaveDesktopPreferences,ReadOutputs);
+        ((Border)window.FindName("DesktopSettingsHost")).Child=desktopSettings.View;
+        tuner=new StabilityTuner(()=>controls,async value=>{
+            if(controlBusy || disposed || setupBusy() || !controls.Available)return false;
+            ulong key=controls.Key;
+            await SavePreferences(value);
+            return !disposed && controls.Available && controls.Key==key && StabilityTuner.Same(controls.Preferences,value);
+        });
+        tunerPanel=new StabilityTunerPanel(tuner);
+        ((Border)window.FindName("TuningHost")).Child=tunerPanel.View;
         playbackPanel = new PlaybackPanel(SavePreferences, RetryPlayback, false);
         playbackPanel.NoiseSelection = mode => RefreshNoise(mode);
         ((Button)window.FindName("NoiseRefresh")).Click += async (s,e) => await RefreshNoise(null);
         ((Border)window.FindName("SettingsHost")).Child = playbackPanel.View;
         ((Border)window.FindName("AdvancedSettingsHost")).Child = playbackPanel.SettingsView;
         ((Button)window.FindName("PlaybackTab")).Click += (s,e) => Navigate(false);
-        ((Button)window.FindName("SettingsTab")).Click += (s,e) => Navigate(true);
+        ((Button)window.FindName("SettingsTab")).Click += async (s,e) => { Navigate(true); await desktopSettings.RefreshOutputs(); };
         Navigate(false);
         tray = new Forms.NotifyIcon {
             Text = "serein",
@@ -84,7 +108,10 @@ internal sealed class DesktopCompanion : IDisposable {
         updateTimer = new DispatcherTimer { Interval = TimeSpan.FromDays(1) };
         updateTimer.Tick += async (s, e) => await CheckUpdates(false);
         updateTimer.Start();
-        window.Loaded += async (s, e) => { await RefreshStatus(); await CheckUpdates(false); };
+        window.Loaded += async (s, e) => {
+            if(!isolated && desktopPreferences.Hotkeys && !shortcuts.SetEnabled(true,desktopPreferences.Keys))desktopSettings.OutputStatus("Some shortcuts are unavailable. Choose different keys in Settings.");
+            await RefreshStatus(); await CheckUpdates(false);
+        };
     }
 
     async Task RefreshStatus() {
@@ -126,6 +153,7 @@ internal sealed class DesktopCompanion : IDisposable {
             else if (!nativeReady) controls = new PlaybackControlReply { Error = "Native playback setup is not ready. Review playback setup below." };
             if (disposed) return;
             PaintStatus();
+            await RefreshAutomaticOutput();
             if(identityChanged && connected && result.Item5!=null && result.Item5.Name.IndexOf("WH-1000XM5",StringComparison.OrdinalIgnoreCase)>=0) await RefreshNoise(null);
         } catch (Exception) {
             // A removed adapter or restricted log must not crash the desktop app.
@@ -135,9 +163,78 @@ internal sealed class DesktopCompanion : IDisposable {
             polling = false;
             // Leave margin for the timer tick; a full three-second gate on a
             // three-second timer would skip every other tick after the read.
-            nextPoll = DateTime.UtcNow.AddSeconds(window.IsVisible || (flyout != null && flyout.IsVisible) ? 2.5 : 11.5);
+            nextPoll = DateTime.UtcNow.AddSeconds(desktopPreferences.AutoOutput || window.IsVisible || (flyout != null && flyout.IsVisible) ? 2.5 : 11.5);
         }
     }
+
+    async Task<System.Collections.Generic.IList<AudioOutput>> ReadOutputs() {
+        if(isolated)return new System.Collections.Generic.List<AudioOutput>();
+        var outputs=await Task.Run(()=>WindowsAudioOutputs.List());
+        var fallbacks=new System.Collections.Generic.List<AudioOutput>();nativeOutputId=null;
+        foreach(var output in outputs){
+            if(Regex.IsMatch(output.Name,@" \((?:serein|OpenLDAC) Audio\)$",RegexOptions.CultureInvariant))nativeOutputId=output.Id;
+            else fallbacks.Add(output);
+        }
+        outputsReadAt=DateTime.UtcNow;
+        return fallbacks;
+    }
+    async Task RefreshAutomaticOutput() {
+        if(isolated || outputBusy)return;
+        if(!desktopPreferences.AutoOutput && !outputSwitching.HasOwnership){outputSwitching.DisabledWithoutOwnership();desktopSettings.OutputStatus(outputSwitching.Status);return;}
+        outputBusy=true;
+        try {
+            if(nativeOutputId==null || DateTime.UtcNow-outputsReadAt>TimeSpan.FromSeconds(30))await ReadOutputs();
+            if(disposed)return;
+            var options=desktopPreferences.Copy();string target=nativeOutputId;
+            bool ready=connected && nativeReady && snapshot.ServiceRunning;
+            if(ready && !controls.Available)return;
+            ready=ready && controls.Preferences.Enabled && controls.Phase!=3;
+            await Task.Run(()=>outputSwitching.Observe(options.AutoOutput,ready,target,options.FallbackOutput));
+            if(!disposed)desktopSettings.OutputStatus(outputSwitching.Status);
+        }catch(Exception){if(!disposed)desktopSettings.OutputStatus("Could not switch Windows output. Review Windows Sound and try Refresh outputs.");}
+        finally{outputBusy=false;}
+    }
+    async Task<string> SaveDesktopPreferences(DesktopPreferences value) {
+        if(isolated)return "Desktop integration is disabled during automated tests.";
+        var previous=desktopPreferences.Copy();bool startupChanged=value.StartInTray!=previous.StartInTray;
+        try {
+#if LOCAL_PREVIEW
+            if(startupChanged && value.StartInTray)return "Sign-in startup is available in the packaged app.";
+#endif
+            if(startupChanged)DesktopStartup.Configure(value.StartInTray);
+            if(!shortcuts.SetEnabled(value.Hotkeys,value.Keys)){
+                shortcuts.SetEnabled(previous.Hotkeys,previous.Keys);
+                if(startupChanged)DesktopStartup.Configure(previous.StartInTray);
+                return "One of these shortcuts is already in use. Choose another key.";
+            }
+            value.Save();desktopPreferences=value.Copy();
+            await RefreshAutomaticOutput();return null;
+        }catch(Exception){
+            shortcuts.SetEnabled(previous.Hotkeys,previous.Keys);
+            try{if(startupChanged)DesktopStartup.Configure(previous.StartInTray);}catch(Exception){}
+            return "Could not save desktop settings. Check your Windows account permissions and try again.";
+        }
+    }
+    async void OnShortcut(int action) {
+        if(disposed || controlBusy || setupBusy())return;
+        try {
+            if(action==0){ShowFlyout();return;}
+            if(action==2){
+                if(noiseBusy || String.IsNullOrEmpty(peerIdentity))return;
+                string identity=peerIdentity;
+                var current=await SonyControl.Read(identity);
+                if(disposed || identity!=peerIdentity)return;
+                await RefreshNoise((current.Mode+1)%3);return;
+            }
+            if(!controls.Available)return;
+            var value=controls.Preferences.Copy();
+            if(action==1)value.Enabled=!value.Enabled;
+            else if(action==3 && value.IsLdac)value.Mode=(byte)((value.Mode+1)%4);
+            else return;
+            await SavePreferences(value);
+        }catch(Exception){controlMessage="The shortcut could not complete. Open settings to retry.";PaintStatus();}
+    }
+    internal void ActivateWindow(){Show();}
 
     async Task RefreshNoise(int? mode) {
         if(noiseBusy || disposed || setupBusy())return;
@@ -163,6 +260,7 @@ internal sealed class DesktopCompanion : IDisposable {
     }
     void PaintStatus() {
         DateTime now = DateTime.UtcNow;
+        tuner.Observe(snapshot,now);tunerPanel.Paint();
         bool streaming = nativeReady && connected && snapshot.Current(now);
         if (controls.Available && (controls.Phase != 2 || !controls.Preferences.Enabled || retryPending)) streaming = false;
         string status = streaming ? "Streaming" : snapshot.Error != null ? "Status unavailable" : connected ? "Connected in Windows" : snapshot.ServiceRunning ? "Waiting for headphones" : snapshot.Service == "Not installed" ? "Ready to set up" : "Playback service stopped";
@@ -358,6 +456,7 @@ internal sealed class DesktopCompanion : IDisposable {
     }
 
     void Show() {
+        window.Opacity=1;window.ShowInTaskbar=true;window.ShowActivated=true;
         window.Show();
         window.WindowState = WindowState.Normal;
         window.Activate();
@@ -497,6 +596,7 @@ internal sealed class DesktopCompanion : IDisposable {
         window.Closing -= Closing;
         updateTimer.Stop();
         statusTimer.Stop();
+        shortcuts.Dispose();
         if (flyoutMenu != null) flyoutMenu.IsOpen = false;
         if (flyout != null) { flyout.Close(); flyout = null; }
         tray.Visible = false;

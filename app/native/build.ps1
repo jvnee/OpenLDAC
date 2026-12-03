@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory)][string] $ServiceBinary,
     [string] $SbcEncoder,
     [string] $AptxEncoder,
+    [string] $SonyEncoder,
+    [string] $AacEncoder,
+    [string] $LhdcEncoder,
     [string] $OutputDirectory = 'target/release-native',
     [string] $Version = '0.1.0-preview.4'
 )
@@ -35,6 +38,32 @@ try {
         $aptxSource=New-Item -ItemType Directory -Path (Join-Path $stage 'aptx-source')
         foreach($name in 'freeaptx.c','freeaptx.h','exports.def','COPYING','README.md'){Copy-Item -LiteralPath (Join-Path $repo ('vendor/aptx/'+$name)) -Destination $aptxSource}
     }
+    if($SonyEncoder){
+        $sony=(Resolve-Path -LiteralPath $SonyEncoder).Path
+        Copy-Item -LiteralPath $sony -Destination (Join-Path $stage 'serein-sony-ldac.dll')
+        foreach($name in 'SONY-LDAC-LICENSE.txt','SONY-LDAC-SOURCE.txt','sony-ldac-upstream-source.zip','serein_ldac.c') {
+            Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $sony) $name) -Destination $stage
+        }
+        $sonyNotice=Join-Path (Split-Path -Parent $sony) 'SONY-LDAC-NOTICE.txt'
+        if(Test-Path -LiteralPath $sonyNotice){Copy-Item -LiteralPath $sonyNotice -Destination $stage}
+    }
+    if($AacEncoder){
+        $aac=(Resolve-Path -LiteralPath $AacEncoder).Path
+        $aacBundle=Split-Path -Parent $aac
+        foreach($required in 'AAC-LICENSE.txt','aac-source'){
+            if(-not(Test-Path -LiteralPath (Join-Path $aacBundle $required))){throw 'The AAC encoder requires its license and complete source bundle.'}
+        }
+        Copy-Item -LiteralPath $aac -Destination (Join-Path $stage 'serein-aac.dll')
+        Copy-Item -LiteralPath (Join-Path $aacBundle 'AAC-LICENSE.txt') -Destination $stage
+        Copy-Item -LiteralPath (Join-Path $aacBundle 'aac-source') -Destination $stage -Recurse
+    }
+    if($LhdcEncoder){
+        $lhdc=(Resolve-Path -LiteralPath $LhdcEncoder).Path
+        Copy-Item -LiteralPath $lhdc -Destination (Join-Path $stage 'serein-lhdc-v5.dll')
+        foreach($name in 'LHDC-V5-LICENSE.txt','LHDC-V5-NOTICE.txt','LHDC-V5-SOURCE.txt','lhdc-v5-upstream-source.zip','serein_lhdc.c'){
+            Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $lhdc) $name) -Destination $stage
+        }
+    }
     Copy-Item -LiteralPath (Join-Path $repo 'driver/windows/install-lab-service.ps1') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Setup.ps1'),(Join-Path $PSScriptRoot 'DeviceSetup.cs') -Destination $stage
     & (Join-Path $repo 'tools/check-release-privacy.ps1') -Directory $stage
@@ -51,7 +80,7 @@ try {
     $notices = Join-Path $repo 'release/THIRD_PARTY_NOTICES.txt'
     $versionSource = Join-Path $output 'ReleaseVersion.cs'
     'internal static class ReleaseVersion {{ public const string Value = "{0}"; }}' -f $Version | Set-Content -LiteralPath $versionSource -Encoding UTF8
-    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs', 'PlaybackStatus.cs', 'PlaybackControl.cs', 'PlaybackPanel.cs', 'SonyControl.cs', 'CompatibilityReport.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
+    $sources = @('SetupApp.cs', 'SetupRunner.cs', 'DeviceSetup.cs', 'DesktopCompanion.cs', 'OutputSwitching.cs', 'DesktopPreferences.cs', 'DesktopShortcuts.cs', 'DesktopStartup.cs', 'DesktopActivation.cs', 'DesktopSettingsPanel.cs','StabilityTuner.cs','StabilityTunerPanel.cs', 'PlaybackStatus.cs', 'PlaybackControl.cs', 'PlaybackPanel.cs', 'SonyControl.cs', 'CompatibilityReport.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $versionSource
     $sources += Join-Path $repo 'app/branding/BrandMotion.cs'
     $sources += Join-Path $repo 'app/HeadphoneBattery.cs'
     & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$exe" "/resource:$payload,payload.zip" "/resource:$PSScriptRoot/Setup.xaml,Setup.xaml" "/resource:$repo/LICENSE,LICENSE.txt" "/resource:$notices,THIRD_PARTY_NOTICES.txt" "/win32icon:$repo/app/serein.ico" @sources

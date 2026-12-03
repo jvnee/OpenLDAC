@@ -1,6 +1,39 @@
 //! AAC-LC capability selection and in-band LATM framing (RFC 3016).
 use crate::{Capability, Error, MEDIA_CODEC, MEDIA_TRANSPORT};
 
+/// AAC-LC at 48 kHz, with room for RTP and a complete in-band LATM configuration.
+/// Peak-size control is required in the encoder as well as an average bitrate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AacFrameBudget {
+    raw_bytes: usize,
+    bitrate: u32,
+}
+impl AacFrameBudget {
+    pub fn for_mtu(mtu: u16, receiver_ceiling: u32) -> Result<Self, Error> {
+        let payload = usize::from(mtu)
+            .checked_sub(12)
+            .ok_or(Error::UnsupportedCodec)?;
+        let mut raw_bytes = payload.min(8192);
+        // StreamMuxConfig uses 45 bits; PayloadLengthInfo uses one byte per
+        // 255 raw bytes plus its terminating byte. Include final bit padding.
+        while raw_bytes > 0 && (45 + (raw_bytes / 255 + 1 + raw_bytes) * 8).div_ceil(8) > payload {
+            raw_bytes -= 1;
+        }
+        let peak = (raw_bytes as u64 * 8 * 48_000 / 1024).min(256_000) as u32;
+        let bitrate = peak.min(receiver_ceiling) / 1000 * 1000;
+        if bitrate < 64_000 {
+            return Err(Error::UnsupportedCodec);
+        }
+        Ok(Self { raw_bytes, bitrate })
+    }
+    pub fn maximum_raw_bytes(self) -> usize {
+        self.raw_bytes
+    }
+    pub fn bitrate(self) -> u32 {
+        self.bitrate
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AacConfig {
     object: u8,

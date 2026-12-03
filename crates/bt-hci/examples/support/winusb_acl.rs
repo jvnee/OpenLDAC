@@ -107,6 +107,9 @@ impl Session<'_> {
                     .capability(),
                 ),
                 CodecChoice::Sbc | CodecChoice::SbcXq => Some(vec![0, 0, 0x17, 0xff, 2, 250]),
+                CodecChoice::LhdcV5 => {
+                    Some(bt_avdtp::lhdc::LhdcV5Config::local_capability().to_vec())
+                }
                 CodecChoice::Auto | CodecChoice::Ldac => None,
             };
             if let Some(capability) = capability {

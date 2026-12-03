@@ -64,6 +64,18 @@ packet size can reduce them further. These are bitpool numbers, not kbps.
 SBC XQ starts at bitpool 38 in dual channel. Custom values change the actual
 bitrate. The app reports the active channel mode and a three-second send average.
 
+## LHDC V5 builds
+
+Use `app/build.ps1 -IncludeLhdc` with Zig available to include the experimental
+LHDC encoder and its license/source bundle. Choose **LHDC V5 · experimental**
+in the codec picker. Auto selection continues to prefer the established codecs.
+
+The initial format is 400 kbps, 48 kHz stereo, with 16/24-bit input selected from
+the receiver's advertised V5 capabilities. V3/V4, higher sample rates, adaptive
+LHDC and lossless extensions are not implemented. Negotiation, packet limits,
+DLL loading and independent decoding have lab coverage. No physical LHDC
+receiver has been tested; the XM5 does not support this codec.
+
 ## Opus builds
 
 Build with `app/build.ps1 -IncludeOpus` and Zig available. The build downloads

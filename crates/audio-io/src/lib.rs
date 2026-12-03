@@ -3,9 +3,15 @@
 #[cfg(windows)]
 pub mod aac_encoder;
 #[cfg(windows)]
+pub mod fdk_aac_encoder;
+#[cfg(windows)]
 pub mod fixed_encoder;
 #[cfg(windows)]
+pub mod lhdc_v5_encoder;
+#[cfg(windows)]
 pub mod loopback;
+#[cfg(windows)]
+pub mod sony_ldac_encoder;
 
 pub mod capture_timeline;
 pub mod playback_buffer;

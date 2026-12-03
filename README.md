@@ -54,7 +54,7 @@ installation, removal, signing requirements and troubleshooting.
 
 ## Codecs
 
-<img src="docs/assets/codecs.svg" width="100%" alt="The local native build offers LDAC, SBC, SBC XQ, experimental AAC, aptX and aptX HD through Windows Bluetooth. The USB app also implements two Opus formats. The published native installer still uses LDAC only.">
+<img src="docs/assets/codecs.svg" width="100%" alt="The local native build offers LDAC, SBC, SBC XQ, experimental AAC, aptX, aptX HD and LHDC V5 through Windows Bluetooth. The USB app includes LHDC V5 and two Opus formats. The published native installer still uses LDAC only.">
 
 The table describes the **local development build**. The published preview.4
 native installer still provides LDAC at its fixed 990 kbps preset; the new codec
@@ -65,9 +65,10 @@ controls have not been added to that download yet.
 | **LDAC** | Listening tested | Listening tested | Native: 44.1 / 48 / 88.2 / 96 kHz; manual or adaptive quality. 330 / 660 / 990 kbps at 48/96 kHz, 303 / 606 / 909 at 44.1/88.2 kHz. USB: 48 kHz. |
 | SBC | Listening tested | Tested on two devices; experimental | 48 kHz. Native bitpool 27 and 53 played on the XM5. The USB app also exposes blocks, subbands and allocation. Both have live bitpool controls. |
 | SBC XQ | Experimental; receiver limits found | Implemented, experimental | 48 kHz dual channel. Native bitpool 27 settled after startup jitters; 38 (about 492 kbps) lagged on the XM5. Higher settings have not passed. |
-| AAC-LC | Experimental; high-rate music fails | Not implemented | 48 kHz, 16-bit encoder input; up to 320 kbps negotiated. XM5 music was steady at 96 kbps but failed at 192/320. Independent decoding passes; high-rate receiver playback remains unresolved. |
+| AAC-LC | Experimental; 128 kbps listening pass | Not implemented | FDK-AAC, 48 kHz stereo. Targets up to 256 kbps when complete frames fit the receiver's packet limit. A 128 kbps XM5 prototype passed; the new 154 kbps target for its 440-byte channel needs listening acceptance. |
 | aptX | Implemented; receiver test pending | Implemented, experimental | 384 kbps, 48 kHz stereo, 16-bit encoder input. Independently decoded; no aptX-capable receiver tested. |
 | aptX HD | Implemented; receiver test pending | Implemented, experimental | 576 kbps, 48 kHz stereo, 24-bit encoder input. Independently decoded; physical receiver test pending. |
+| LHDC V5 | Implemented; lab-tested | Implemented; lab-tested | Initial implementation: 400 kbps, 48 kHz stereo, 16/24-bit encoder input. Explicit selection only; no compatible physical receiver tested. V3/V4 and lossless extensions are not supported. |
 | Opus (Android) | Not implemented | Implemented, lab-tested | 256 kbps CBR, 48 kHz stereo, 20 ms packets. |
 | Opus (PipeWire) | Not implemented | Implemented, lab-tested | Separate vendor format; same stereo encoder configuration. |
 
@@ -81,7 +82,10 @@ SBC and AAC; it cannot be used to test aptX or aptX HD. See
 [feature status](docs/FEATURE_STATUS.md) for the remaining acceptance work.
 
 LDAC is lossy at every preset. Selecting 24- or 32-bit PCM input does not make it
-lossless. aptX and aptX HD use [libfreeaptx](vendor/aptx); Opus uses
+lossless. Settings in the local build can select the Sony AOSP encoder or
+serein's independent encoder. The Sony wrapper matches upstream output in the
+tested offline cases; headset acceptance is pending. Existing listening results
+use serein's encoder. aptX and aptX HD use [libfreeaptx](vendor/aptx); Opus uses
 [Xiph.Org libopus](vendor/opus). See [codec sources and licenses](docs/CODEC_LICENSES.md).
 
 ## Headphones and adapters

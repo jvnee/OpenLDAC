@@ -12,7 +12,7 @@ internal static class OpenLdac {
                 string expected = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes("OpenLDAC sign-in " + sid))).Replace("-", "").Substring(0,32).ToLowerInvariant();
                 if (runtime.StartupSession != expected) throw new Exception("Rename changed the saved sign-in session identity.");
             }
-            foreach (string name in new[] {"Session.ps1", "openldac-engine.exe", "openldac-sbc.dll"}) {
+            foreach (string name in new[] {"Session.ps1", "openldac-engine.exe", "openldac-sbc.dll", "serein-lhdc-v5.dll"}) {
                 string path = Path.Combine(bundle, name);
                 byte[] original = File.ReadAllBytes(path);
                 File.WriteAllText(path, "replaced before launch");

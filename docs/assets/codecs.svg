@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="650" viewBox="0 0 1440 650" role="img" aria-labelledby="title desc">
 <title id="title">Codec choices in serein.</title>
-<desc id="desc">The local native build adds SBC, experimental SBC XQ, AAC, aptX and aptX HD alongside LDAC. High-rate AAC and XQ have unresolved receiver failures. aptX receiver testing is pending. Opus is available only in the experimental USB app. The published native preview still provides LDAC only. The animated waveform is decorative.</desc>
+<desc id="desc">The local native build adds SBC, experimental SBC XQ, packet-limited AAC, aptX, aptX HD and LHDC V5 alongside LDAC. LHDC V5 has offline encoding and transport coverage but no receiver listening test. The peak-limited AAC prototype passed at 128 kbps; higher packet-safe rates need acceptance. Opus is available only in the USB app. The published native preview still provides LDAC only. The waveform is decorative.</desc>
 <defs><linearGradient id="panel" x2="1" y2="1"><stop stop-color="#242425"/><stop offset="1" stop-color="#19191a"/></linearGradient></defs>
 <style>.wave rect{transform-box:fill-box;transform-origin:center;animation:wave 3.2s ease-in-out infinite}.wave rect:nth-child(2n){animation-delay:-1s}.wave rect:nth-child(3n){animation-delay:-2s}@keyframes wave{0%,100%{transform:scaleY(.65)}50%{transform:scaleY(1)}}@media(prefers-reduced-motion:reduce){.wave rect{animation:none}}</style>
 <rect x="1" y="1" width="1438" height="648" rx="38" fill="#181819" stroke="#363638"/>
@@ -13,16 +13,14 @@
 <text x="362" y="269" fill="#d4d4da" font-size="24">330 / 660 / 990 kbps</text>
 <text x="363" y="302" fill="#aaaab0" font-size="18">Manual or adaptive quality · 48/96 kHz</text>
 <g class="wave" fill="#d9d9dd"><rect x="735" y="252" width="5" height="19" rx="2.5"/><rect x="747" y="240" width="5" height="43" rx="2.5"/><rect x="759" y="230" width="5" height="63" rx="2.5"/><rect x="771" y="216" width="5" height="91" rx="2.5"/><rect x="783" y="237" width="5" height="49" rx="2.5"/><rect x="795" y="250" width="5" height="23" rx="2.5"/></g>
-<path d="M80 330h740M80 401h740M80 472h740" stroke="#3a3a3d"/>
-<g fill="#f1f1f2" font-size="25" font-weight="600"><text x="80" y="374">SBC / XQ</text><text x="80" y="445">AAC</text><text x="80" y="516">aptX / HD</text></g>
-<g fill="#aaaab0" font-size="20"><text x="290" y="374">SBC listening tested · XQ remains experimental</text><text x="290" y="445">Experimental · high-rate music unresolved</text><text x="290" y="516">Implemented · physical receiver tests pending</text></g>
-<text x="80" y="566" fill="#aaaab0" font-size="18">Windows keeps the radio and pairing. Playback continues with the app closed.</text>
+<path d="M80 330h740M80 392h740M80 454h740M80 516h740" stroke="#3a3a3d"/>
+<g fill="#f1f1f2" font-size="25" font-weight="600"><text x="80" y="374">SBC / XQ</text><text x="80" y="436">AAC</text><text x="80" y="498">aptX / HD</text><text x="80" y="560">LHDC V5</text></g>
+<g fill="#aaaab0" font-size="19"><text x="290" y="374">SBC listening tested · XQ experimental</text><text x="290" y="436">Peak-limited · 128 kbps prototype passed</text><text x="290" y="498">Implemented · receiver tests pending</text><text x="290" y="560">400 kbps · lab-tested · receiver test pending</text></g>
 <rect x="876" y="148" width="516" height="448" rx="26" fill="#1b1b1c" stroke="#414144"/>
 <text x="908" y="191" fill="#f1f1f2" font-size="25" font-weight="600">USB app</text>
 <text x="908" y="225" fill="#aaaab0" font-size="20">Experimental · takes over the selected radio</text>
-<g fill="#f1f1f2" font-size="27" font-weight="600"><text x="908" y="294">SBC / XQ</text><text x="908" y="384">aptX / HD</text><text x="908" y="474">Opus</text></g>
-<g fill="#aaaab0" font-size="20"><text x="908" y="326">Bitpool and encoder controls</text><text x="908" y="416">Classic and HD · libfreeaptx</text><text x="908" y="506">Android and PipeWire Bluetooth formats</text></g>
-<path d="M908 349h452M908 439h452" stroke="#363638"/>
-<text x="908" y="566" fill="#aaaab0" font-size="18">Opus is currently available only in the USB app.</text>
+<g fill="#f1f1f2" font-size="27" font-weight="600"><text x="908" y="285">SBC / XQ</text><text x="908" y="360">aptX / HD</text><text x="908" y="435">Opus</text><text x="908" y="510">LHDC V5</text></g>
+<g fill="#aaaab0" font-size="20"><text x="908" y="316">Bitpool and encoder controls</text><text x="908" y="391">Classic and HD · libfreeaptx</text><text x="908" y="466">Android and PipeWire formats</text><text x="908" y="541">400 kbps · experimental · lab-tested</text></g>
+<path d="M908 335h452M908 410h452M908 485h452" stroke="#363638"/>
 <text x="48" y="630" fill="#aaaab0" font-size="18">Your headphones must advertise the selected codec. Implementation and successful listening are listed separately below.</text>
 </g></svg>

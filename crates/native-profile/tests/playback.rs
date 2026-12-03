@@ -103,6 +103,41 @@ fn native_aac_negotiates_lc_and_fragments_a_complete_latm_element() {
 }
 
 #[test]
+fn complete_aac_policy_rejects_oversized_frames_without_sending_fragments() {
+    let (mut device, history) = headset(440);
+    device.replies = VecDeque::from([
+        vec![2, 1, 8, 8],
+        vec![0x12, 2, 1, 0, 7, 8, 0, 2, 0xc0, 1, 0x8c, 0x84, 0xe2, 0],
+        vec![0x22, 3],
+        vec![0x32, 6],
+        vec![0x42, 7],
+        vec![0x52, 8],
+    ]);
+    let mut session = native_profile::AudioSession::prepare_aac(device).unwrap();
+    session.require_complete_aac_frames();
+    session.start().unwrap();
+    assert_eq!(
+        session.send_encoded(&[1; 700]).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(session.sent_media_packets(), 0);
+    session.send_encoded(&[1; 420]).unwrap();
+    session.close().unwrap();
+    let events = history.borrow();
+    let media: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(media.len(), 1);
+    assert_eq!(media[0].len(), 440);
+    assert_eq!(media[0][1] & 0x80, 0x80);
+    assert_eq!(&media[0][2..8], &[0; 6]);
+}
+
+#[test]
 fn native_xq_requires_dual_channel_and_retains_the_safe_default() {
     use bt_avdtp::a2dp::SbcOptions;
     let (mut device, _) = headset(672);
@@ -629,5 +664,104 @@ fn accepts_peer_start_and_suspend_only_for_the_configured_endpoint() {
             &[0xc3, 7, 4, 0x31],
             &[0xd2, 9],
         ]
+    );
+}
+#[test]
+fn sony_ldac_backend_roundtrips_per_device_and_reconnects() {
+    use native_profile::playback::{Command, Control, Request, Settings};
+    let settings = Settings {
+        codec: 6,
+        rate: 4,
+        depth: 3,
+        ..Settings::default()
+    };
+    assert_eq!(Settings::decode(settings.encode()), Some(settings));
+    assert_eq!(settings.encode().to_le_bytes()[0], 7);
+    let control = Control::default();
+    control.bind(7, Settings::default);
+    let generation = control.generation();
+    let reply = control.handle(
+        Request {
+            key: 7,
+            command: Command::Set(settings),
+        },
+        |key, saved| {
+            assert_eq!(key, 7);
+            assert_eq!(saved, settings);
+            Ok(())
+        },
+    );
+    assert_eq!(reply[5], 0);
+    assert_eq!(reply[15], 6);
+    assert!(control.generation() > generation);
+}
+
+#[test]
+fn sony_backend_requires_v6_request_without_changing_old_codec_contracts() {
+    use native_profile::playback::Request;
+    let mut request = [0_u8; 24];
+    request[..4].copy_from_slice(b"OLDC");
+    request[4] = 6;
+    request[5] = 1;
+    request[8] = 1;
+    request[12] = 6;
+    request[16..24].copy_from_slice(&7_u64.to_le_bytes());
+    assert!(Request::decode(&request).is_some());
+    request[4] = 5;
+    assert!(Request::decode(&request).is_none());
+    request[12] = 5;
+    assert!(Request::decode(&request).is_some());
+    request[4] = 4;
+    assert!(Request::decode(&request).is_none());
+}
+#[test]
+fn native_lhdc_is_explicit_negotiated_and_rejects_undersized_media() {
+    for mtu in [313, 314, 440, 895] {
+        let (mut device, history) = headset(mtu);
+        let capability = bt_avdtp::lhdc::LhdcV5Config::local_capability();
+        let mut caps = vec![0x12, 2, 1, 0, 7, capability.len() as u8];
+        caps.extend_from_slice(&capability);
+        device.replies = VecDeque::from([
+            vec![2, 1, 8, 8],
+            caps,
+            vec![0x22, 3],
+            vec![0x32, 6],
+            vec![0x42, 7],
+            vec![0x52, 8],
+        ]);
+        let prepared = native_profile::AudioSession::prepare_lhdcv5(device);
+        if mtu < 314 {
+            assert!(prepared.is_err());
+            continue;
+        }
+        let mut session = prepared.unwrap();
+        assert_eq!(session.lhdc_config().unwrap().bits(), 24);
+        session.start().unwrap();
+        let mut encoded = vec![0; 252];
+        encoded[0] = 125;
+        session.send_encoded(&encoded).unwrap();
+        session.send_encoded(&encoded).unwrap();
+        assert!(session.send_encoded(&encoded[..251]).is_err());
+        session.close().unwrap();
+        let events = history.borrow();
+        let media: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Exchange::Packet(Channel::Media, bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(media.len(), 2);
+        assert_eq!(&media[0][12..14], &[4, 0]);
+        assert_eq!(&media[1][12..14], &[4, 1]);
+        assert_eq!(u32::from_be_bytes(media[1][4..8].try_into().unwrap()), 240);
+    }
+    let (device, history) = headset(895); // LDAC-only simulated receiver, like the current XM5 capability.
+    assert!(native_profile::AudioSession::prepare_lhdcv5(device).is_err());
+    assert!(
+        !history
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Exchange::Open(Channel::Media)))
     );
 }

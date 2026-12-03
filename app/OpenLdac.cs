@@ -114,6 +114,7 @@ internal sealed class Dashboard {
         headphones = View<ComboBox>("Headphones");
         codecPicker = View<ComboBox>("CodecPicker");
         var codecs = new List<Choice> { new Choice("auto", "Auto (prefer LDAC)", "Automatic"), new Choice("ldac", "LDAC", "Sony") };
+        if(File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"serein-lhdc-v5.dll")))codecs.Add(new Choice("lhdc-v5","LHDC V5 · experimental","LHDC"));
         if (File.Exists(Path.Combine(OpenLdac.Bundle, "openldac-aptx.dll"))) {
             codecs.Add(new Choice("aptx", "aptX", "aptX family"));
             codecs.Add(new Choice("aptx-hd", "aptX HD", "aptX family"));
@@ -747,7 +748,7 @@ internal sealed class Dashboard {
                 UpdateButtons();
                 return;
             }
-            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD|Opus|Opus-PipeWire) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
+            var stream = Regex.Match(lines[i], @"^OPENLDAC_STREAM (LDAC|SBC|SBC-XQ|aptX|aptX-HD|Opus|Opus-PipeWire|LHDC-V5) 48000 Stereo ([0-9]{1,4}) ([0-9]{1,4}) (0|16|24|32)(?: ([0-9]{1,4}))?$");
             if (!stream.Success) continue;
             liveCodec = stream.Groups[1].Value.Replace('-', ' ');
             maxBitrate = int.Parse(stream.Groups[3].Value);

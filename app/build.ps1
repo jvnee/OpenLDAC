@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string] $OutputDirectory = 'target/serein', [switch] $IncludeOpus)
+param([string] $OutputDirectory = 'target/serein', [switch] $IncludeOpus, [switch] $IncludeLhdc)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -8,6 +8,7 @@ New-Item -ItemType Directory -Path $bundle -Force | Out-Null
 if (-not $IncludeOpus -and (Test-Path -LiteralPath (Join-Path $bundle 'openldac-opus.dll'))) {
     throw 'This output contains Opus from an earlier build. Use a fresh output directory or request IncludeOpus.'
 }
+if(-not $IncludeLhdc -and (Test-Path -LiteralPath (Join-Path $bundle 'serein-lhdc-v5.dll'))){throw 'Use a fresh output directory or request IncludeLhdc.'}
 
 $cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue
 if ($cargo) {
@@ -37,7 +38,9 @@ if ($zig) {
     New-Item -ItemType Directory -Path $aptxSource -Force | Out-Null
     Copy-Item -LiteralPath "$aptx/COPYING", "$aptx/README.md", "$aptx/freeaptx.c", "$aptx/freeaptx.h", "$aptx/exports.def" -Destination $aptxSource
     if ($IncludeOpus) { & (Join-Path $root 'tools/build-opus.ps1') -OutputDirectory $bundle -Zig $zig }
+    if ($IncludeLhdc) { & (Join-Path $root 'tools/build-lhdc-v5.ps1') -OutputDirectory $bundle -Zig $zig }
 } else {
+    if ($IncludeLhdc) { throw 'Zig is required for the LHDC V5 build.' }
     if ($IncludeOpus) { throw 'Zig is required for the Opus build.' }
     foreach ($name in 'openldac-sbc.dll','openldac-aptx.dll','openldac-opus.dll') {
         if (Test-Path -LiteralPath (Join-Path $bundle $name)) {
@@ -67,7 +70,7 @@ if ($LASTEXITCODE) { throw 'The serein background launcher build failed.' }
 Copy-Item -LiteralPath "$root/target/release/examples/probe-winusb.exe" -Destination "$bundle/openldac-engine.exe"
 Copy-Item -LiteralPath "$PSScriptRoot/Session.ps1", "$PSScriptRoot/BarrotBinding.cs" -Destination $bundle
 $runtimeHashes = Join-Path $bundle 'runtime-hashes.txt'
-$runtimeFiles = @('Session.ps1','BarrotBinding.cs','OpenLDACBackground.exe','openldac-engine.exe','openldac-sbc.dll','openldac-aptx.dll','openldac-opus.dll')
+$runtimeFiles = @('Session.ps1','BarrotBinding.cs','OpenLDACBackground.exe','openldac-engine.exe','openldac-sbc.dll','openldac-aptx.dll','openldac-opus.dll','serein-lhdc-v5.dll')
 $runtimeFiles | ForEach-Object {
     $file = Join-Path $bundle $_
     if (Test-Path -LiteralPath $file) { $_ + ' ' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }

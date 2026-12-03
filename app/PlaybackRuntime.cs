@@ -44,7 +44,7 @@ internal sealed class PlaybackRuntime {
                 }
             }
         }
-        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "OpenLDACBackground.exe", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll", "openldac-opus.dll"}) {
+        foreach (var name in new[] {"BarrotBinding.cs", "Session.ps1", "OpenLDACBackground.exe", "openldac-engine.exe", "openldac-sbc.dll", "openldac-aptx.dll", "openldac-opus.dll", "serein-lhdc-v5.dll"}) {
             var path = Path.Combine(bundle, name);
             string digest;
             if (!trusted.TryGetValue(name, out digest)) continue;

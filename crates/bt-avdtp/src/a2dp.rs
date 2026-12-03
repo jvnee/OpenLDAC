@@ -12,6 +12,7 @@ pub enum FixedCodec {
     Sbc(SbcConfig),
     Aptx { hd: bool },
     Opus(OpusVariant),
+    LhdcV5(crate::lhdc::LhdcV5Config),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,12 +60,16 @@ impl FixedCodec {
     pub fn samples_per_frame(self) -> usize {
         match self {
             Self::Opus(_) => 960,
+            Self::LhdcV5(_) => 240,
             Self::Sbc(config) => config.samples_per_frame(),
             _ => 128,
         }
     }
 
     pub fn bitrate_kbps(self) -> usize {
+        if let Self::LhdcV5(config) = self {
+            return config.bitrate() as usize / 1000;
+        }
         self.frame_bytes() * 8 * 48 / self.samples_per_frame()
     }
 
@@ -90,6 +95,7 @@ impl FixedCodec {
     pub fn capability(self) -> Vec<u8> {
         match self {
             Self::Sbc(config) => config.capability().to_vec(),
+            Self::LhdcV5(config) => config.capability().to_vec(),
             Self::Aptx { hd: false } => vec![0, 0xff, 0x4f, 0, 0, 0, 1, 0, 0x12],
             Self::Aptx { hd: true } => vec![0, 0xff, 0xd7, 0, 0, 0, 0x24, 0, 0x12, 0, 0, 0, 0],
             Self::Opus(OpusVariant::Android) => vec![0, 0xff, 0xe0, 0, 0, 0, 1, 0, 0x92],
@@ -108,6 +114,7 @@ impl FixedCodec {
             Self::Aptx { hd: false } => 128,
             Self::Aptx { hd: true } => 192,
             Self::Opus(_) => 640,
+            Self::LhdcV5(config) => config.frame_bytes(),
         }
     }
 
@@ -118,6 +125,7 @@ impl FixedCodec {
             Self::Aptx { hd: true } => "aptX-HD",
             Self::Opus(OpusVariant::Android) => "Opus",
             Self::Opus(OpusVariant::PipeWire) => "Opus-PipeWire",
+            Self::LhdcV5(_) => "LHDC-V5",
         }
     }
 }
@@ -246,6 +254,7 @@ pub struct RtpStream {
     sequence: u16,
     timestamp: u32,
     ssrc: u32,
+    lhdc_sequence: u8,
 }
 
 impl RtpStream {
@@ -287,6 +296,25 @@ impl RtpStream {
         samples: u32,
         mtu: u16,
     ) -> Result<Vec<u8>, MediaError> {
+        if let FixedCodec::LhdcV5(config) = codec {
+            let count = config.frame_count(frames)?;
+            if samples != u32::from(count) * 240 {
+                return Err(MediaError::Frames);
+            }
+            if mtu < crate::lhdc::LhdcV5Config::MIN_MEDIA_MTU
+                || frames.len() + 14 > usize::from(mtu)
+            {
+                return Err(MediaError::Mtu);
+            }
+            let mut packet = Vec::with_capacity(frames.len() + 14);
+            self.write_header(&mut packet);
+            packet.extend_from_slice(&[count << 2, self.lhdc_sequence]);
+            packet.extend_from_slice(frames);
+            self.sequence = self.sequence.wrapping_add(1);
+            self.lhdc_sequence = self.lhdc_sequence.wrapping_add(1);
+            self.timestamp = self.timestamp.wrapping_add(samples);
+            return Ok(packet);
+        }
         if let FixedCodec::Sbc(config) = codec {
             if frames.len() % config.frame_bytes() != 0
                 || samples as usize
@@ -348,6 +376,7 @@ impl RtpStream {
             sequence,
             timestamp,
             ssrc,
+            lhdc_sequence: 0,
         }
     }
 

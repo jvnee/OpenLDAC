@@ -358,3 +358,29 @@ fn live_mtu_validation_matches_packet_headers_and_sbc_configuration() {
     assert_eq!(fitted.minimum_bitpool(), range.minimum_bitpool());
     assert!(fitted.with_bitpool(250).frame_bytes() + 13 <= mtu as usize);
 }
+#[test]
+fn lhdc_v5_is_explicit_only_and_checks_the_encoder_minimum_media_mtu() {
+    use avdtp_session::{CodecChoice, candidates, validate_live};
+    use bt_avdtp::{Capability, lhdc::LhdcV5Config};
+    use ldac_core::encode::Quality;
+    let capability = LhdcV5Config::local_capability();
+    let caps = [
+        Capability {
+            category: 1,
+            bytes: &[],
+        },
+        Capability {
+            category: 7,
+            bytes: &capability,
+        },
+    ];
+    assert!(candidates(CodecChoice::Auto, 2, &caps, 48000, None, (true, true)).is_empty());
+    let explicit = candidates(CodecChoice::LhdcV5, 2, &caps, 48000, None, (false, false));
+    assert_eq!(explicit.len(), 1);
+    assert!(validate_live(explicit[0].codec, Quality::Kbps990, false, 313).is_none());
+    assert!(validate_live(explicit[0].codec, Quality::Kbps990, false, 314).is_some());
+    assert_eq!(
+        avdtp_session::media_payload_limit(explicit[0].codec, 440),
+        426
+    );
+}

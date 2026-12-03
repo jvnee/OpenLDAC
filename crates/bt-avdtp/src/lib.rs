@@ -348,3 +348,4 @@ impl Source {
 fn valid_seid(seid: u8) -> bool {
     (1..=0x3e).contains(&seid)
 }
+pub mod lhdc;

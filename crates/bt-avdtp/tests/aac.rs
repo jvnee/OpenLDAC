@@ -1,5 +1,33 @@
 use bt_avdtp::{Capability, a2dp::RtpStream, aac::AacConfig};
 
+#[test]
+fn complete_aac_budget_accounts_for_rtp_and_long_latm_lengths() {
+    use bt_avdtp::aac::AacFrameBudget;
+    let config = config(&[0, 2, 0x40, 0, 0x84, 0, 0, 0]).unwrap();
+    for mtu in [220, 440, 672, 895] {
+        let budget = AacFrameBudget::for_mtu(mtu, 256_000).unwrap();
+        let bytes = budget.maximum_raw_bytes();
+        assert!(config.latm(&vec![1; bytes]).unwrap().len() + 12 <= usize::from(mtu));
+        assert!(config.latm(&vec![1; bytes + 1]).unwrap().len() + 12 > usize::from(mtu));
+        assert!(budget.bitrate() <= 256_000);
+        assert!(u64::from(budget.bitrate()) * 1024 <= bytes as u64 * 8 * 48_000);
+    }
+    assert_eq!(
+        AacFrameBudget::for_mtu(440, 256_000).unwrap().bitrate(),
+        157_000
+    );
+    assert_eq!(
+        AacFrameBudget::for_mtu(895, 256_000).unwrap().bitrate(),
+        256_000
+    );
+    assert_eq!(
+        AacFrameBudget::for_mtu(895, 128_000).unwrap().bitrate(),
+        128_000
+    );
+    assert!(AacFrameBudget::for_mtu(48, 256_000).is_err());
+    assert!(AacFrameBudget::for_mtu(440, 0).is_err());
+}
+
 fn config(bytes: &[u8]) -> Result<AacConfig, bt_avdtp::Error> {
     AacConfig::select(&[
         Capability {

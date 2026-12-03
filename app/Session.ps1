@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string] $Session,
     [ValidatePattern('^[A-Fa-f0-9]{12}$')][string] $Address,
     [ValidateSet(330,660,990)][int] $Bitrate = 990,
-    [ValidateSet('auto','ldac','sbc','sbc-xq','aptx','aptx-hd','opus','opus-pipewire')][string] $Codec = 'auto',
+    [ValidateSet('auto','ldac','sbc','sbc-xq','aptx','aptx-hd','opus','opus-pipewire','lhdc-v5')][string] $Codec = 'auto',
     [int] $Owner,
     [long] $OwnerStarted,
     [switch] $AtLogon,
@@ -281,6 +281,7 @@ try {
             throw 'Select headphones and rebuild the application bundle if the audio engine is missing.'
         }
         if ($Action -in @('play','pair')) {
+            if($Codec -eq 'lhdc-v5' -and -not(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'serein-lhdc-v5.dll'))){throw 'This bundle does not contain LHDC V5. Rebuild with -IncludeLhdc.'}
             if ($Codec -in @('opus','opus-pipewire') -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'openldac-opus.dll'))) {
                 throw 'This bundle does not contain the Opus encoder. Rebuild with -IncludeOpus.'
             }

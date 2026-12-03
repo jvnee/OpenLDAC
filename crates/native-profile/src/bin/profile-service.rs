@@ -218,14 +218,26 @@ mod lab {
         )?;
         let hop = if settings.codec == 3 {
             1024.0
+        } else if settings.codec == 7 {
+            240.0
         } else {
             f64::from(rate.samples_per_channel())
         };
         let sample_rate = f64::from(rate.hertz());
-        let fixed_codec = settings.codec != 0;
-        let codec_name =
-            ["LDAC", "SBC", "SBC XQ", "AAC", "aptX", "aptX HD"][usize::from(settings.codec)];
-        let mut session = if settings.codec == 3 {
+        let fixed_codec = !settings.is_ldac();
+        let codec_name = [
+            "LDAC", "SBC", "SBC XQ", "AAC", "aptX", "aptX HD", "LDAC", "LHDC V5",
+        ][usize::from(settings.codec)];
+        let encoder_details = if settings.codec == 6 {
+            " Encoder: Sony AOSP."
+        } else if settings.codec == 0 {
+            " Encoder: serein experimental."
+        } else {
+            ""
+        };
+        let mut session = if settings.codec == 7 {
+            LdacSession::prepare_lhdcv5(link)?
+        } else if settings.codec == 3 {
             LdacSession::prepare_aac_with_ceiling(link, capture.maximum_aac_bitrate())?
         } else if settings.codec == 4 || settings.codec == 5 {
             LdacSession::prepare_aptx(link, settings.codec == 5)?
@@ -279,8 +291,11 @@ mod lab {
         session.start()?;
         if let Some(config) = session.sbc_config() {
             capture.activate_sbc(config, session.sbc_payload_capacity());
+        } else if let Some(config) = session.lhdc_config() {
+            capture.activate_lhdc(config);
         } else if let Some(config) = session.aac_config() {
-            capture.activate_aac(config.bitrate());
+            session.require_complete_aac_frames();
+            capture.activate_aac(config.bitrate(), session.media_mtu());
         } else {
             capture.activate();
         }
@@ -493,6 +508,8 @@ mod lab {
                     16
                 } else if settings.codec == 5 {
                     24
+                } else if let Some(config) = session.lhdc_config() {
+                    config.bits()
                 } else {
                     control.settings().pcm_depth().unwrap_or(32)
                 };
@@ -508,7 +525,7 @@ mod lab {
                 log(
                     EVENTLOG_INFORMATION_TYPE,
                     &format!(
-                        "Native {codec_name}: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames. Format: {} Hz stereo. Windows mix: {mix_rate} Hz {mix_bits}-bit {mix_channels} channels. Processing: {processing_bits}-bit.{sbc_details}",
+                        "Native {codec_name}: {kbps:.1} kbps codec payload over {:.1} s, {sent_packets} packets, {underruns} underruns, {clock_resets} buffer clock resets, {:.1} ms peak lateness, {:.1} ms peak send. Capture totals: {drops} queue drops, {resets} PCM resets, {frames} frames, {gaps} WASAPI discontinuities, {inserted} inserted frames, {discarded} discarded frames. Format: {} Hz stereo. Windows mix: {mix_rate} Hz {mix_bits}-bit {mix_channels} channels. Processing: {processing_bits}-bit.{sbc_details}{encoder_details}",
                         elapsed.as_secs_f64(),
                         peak_lateness.as_secs_f64() * 1000.0,
                         peak_send.as_secs_f64() * 1000.0,

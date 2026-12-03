@@ -18,6 +18,8 @@ internal static class CheckDesktopCompanion {
                 return 1;
             }
         }
+        DesktopOptionChecks.Run();
+        StabilityTunerChecks.Run();
         Assert(ReleaseUpdates.IsNewer("v0.1.0-preview.10", "0.1.0-preview.4"));
         Assert(ReleaseUpdates.IsNewer("v0.1.0", "0.1.0-preview.4"));
         Assert(!ReleaseUpdates.IsNewer("v0.1.0-preview.4", "0.1.0"));
@@ -116,6 +118,17 @@ internal static class CheckDesktopCompanion {
         Assert(((ComboBoxItem)codecPicker.Items[5]).IsEnabled && !formatDepth.IsEnabled && formatDepth.SelectedIndex==2);
         reply.Preferences=new PlaybackPreferences {Codec=0,Enabled=true,Rate=4,Depth=2};panel.Update(reply,false,null,96000);
         Assert(quality[1].IsEnabled && formatRate.IsEnabled && formatRate.SelectedIndex==4 && formatDepth.SelectedIndex==2);
+        reply.MaximumCodec=6;reply.Preferences=new PlaybackPreferences {Codec=6,Enabled=true,Rate=4,Depth=3};panel.Update(reply,false,null,96000);
+        Assert(codecPicker.SelectedIndex==0 && codecPicker.Items.Count==7);
+        Assert(!((ComboBoxItem)codecPicker.Items[6]).IsEnabled);
+        Assert(quality[1].IsEnabled && formatRate.IsEnabled && formatRate.SelectedIndex==4 && formatDepth.SelectedIndex==3);
+        var encoderPicker=(ComboBox)typeof(PlaybackPanel).GetField("ldacEncoder",flags).GetValue(panel);
+        Assert(encoderPicker.IsEnabled && encoderPicker.SelectedIndex==1);
+        encoderPicker.SelectedIndex=0;Assert(saved.Codec==0 && saved.Rate==4 && saved.Depth==3);
+        reply.MaximumCodec=5;reply.Preferences=new PlaybackPreferences {Codec=0,Enabled=true};panel.Update(reply,false,null);
+        Assert(!encoderPicker.IsEnabled);
+        reply.MaximumCodec=7;reply.Preferences=new PlaybackPreferences{Codec=7,Enabled=true};panel.Update(reply,false,null,48000);
+        Assert(codecPicker.SelectedIndex==6 && ((ComboBoxItem)codecPicker.Items[6]).IsEnabled && !encoderPicker.IsEnabled && !quality[1].IsEnabled);
         Console.WriteLine("Preference controls preserve pending selection, avoid saves on refresh and retain device settings across actions.");
     }
     static void CheckCompatibilityReport() {
@@ -140,7 +153,7 @@ internal static class CheckDesktopCompanion {
     static void CheckPlaybackControls() {
         var settings = new PlaybackPreferences { Mode = 2, Latency = 1, Enabled = true };
         byte[] request = PlaybackControlClient.Encode(1, 17, settings);
-        Assert(request.Length == 24 && request[4] == 5 && request[6] == 2 && request[7] == 1 && request[8] == 1);
+        Assert(request.Length == 24 && request[4] == 7 && request[6] == 2 && request[7] == 1 && request[8] == 1);
         Assert(BitConverter.ToUInt64(request, 16) == 17);
         settings.Depth = 2; settings.Rate = 4; settings.Comparison = 1;
         request = PlaybackControlClient.Encode(1, 17, settings);
@@ -156,7 +169,12 @@ internal static class CheckDesktopCompanion {
         reply[15]=5; Assert(!PlaybackControlClient.Decode(reply,17).Available);
         reply[4]=5; parsed=PlaybackControlClient.Decode(reply,17);
         Assert(parsed.Available && parsed.MaximumCodec==5 && parsed.Preferences.Codec==5);
-        reply[15]=6;Assert(!PlaybackControlClient.Decode(reply,17).Available);reply[15]=0;
+        reply[4]=6;reply[15]=6;parsed=PlaybackControlClient.Decode(reply,17);
+        Assert(parsed.Available && parsed.MaximumCodec==6 && parsed.Preferences.IsLdac);
+        reply[4]=5;Assert(!PlaybackControlClient.Decode(reply,17).Available);
+        reply[4]=6;reply[15]=7;Assert(!PlaybackControlClient.Decode(reply,17).Available);
+        reply[4]=7;parsed=PlaybackControlClient.Decode(reply,17);Assert(parsed.Available && parsed.MaximumCodec==7 && parsed.Preferences.Codec==7 && !parsed.Preferences.IsLdac);
+        reply[4]=5;reply[15]=6;Assert(!PlaybackControlClient.Decode(reply,17).Available);reply[15]=0;
         Assert(!PlaybackControlClient.Decode(reply, 18).Available);
         reply[15] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available); reply[15] = 0;
         reply[7] = 255; Assert(!PlaybackControlClient.Decode(reply, 17).Available);
@@ -166,7 +184,7 @@ internal static class CheckDesktopCompanion {
     static void CheckView(string path) {
         Window window;
         using (var stream = File.OpenRead(path)) window = (Window)XamlReader.Load(stream);
-        var companion = new DesktopCompanion(window, () => true);
+        var companion = new DesktopCompanion(window, () => true, null, true);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(DesktopCompanion);
         Assert(((System.Windows.Forms.NotifyIcon)type.GetField("tray", flags).GetValue(companion)).ContextMenuStrip == null);

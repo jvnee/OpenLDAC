@@ -83,6 +83,7 @@ pub(super) fn produce(
     let mut ceiling = quality;
     let mut depth = fixed.map(|codec| match codec {
         FixedCodec::Aptx { hd: true } => PcmDepth::Bits24,
+        FixedCodec::LhdcV5(config) if config.bits() == 24 => PcmDepth::Bits24,
         _ => PcmDepth::Bits16,
     });
     let mut adaptive = false;

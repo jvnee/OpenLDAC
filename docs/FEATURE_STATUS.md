@@ -22,13 +22,22 @@ On the WH-1000XM5/UGREEN Barrot combination, live quality changes matched
 990 kbps listening repeat was steady with clean buffer counters. Automatic
 quality dropped to 330 kbps under a weak link and playback recovered when the
 listener returned. Quality then rose to 660 kbps with clean measured windows.
-Longer listening with each latency preset remains open.
+Stable, Balanced and Responsive latency presets passed longer listening checks
+on this combination, with no reported clicks after the initial setting-change gap.
 
 The current local build passed Windows volume/mute, headset pause/next/previous,
 battery display, service restart, active and paused adapter removal, and
 sleep/resume checks. Recovery worked with the desktop app closed and the headset
 left powered on. These results cover this hardware combination; other headphones
 and radios need physical testing.
+
+The next local build adds an optional Sony AOSP LDAC backend, guided stability
+trials, automatic Windows output switching and global shortcuts. These additions
+pass offline tests. The Sony adapter matches upstream bytes in the tested
+sample-rate/quality cases, including live tier changes. New desktop controls and
+Sony receiver playback still need acceptance before the release is updated.
+Output switching and shortcuts are opt-in and require the tray helper; the
+playback service continues to work with the desktop app exited.
 
 The local app also has confirmed Sony WH-1000XM5 ANC and Ambient switching over
 a separate Bluetooth control channel. The buttons use the state reported by the
@@ -42,16 +51,15 @@ aptX and aptX HD. Native aptX negotiation, packet boundaries and capability
 rejection have automated coverage. The shared encoder's classic and HD output
 decoded independently with correct sample counts, tone levels and frequencies.
 No aptX-capable Bluetooth receiver has been physically tested.
-SBC has live bitpool controls; AAC probes the Windows encoder and selects up to
-320 kbps within the receiver's advertised ceiling. These paths have automated
-negotiation and packet tests. Native SBC music at bitpool 27 and 53 passed on the
-XM5 after correcting the negotiated override range. AAC passes independent
-decoding at 96, 128, 160, 192, 256 and 320 kbps on the test PC. An XM5 AAC tone
-test also passed after the transport correction. Sustained XM5 music was steady
-at 96 kbps but interrupted at 192 and 320 kbps with a negotiated 440-byte media
-packet limit. Neither per-frame configuration nor a separate 90 kHz timestamp
-comparison fixed 192 kbps. Clean delivery counters do not establish a listening
-pass.
+SBC has live bitpool controls. Native SBC music at bitpool 27 and 53 passed on
+the XM5 after correcting the negotiated override range. AAC now uses FDK-AAC
+with average and peak limits that keep each access unit within one media packet.
+The earlier Windows encoder was steady at 96 kbps but failed at higher rates;
+forcing fragmentation at 96 kbps also failed. A peak-limited FDK prototype at
+128 kbps passed a listening check. The new packet-budget fixtures independently
+decode with exact sample counts at four packet limits, using tone and complex
+audio. The 154 kbps target for a 440-byte channel still needs receiver acceptance.
+Clean delivery counters alone do not establish a listening pass.
 
 Native SBC XQ at bitpool 27 became steady after startup jitters. At bitpool 38,
 the listener heard jitters and a major lag despite clean send counters. The
@@ -60,7 +68,14 @@ The USB source now requests the explicit SBC
 override range during negotiation; that change still needs hardware acceptance.
 See [playback settings](PLAYBACK.md) for limits and format behavior.
 
-The separate USB app implements the codecs listed in the README. LHDC V5,
+The local native and USB paths now include an experimental LHDC V5 implementation
+at 400 kbps, 48 kHz stereo, with 16/24-bit encoder input. It is selected explicitly
+and requires matching receiver capabilities. Negotiation, packet-boundary and
+independent decoding checks pass for both input depths. The round trip checked
+sample counts, tones and channel separation, accounting for the decoder's own
+documented gain. No physical LHDC receiver has been tested. V3/V4 and lossless
+extensions are excluded.
+The separate USB app implements the other codecs listed in the README.
 aptX Adaptive/LL, aptX LL, FastStream, LC3, LE Audio and Auracast are not implemented.
 Update checks open the official download page; they do not install drivers
 silently. Windows manages AFH. The native diagnostic viewer exposes profile

@@ -49,7 +49,7 @@
   <Grid Margin='32,25,32,24'><Grid.RowDefinitions><RowDefinition Height='Auto'/><RowDefinition Height='*'/><RowDefinition Height='Auto'/></Grid.RowDefinitions>
     <DockPanel Margin='0,0,0,24'>
       <StackPanel DockPanel.Dock='Right' Orientation='Horizontal' Margin='12,0,0,0'><Button x:Name='PlaybackTab' Content='Playback' Padding='14,7'/><Button x:Name='SettingsTab' Padding='10,7' Margin='0' ToolTip='Settings' AutomationProperties.Name='Settings'><TextBlock FontFamily='Segoe MDL2 Assets' Text='&#xE713;' FontSize='16'/></Button></StackPanel>
-      <Button x:Name='MinimizeTray' Content='Minimize to tray' DockPanel.Dock='Right' Padding='12,7' Margin='12,0,0,0' ToolTip='Playback continues in the background.'/>
+
       <StackPanel Orientation='Horizontal'><Image x:Name='BrandSignal' Width='26' Height='26' VerticalAlignment='Center' AutomationProperties.Name='serein animated mark' ToolTip='Decorative waveform; not an audio meter.'/><TextBlock Text='serein' FontSize='21' FontWeight='SemiBold' VerticalAlignment='Center' Margin='10,0,0,0'/></StackPanel>
     </DockPanel>
     <ScrollViewer x:Name='PlaybackPage' Grid.Row='1' VerticalScrollBarVisibility='Hidden' HorizontalScrollBarVisibility='Disabled' PanningMode='VerticalOnly'><StackPanel>
@@ -81,6 +81,8 @@
         <TextBlock Text='Settings' FontSize='28' FontWeight='SemiBold' Margin='0,0,0,6'/>
         <TextBlock Text='Device setup, listening experiments and support.' Foreground='#AEAEAE' FontSize='13' Margin='0,0,0,24'/>
         <Border Background='#202020' BorderBrush='#343434' BorderThickness='1' CornerRadius='22' Padding='22'><Border x:Name='AdvancedSettingsHost'/></Border>
+        <Border x:Name='TuningHost' Margin='0,18,0,0'/>
+        <Border x:Name='DesktopSettingsHost' Margin='0,18,0,0'/>
         <Expander Header='Audio path' Margin='0,18,0,0'><Border Background='#202020' CornerRadius='16' Padding='18'><StackPanel>
           <TextBlock Text='Music app' FontSize='14' FontWeight='SemiBold'/>
           <TextBlock Text='The source file or stream format is not exposed by Windows loopback.' TextWrapping='Wrap' Foreground='#AEAEAE' FontSize='12' Margin='0,6,0,16'/>
@@ -98,7 +100,9 @@
         <StackPanel Grid.Column='1'><TextBlock Text='Radio signal' Style='{StaticResource Label}'/><TextBlock Text='Managed by Windows' FontSize='13' Margin='0,5,0,0' ToolTip='Windows does not expose RSSI or AFH through this native profile.'/></StackPanel>
       </Grid>
       <Border Height='1' Background='#303030' Margin='0,24,0,20'/>
-      <TextBlock Text='Support' FontSize='18' FontWeight='SemiBold' Margin='0,0,0,12'/>
+      <TextBlock Text='App' FontSize='18' FontWeight='SemiBold' Margin='0,0,0,12'/>
+      <WrapPanel><Button x:Name='MinimizeTray' Content='Minimize to tray' Padding='12,7' ToolTip='Playback continues in the background.'/></WrapPanel>
+      <TextBlock Text='Support' FontSize='18' FontWeight='SemiBold' Margin='0,24,0,12'/>
       <WrapPanel><Button x:Name='Diagnostics' Content='Diagnostics'/><Button x:Name='Compatibility' Content='Compatibility report'/><Button x:Name='Sound' Content='Windows sound'/></WrapPanel>
       <TextBlock Text='Updates' FontSize='18' FontWeight='SemiBold' Margin='0,24,0,12'/>
       <WrapPanel><Button x:Name='Updates' Content='Check for updates'/><Button x:Name='ReleasePage' Content='Open downloads' Visibility='Collapsed'/></WrapPanel>

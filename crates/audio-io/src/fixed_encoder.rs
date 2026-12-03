@@ -25,10 +25,10 @@ type Encode = unsafe extern "C" fn(
     u32,
 ) -> i32;
 
-struct Library(HMODULE);
+pub(crate) struct Library(pub(crate) HMODULE);
 
 impl Library {
-    fn load(name: &str) -> Result<Self, String> {
+    pub(crate) fn load(name: &str) -> Result<Self, String> {
         let path = std::env::current_exe()
             .map_err(|error| format!("Find encoder bundle: {error}"))?
             .with_file_name(name);
@@ -134,6 +134,7 @@ pub enum FixedEncoder {
     Sbc(SbcEncoder),
     Aptx(AptxEncoder),
     Opus(OpusEncoder),
+    LhdcV5(crate::lhdc_v5_encoder::LhdcV5Encoder),
 }
 
 impl FixedEncoder {
@@ -147,6 +148,9 @@ impl FixedEncoder {
             FixedCodec::Sbc(config) => SbcEncoder::new(config).map(Self::Sbc),
             FixedCodec::Aptx { hd } => AptxEncoder::new(hd).map(Self::Aptx),
             FixedCodec::Opus(_) => OpusEncoder::new().map(Self::Opus),
+            FixedCodec::LhdcV5(config) => {
+                crate::lhdc_v5_encoder::LhdcV5Encoder::new(config).map(Self::LhdcV5)
+            }
         }
     }
 
@@ -164,6 +168,7 @@ impl FixedEncoder {
                 output,
             ),
             Self::Opus(encoder) => encoder.append(left, right, output),
+            Self::LhdcV5(encoder) => encoder.append(left, right, output),
         }
     }
 }
