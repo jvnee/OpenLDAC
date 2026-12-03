@@ -77,4 +77,10 @@ $runtimeFiles | ForEach-Object {
 } | Set-Content -LiteralPath $runtimeHashes -Encoding ASCII
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ @references "/out:$output" "/resource:$xaml,Main.xaml" "/resource:$icon,serein.ico" "/resource:$installer,InstallRuntime.ps1" "/resource:$startup,ConfigureStartup.ps1" "/resource:$runtimeHashes,runtime-hashes.txt" "/win32icon:$icon" "/win32manifest:$manifest" $source $bluetooth (Join-Path $PSScriptRoot 'HeadphoneBattery.cs') $playbackRuntime (Join-Path $PSScriptRoot 'branding/BrandMotion.cs') (Join-Path $PSScriptRoot 'BitpoolInteraction.cs')
 if ($LASTEXITCODE) { throw 'The serein app build failed.' }
+foreach($name in 'openldac.lib','freeaptx.lib','opus.lib','lhdcv5_math.lib'){
+    $importLibrary=Join-Path $bundle $name
+    if(Test-Path -LiteralPath $importLibrary -PathType Leaf){Remove-Item -LiteralPath $importLibrary -Force}
+}
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $bundle -Force
+Copy-Item -LiteralPath (Join-Path $root 'release/THIRD_PARTY_NOTICES.txt') -Destination $bundle -Force
 Get-Item -LiteralPath "$bundle/serein.exe"
