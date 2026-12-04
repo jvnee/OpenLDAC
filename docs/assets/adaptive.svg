@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="530" viewBox="0 0 1440 530" role="img" aria-labelledby="title">
+<title id="title">Adaptive LDAC. An illustration of quality stepping down and recovering, not live telemetry.</title>
+<style>
+text{font-family:'Segoe UI',Arial,sans-serif;fill:#242426}.title{font-size:42px;font-weight:500;letter-spacing:-1px}.body{font-size:23px;fill:#68686E}.small{font-size:19px;fill:#68686E}.value{font-size:31px;font-weight:500}.line{fill:none;stroke:#CDCDCF;stroke-width:1.5}
+.high{animation:high 16s infinite}.balanced{opacity:0;animation:balanced 16s infinite}.low{opacity:0;animation:low 16s infinite}.link{animation:link 16s ease-in-out infinite}
+@keyframes high{0%,22%,90%,100%{opacity:1}28%,84%{opacity:0}}@keyframes balanced{0%,22%,48%,66%,90%,100%{opacity:0}28%,42%,72%,84%{opacity:1}}@keyframes low{0%,42%,72%,100%{opacity:0}48%,66%{opacity:1}}@keyframes link{0%,22%,90%,100%{transform:translateX(0)}48%,66%{transform:translateX(1276px)}}
+@media(prefers-reduced-motion:reduce){svg *{animation:none!important}}
+</style>
+<rect x="1" y="1" width="1438" height="528" rx="32" fill="#FAFAF9" stroke="#E1E1DF"/><text x="64" y="96" class="title">A little distance. A little adjustment.</text>
+<text x="66" y="140" class="body">Adaptive LDAC lowers quality under pressure, then recovers gradually.</text>
+<rect x="64" y="196" width="1312" height="190" rx="25" fill="#EFEFED"/>
+<g class="high"><rect x="76" y="208" width="424" height="166" rx="19" fill="#D9D9D6"/></g>
+<g class="balanced"><rect x="508" y="208" width="424" height="166" rx="19" fill="#D9D9D6"/></g>
+<g class="low"><rect x="940" y="208" width="424" height="166" rx="19" fill="#D9D9D6"/></g>
+<g text-anchor="middle"><text x="288" y="270" class="small">High</text><text x="288" y="320" class="value">990 kbps</text>
+<text x="720" y="270" class="small">Balanced</text><text x="720" y="320" class="value">660 kbps</text>
+<text x="1152" y="270" class="small">Low</text><text x="1152" y="320" class="value">330 kbps</text></g>
+<path d="M82 446H1358" stroke="#DADAD7" stroke-width="2"/>
+<circle class="link" cx="82" cy="446" r="6" fill="#6A6A70"/>
+<text x="66" y="493" class="small">Example quality tiers at 48 / 96 kHz</text>
+<text x="1374" y="493" text-anchor="end" class="small">Illustrated adaptation</text></svg>

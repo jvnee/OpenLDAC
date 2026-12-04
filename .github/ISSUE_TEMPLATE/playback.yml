@@ -1,0 +1,55 @@
+name: Playback problem
+description: Report silence, clicks, cutouts or a failed reconnect.
+title: "playback: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: Tell us what you heard and which settings were active. Review copied reports before sharing; leave out addresses, serial numbers and pairing keys.
+  - type: input
+    id: version
+    attributes:
+      label: App version and Windows build
+    validations:
+      required: true
+  - type: dropdown
+    id: path
+    attributes:
+      label: Playback mode
+      options:
+        - Native Windows Bluetooth
+        - USB playback
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Headphones and Bluetooth adapter
+      description: Model names and the adapter VID/PID are useful. Leave out personal device names and serial numbers.
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Codec and playback settings
+      description: Include quality or bitpool, sample rate, buffering and whether an override or EQ was enabled. If a control is absent, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: What did you hear?
+      description: Describe when it starts, how often it happens and whether Windows music is still progressing.
+    validations:
+      required: true
+  - type: textarea
+    id: comparison
+    attributes:
+      label: What changed the result?
+      description: A lower quality, safe preset, Stable buffering, moving closer or reconnecting may help narrow it down. Only include checks you actually tried.
+  - type: textarea
+    id: report
+    attributes:
+      label: Reviewed playback report
+      description: Optional. Paste the app's copyable report after checking it for personal details. Do not attach raw HCI captures.

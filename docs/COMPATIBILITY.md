@@ -1,65 +1,57 @@
-# Headphones and adapters
+# Headphones and Bluetooth adapters
 
-## Native Windows preview
+Compatibility depends on the headphones, controller, Windows driver and playback mode. A motherboard name alone does not identify its Bluetooth chip; board revisions can use different modules.
 
-The installer lists paired Bluetooth Audio Sink devices and lets you choose one.
-It binds serein to that audio child only. It does not install a USB driver or
-select a different radio behind your back. The adapter name comes from the
-selected device's Windows parent chain.
+This page includes the next desktop build. The published preview 4 native
+installer remains LDAC-only, and its USB package has the earlier controller list.
 
-The Bluetooth protocol code has no Sony address, product ID, or vendor-specific
-pairing requirement. It discovers the headset's stream endpoints and codec
-capabilities through AVDTP. It opens media only after the headset advertises LDAC
-stereo at the selected Windows sample rate and accepts configuration.
+## Native playback
 
-The packaged profile has a generic A2DP Audio Sink match. The XM5-specific match
-remains for existing installations. Setup uses the selected device instance,
-which prevents installing on every paired headset with the same generic ID.
+Native playback uses the radio's existing Windows Bluetooth driver. There is no USB-chip allowlist for this path. Setup binds the selected Classic Bluetooth Audio Sink profile and leaves the radio on its Windows driver.
 
-| Device or adapter | Status |
+The local build offers LDAC, SBC, SBC XQ, AAC, aptX, aptX HD and LHDC V5. The headphones must advertise the selected codec. Windows support for an adapter does not prove that this preview works with every profile-driver combination.
+
+| Hardware or feature | Evidence |
 | --- | --- |
-| Sony WH-1000XM5 + UGREEN Barrot `33FA:0010` | Native music, 48 kHz/990 preset, Windows volume/mute, power-cycle reconnect and playback after a Windows restart confirmed on one PC. |
-| Other LDAC headphones or speakers | Generic discovery and driver binding implemented. No physical listening test on other models yet. |
-| Intel, Realtek, MediaTek, Qualcomm, Broadcom or other Windows-supported laptop/USB radios | Native path uses Windows Bluetooth transport. Eligible through the selected headset; hardware testing is still needed. |
-| Headphones without LDAC | No native LDAC playback. Keep or restore the original Windows audio driver. |
-| LE Audio-only devices | Not supported by this Classic A2DP preview. |
-| Multiple simultaneous native headsets | Not supported. The service currently opens exactly one bound native profile. |
+| Sony WH-1000XM5 + UGREEN Barrot `33FA:0010` | LDAC listening, volume/mute, gestures, battery, Sony noise controls, service restart, adapter recovery and sleep/wake tested on one PC. |
+| XM5 SBC and SBC XQ | Listening tested; SBC 53 has had intermittent jitters during earlier runs. Keep the safe preset if playback breaks up. |
+| XM5 AAC | Packet-limited playback around 154 kbps passed a listening check. Higher targets are not hardware-verified. |
+| aptX, aptX HD and LHDC V5 | Offline encoder/transport checks. A compatible physical receiver still needs testing. |
+| Other headphones and Windows-supported Intel, Realtek, MediaTek, Qualcomm or Broadcom radios | Generic device selection and negotiation. Physical tests are needed for each combination. |
+| LE Audio-only devices and simultaneous native headsets | Not supported by this Classic A2DP preview. |
 
-An adapter brand alone is not enough to guarantee compatibility. It needs a
-working Windows Classic Bluetooth driver, and its driver must expose the
-profile-driver interfaces serein uses. The installer shows the associated radio
-instead of presenting an untested list of supposedly supported chips.
+Native playback uses test-signed drivers. This preview is not Microsoft production-signed; follow the [native setup guide](SETUP.md).
 
-Brand names do not establish codec support. Check the exact headphone model's
-specification for LDAC, including any multipoint or app setting that disables it.
-For a headset that supports only AAC, SBC or aptX, leave its Windows driver in
-place. The native preview does not add those encoders.
+## USB playback
 
-## Older USB fallback
+USB playback takes over one Bluetooth adapter and restores its Windows driver when stopped. It does not require our native driver or Windows Test Mode. Other devices using that adapter disconnect during takeover.
 
-The older app has independent controller initialization and an adapter handoff.
-Its code includes Barrot `33FA:0010` and `33FA:0012`, experimental CSR
-`0A12:0001`, and Intel `8087:0026`, `8087:0029`, `8087:0032`, `8087:0033` paths.
-These IDs are not the native preview's compatibility list. Intel firmware must
-remain operational across that handoff. See [USB fallback](USB_FALLBACK.md).
+The next app, protected playback worker and Rust engine share one controller catalog. Its 22 USB identities cover the following cohorts:
 
-Soundcore Mini 3 SBC playback at 48 kHz joint stereo was tested with the UGREEN
-Barrot adapter. A 60-second listening test passed after separating capture polling
-from packet timing. An override test played steadily at bitpool 51 (about
-345 kbps). This confirms that combination, not every Soundcore model.
+| Controller cohort | USB IDs | Current qualification |
+| --- | --- | --- |
+| Barrot | `33FA:0010`, `33FA:0012` | UGREEN `0010` has physical playback evidence. `0012` uses the same scoped framing policy but needs its own listening test. |
+| CSR | `0A12:0001` | Experimental. The ID is also used by clones; controller checks can reject them. |
+| Intel legacy-version cohort | `8087:0025`, `0026`, `0029` | Experimental retained-firmware handoff. Vendor firmware status must be operational before and after Reset. |
+| Intel TLV-version cohort | `8087:0032`, `0033` | Experimental retained-firmware handoff with TLV identity/image-state checks before and after Reset. |
+| Realtek RTL8821C/CE | `0BDA:C821`; `13D3:3529`, `3533`, `3558` | Experimental. Rejects known ROM and invalid versions before and after Reset. |
+| Realtek RTL8761BU/BUV | `0BDA:8771`, `0B05:190E`, `2357:0604` | Experimental retained-patch candidate checks; physical acceptance pending. |
+| Realtek RTL8852AE | `0BDA:2852`, `C852` | Experimental retained-patch candidate checks; physical acceptance pending. |
+| Realtek RTL8852BE | `0BDA:4853`, `B85B`, `887B` | Experimental retained-patch candidate checks; physical acceptance pending. |
+| Realtek RTL8852CE | `13D3:3586`, `3587` | Experimental retained-patch candidate checks; physical acceptance pending. |
 
-SBC XQ and values above a receiver's advertised bitpool remain experimental.
-Accepted configuration and packet counters alone do not establish audible playback.
+The catalog enables qualification attempts. It is not a list of 22 tested adapters. If Windows firmware does not survive takeover, the engine refuses playback and the worker attempts to restore Windows Bluetooth. This build does not upload controller firmware.
 
-Sony WH-1000XM5 USB SBC playback was also tested at 48 kHz: joint stereo at
-bitpool 27 (about 201 kbps), and dual channel at bitpool 27 (about 360 kbps).
-The dual-channel stream was reported steady. This validates dual-channel SBC at
-that setting, not the higher-rate XQ preset. Keep the receiver's advertised limit
-unless you are deliberately testing an override.
+Takeover requires the Windows Bluetooth setup class, an original driver that can be restored, and a primary `E0/01/01` HCI interface with valid interrupt-IN, bulk-IN and bulk-OUT endpoints. Wi-Fi functions, RFCOMM software devices and arbitrary composite interfaces are not eligible.
 
-## Report a test
+The Realtek `13D3:3558` reported for a B550M DS3H AC R2 belongs to the RTL8821CE cohort. That identifies its policy, not a completed test of that board. Check the actual radio hardware ID on each PC.
 
-Include your Windows build, headset model, Bluetooth chip/USB ID, sample rate,
-and whether install, sound, volume, reconnect and removal worked. Remove personal
-details and Bluetooth addresses from logs before posting them. A successful test
-can extend the tested-hardware table without guessing about an entire brand.
+Controller IDs and protocol layouts were checked against the upstream [USB controller table](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btusb.c), [Realtek family definitions](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btrtl.c), [Intel version definitions](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btintel.h) and [Microsoft USB class guidance](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes). Upstream inclusion does not establish Windows takeover compatibility.
+
+## Testing with friends
+
+Start with the safe SBC preset or a previously tested LDAC setting. Test playback, Windows volume/mute, stop/restore, adapter reconnect and sleep/wake before raising quality or enabling an override. Accepted configuration and packet counters do not prove audible playback.
+
+Use the app's compatibility report. It includes detected Bluetooth VID/PID pairs even when a controller is not enabled for USB; it excludes serial numbers and Bluetooth addresses. Add the headphone model and what you heard, then review the text before sharing.
+
+See [USB setup](USB_SETUP.md) for the first connection and [codec status](../README.md#codecs) for encoder limitations.

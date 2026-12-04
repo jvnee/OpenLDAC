@@ -1,26 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="650" viewBox="0 0 1440 650" role="img" aria-labelledby="title desc">
-<title id="title">Codec choices in serein.</title>
-<desc id="desc">The local native build adds SBC, experimental SBC XQ, packet-limited AAC, aptX, aptX HD and LHDC V5 alongside LDAC. LHDC V5 has offline encoding and transport coverage but no receiver listening test. The peak-limited AAC prototype passed at 128 kbps; higher packet-safe rates need acceptance. Opus is available only in the USB app. The published native preview still provides LDAC only. The waveform is decorative.</desc>
-<defs><linearGradient id="panel" x2="1" y2="1"><stop stop-color="#242425"/><stop offset="1" stop-color="#19191a"/></linearGradient></defs>
-<style>.wave rect{transform-box:fill-box;transform-origin:center;animation:wave 3.2s ease-in-out infinite}.wave rect:nth-child(2n){animation-delay:-1s}.wave rect:nth-child(3n){animation-delay:-2s}@keyframes wave{0%,100%{transform:scaleY(.65)}50%{transform:scaleY(1)}}@media(prefers-reduced-motion:reduce){.wave rect{animation:none}}</style>
-<rect x="1" y="1" width="1438" height="648" rx="38" fill="#181819" stroke="#363638"/>
-<g font-family="Segoe UI,Arial,sans-serif">
-<text x="48" y="66" fill="#f1f1f2" font-size="34" font-weight="600">More codecs. The same Windows connection.</text>
-<text x="48" y="108" fill="#aaaab0" font-size="21">Local development build · the published native preview still provides LDAC only.</text>
-<rect x="48" y="148" width="804" height="448" rx="26" fill="url(#panel)" stroke="#414144"/>
-<text x="80" y="191" fill="#babac0" font-size="20">Native · Windows Bluetooth</text>
-<text x="76" y="286" fill="#f1f1f2" font-size="84" font-weight="600">LDAC</text>
-<text x="362" y="269" fill="#d4d4da" font-size="24">330 / 660 / 990 kbps</text>
-<text x="363" y="302" fill="#aaaab0" font-size="18">Manual or adaptive quality · 48/96 kHz</text>
-<g class="wave" fill="#d9d9dd"><rect x="735" y="252" width="5" height="19" rx="2.5"/><rect x="747" y="240" width="5" height="43" rx="2.5"/><rect x="759" y="230" width="5" height="63" rx="2.5"/><rect x="771" y="216" width="5" height="91" rx="2.5"/><rect x="783" y="237" width="5" height="49" rx="2.5"/><rect x="795" y="250" width="5" height="23" rx="2.5"/></g>
-<path d="M80 330h740M80 392h740M80 454h740M80 516h740" stroke="#3a3a3d"/>
-<g fill="#f1f1f2" font-size="25" font-weight="600"><text x="80" y="374">SBC / XQ</text><text x="80" y="436">AAC</text><text x="80" y="498">aptX / HD</text><text x="80" y="560">LHDC V5</text></g>
-<g fill="#aaaab0" font-size="19"><text x="290" y="374">SBC listening tested · XQ experimental</text><text x="290" y="436">Peak-limited · 128 kbps prototype passed</text><text x="290" y="498">Implemented · receiver tests pending</text><text x="290" y="560">400 kbps · lab-tested · receiver test pending</text></g>
-<rect x="876" y="148" width="516" height="448" rx="26" fill="#1b1b1c" stroke="#414144"/>
-<text x="908" y="191" fill="#f1f1f2" font-size="25" font-weight="600">USB app</text>
-<text x="908" y="225" fill="#aaaab0" font-size="20">Experimental · takes over the selected radio</text>
-<g fill="#f1f1f2" font-size="27" font-weight="600"><text x="908" y="285">SBC / XQ</text><text x="908" y="360">aptX / HD</text><text x="908" y="435">Opus</text><text x="908" y="510">LHDC V5</text></g>
-<g fill="#aaaab0" font-size="20"><text x="908" y="316">Bitpool and encoder controls</text><text x="908" y="391">Classic and HD · libfreeaptx</text><text x="908" y="466">Android and PipeWire formats</text><text x="908" y="541">400 kbps · experimental · lab-tested</text></g>
-<path d="M908 335h452M908 410h452M908 485h452" stroke="#363638"/>
-<text x="48" y="630" fill="#aaaab0" font-size="18">Your headphones must advertise the selected codec. Implementation and successful listening are listed separately below.</text>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="590" viewBox="0 0 1440 590" role="img" aria-labelledby="title">
+<title id="title">Codec choices in the next build: LDAC, SBC, AAC, aptX, LHDC V5 and USB Opus. Availability and testing vary.</title>
+<style>
+text{font-family:'Segoe UI',Arial,sans-serif;fill:#242426}.title{font-size:42px;font-weight:500;letter-spacing:-1px}.body{font-size:23px;fill:#68686E}.small{font-size:19px;fill:#68686E}.value{font-size:31px;font-weight:500}.line{fill:none;stroke:#CDCDCF;stroke-width:1.5}
+.signal rect{transform-box:fill-box;transform-origin:center;animation:wave 4s ease-in-out infinite}.signal rect:nth-child(2n){animation-delay:-1.3s}@keyframes wave{0%,100%{transform:scaleY(.7)}50%{transform:scaleY(1)}}
+@media(prefers-reduced-motion:reduce){svg *{animation:none!important}}
+</style>
+<rect x="1" y="1" width="1438" height="588" rx="32" fill="#FAFAF9" stroke="#E1E1DF"/><text x="64" y="96" class="title">A format for your headphones.</text>
+<text x="66" y="140" class="body">The receiver and playback mode decide which codecs are available.</text>
+<text x="62" y="301" font-size="103" font-weight="500" letter-spacing="-5">LDAC</text>
+<text x="67" y="353" class="body">Sony AOSP or serenecore</text>
+<g transform="translate(396 232)" fill="#6B6B72" class="signal"><rect y="30" width="5" height="18" rx="2.5"/><rect x="13" y="17" width="5" height="44" rx="2.5"/><rect x="26" y="4" width="5" height="70" rx="2.5"/><rect x="39" width="5" height="78" rx="2.5"/><rect x="52" y="13" width="5" height="52" rx="2.5"/><rect x="65" y="24" width="5" height="30" rx="2.5"/></g>
+<path d="M564 198V465" stroke="#DDDDDA"/>
+<g class="value"><text x="623" y="250">SBC</text><text x="1007" y="250">AAC-LC</text><text x="623" y="355">aptX</text><text x="1007" y="355">LHDC V5</text><text x="623" y="459">Opus</text></g>
+<g class="small"><text x="625" y="286">Standard and XQ</text><text x="1009" y="286">Native, experimental</text><text x="625" y="391">Classic and HD</text><text x="1009" y="391">Lab-tested</text><text x="625" y="495">Android and PipeWire, USB only</text></g>
+<path d="M64 525H1376" stroke="#DEDEDA"/>
+<text x="66" y="564" class="small">Next-build overview. See the codec table for receiver tests and limits.</text></svg>

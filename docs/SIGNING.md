@@ -13,24 +13,18 @@ The native preview needs Secure Boot off because it loads locally test-signed
 kernel drivers through Test Mode. Keep it off while using that preview. The
 installer does not change the setting for you.
 
-The older WinUSB fallback can run with Secure Boot on. It uses Microsoft's
+The USB app can run with Secure Boot on. It uses Microsoft's
 existing signed WinUSB driver and assigns the Bluetooth adapter to serein.
-The two paths have different driver requirements; turn off native playback and
-restore its drivers before switching between them.
+The two paths have different driver requirements. The next desktop bundle has
+mode-switch controls; with an older download, restore the current playback path
+before using the other app.
 
 ## What the certificate does
 
-Installing a certificate in Trusted Root Certification Authorities tells Windows
-to trust certificates that chain to it. It does not grant a software license,
-make a license unlimited, or submit a kernel driver to Microsoft.
-
-A file can have a valid Authenticode signature and still fail Windows kernel
-driver policy. The preview installer asks before adding its test certificates
-to Local Machine trust. Their private keys are discarded during packaging.
-
-The dartraiden instructions describe a different product's files and license
-behavior. We have not verified that program. Its certificate cannot provide
-Microsoft approval for serein. Do not import it for this project.
+The native installer asks before adding serein's local test certificates to the
+machine certificate stores. They let Windows verify the bundled test signatures
+while Test Mode is enabled. Their private keys are discarded during packaging.
+They are not Microsoft production signatures.
 
 ## Running without Test Mode
 
@@ -42,12 +36,11 @@ signing.
 A user-mode Bluetooth stack can use Microsoft's already-signed WinUSB driver.
 That avoids distributing a new Bluetooth kernel driver, but assigns the radio to
 the application. Windows Bluetooth cannot use that radio until it is restored.
-serein's older USB fallback does this. The native preview keeps the radio on
+serein's USB app does this. The native preview keeps the radio on
 its Windows driver and installs an audio profile plus an audio output.
 
-For this build, choose between the native preview in Test Mode and the older USB
-fallback with its adapter handoff. There is no certificate-import step that turns
-the native preview into a Microsoft-signed release.
+Choose the native preview in Test Mode or the USB app with its adapter handoff.
+The native preview has not completed production signing.
 
-Sources: [Microsoft driver signing policy](https://learn.microsoft.com/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-),
+Sources: [Microsoft driver signing requirements](https://learn.microsoft.com/windows-hardware/drivers/dashboard/code-signing-reqs),
 [loading test-signed drivers](https://learn.microsoft.com/windows-hardware/drivers/install/the-testsigning-boot-configuration-option).

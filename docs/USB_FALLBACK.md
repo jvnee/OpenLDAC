@@ -1,13 +1,16 @@
-# Older USB fallback
+# USB playback in preview 4
 
 These instructions describe the separate WinUSB app. Do not use its driver handoff while the native service is installed. For native playback, follow [setup](SETUP.md).
 
 The [current release](https://github.com/jvnee/serein/releases/latest) includes
-`serein-USB-0.1.0-preview.4.zip`. Extract the whole ZIP and run `serein.exe`.
+a USB app ZIP. Extract the whole ZIP and run its bundled Windows app.
 Keep the DLLs, scripts, and license/source folders together. Read the pairing and
 driver-restoration steps below before starting a session.
 
-# serein for Windows
+The [next desktop bundle](USB_SETUP.md) has the redesigned interface and mode
+switching. Those controls are not in this published package.
+
+## How it works
 
 serein sends Windows audio to Bluetooth headphones. LDAC playback has been tested with the Sony WH-1000XM5 and a UGREEN Bluetooth 5.4 adapter (`33FA:0010`). The app works from the profiles reported by the headphones, so it can also connect to compatible speakers and headsets from other brands.
 
