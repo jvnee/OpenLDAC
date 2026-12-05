@@ -1,4 +1,4 @@
-<img src="docs/assets/hero.svg" width="100%" alt="serein. Your sound, your settings. Bluetooth audio for Windows.">
+<img src="docs/assets/hero.svg" width="100%" alt="The serein wordmark centered on white with a softly animated audio waveform.">
 
 <p align="center">
   <a href="https://github.com/jvnee/serein/releases/latest"><img src="docs/assets/download.svg" width="265" height="59" alt="Download for Windows"></a>
@@ -17,28 +17,25 @@ codec and listening settings. Native playback keeps Windows Bluetooth available
 and runs through a background service, so the app can stay closed. A separate
 USB mode takes over one supported adapter.
 
-**Windows 11 x64, experimental preview.** The current download is preview 4,
-with the earlier interface. The desktop shown below is the next build, still
-undergoing hardware testing. Native playback requires Test Mode and Secure Boot
-off; USB mode has different requirements. [Read before installing](docs/SIGNING.md).
+**Windows 11 x64 preview.** Preview 4 includes the current desktop app, native playback setup and USB playback app. Native playback requires Test Mode and Secure Boot off. USB playback needs a supported adapter and administrator approval to take it over. [Read before installing](docs/SIGNING.md).
 
 ## The desktop app
 
 Choose dark, light or your Windows theme. Playback stays on one page, with
-measured codec bitrate, sample rate and the controls you use while listening.
+live codec bitrate measured over one second, sample rate and the controls you use while listening.
 Settings holds the equalizer, connection setup and support tools.
 
-These are demonstration views from the app, with example readings. Noise controls
+These screens show the current interface with example readings. Noise controls
 have been tested with the Sony WH-1000XM5; availability depends on the headphone
 and playback mode.
 
-<img src="docs/assets/desktop-playback-light.png" width="100%" alt="The next serein desktop in white, showing quality, noise control and audio format settings. A demonstration view with example readings.">
+<img src="docs/assets/desktop-playback-light.png" width="100%" alt="The serein desktop in white, showing quality, noise control and audio format settings. A demonstration view with example readings.">
 
 <details>
 <summary>Compare the dark and light themes</summary>
 <br>
 
-<img src="docs/assets/desktop-themes.png" width="100%" alt="The same next-build playback controls in dark and white themes.">
+<img src="docs/assets/desktop-themes.png" width="100%" alt="The serein playback controls in dark and white themes.">
 
 [Dark theme](docs/assets/desktop-playback-dark.png) · [Light theme](docs/assets/desktop-playback-light.png)
 
