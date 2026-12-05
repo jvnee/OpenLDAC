@@ -1,4 +1,4 @@
-<img src="docs/assets/hero.svg" width="100%" alt="The serein wordmark centered on white with a softly animated audio waveform.">
+<img src="docs/assets/hero.svg?v=20261205" width="100%" alt="The serein wordmark centered on white with a softly animated audio waveform.">
 
 <p align="center">
   <a href="https://github.com/jvnee/serein/releases/latest"><img src="docs/assets/download.svg" width="265" height="59" alt="Download for Windows"></a>
