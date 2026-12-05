@@ -1,4 +1,4 @@
-<img src="docs/assets/hero.svg?v=20261205" width="100%" alt="The serein wordmark centered on white with a softly animated audio waveform.">
+<img src="docs/assets/hero-white.svg" width="100%" alt="The serein wordmark centered on white with a softly animated audio waveform.">
 
 <p align="center">
   <a href="https://github.com/jvnee/serein/releases/latest"><img src="docs/assets/download.svg" width="265" height="59" alt="Download for Windows"></a>
@@ -17,7 +17,7 @@ codec and listening settings. Native playback keeps Windows Bluetooth available
 and runs through a background service, so the app can stay closed. A separate
 USB mode takes over one supported adapter.
 
-**Windows 11 x64 preview.** Preview 4 includes the current desktop app, native playback setup and USB playback app. Native playback requires Test Mode and Secure Boot off. USB playback needs a supported adapter and administrator approval to take it over. [Read before installing](docs/SIGNING.md).
+**Windows 11 x64 preview.** The screenshots below show serein’s current desktop interface. Native playback requires Test Mode and Secure Boot off. USB playback requires a supported adapter and administrator approval for adapter takeover. [Read before installing](docs/SIGNING.md).
 
 ## The desktop app
 
