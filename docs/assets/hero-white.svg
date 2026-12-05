@@ -12,7 +12,7 @@
     @media(prefers-reduced-motion:reduce){.bar{animation:none;opacity:.55;transform:none}}
   </style>
 </defs>
-<rect width="1440" height="520" fill="#fff"/>
+<rect x="1" y="1" width="1438" height="518" rx="28" fill="#fff" stroke="#e5e5e5"/>
 <g aria-hidden="true">
   <rect class="bar" x="116" y="224" width="4" height="64" rx="2"/>
   <rect class="bar" x="136" y="210" width="4" height="92" rx="2"/>
